@@ -31,4 +31,7 @@ export const taskApi = {
   /** saveDirAlias 只对 approve 生效：统一改存到该目录。reject 对失败或待人工的任务是「忽略」。 */
   batch: (taskIds: string[], action: 'approve' | 'reject' | 'retry' | 'reparse', saveDirAlias?: string) =>
     post<IBatchResult>('tasks/batch', { task_ids: taskIds, action, save_dir_alias: saveDirAlias || null }),
+  /** 手动提交包含 115 分享 / 电驴 / 磁力链接的消息，自动识别并进入待确认列表。 */
+  submit: (text: string, saveDirAlias?: string) =>
+    post<ITaskDetail>('tasks/submit', { text, save_dir_alias: saveDirAlias || null }),
 };

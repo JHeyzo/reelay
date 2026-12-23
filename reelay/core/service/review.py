@@ -33,7 +33,11 @@ class ReviewMixin(ServiceBase):
         for row, ctx in rows:
             p = ctx.parsed or ParsedResource()
             meta = ctx.meta
-            lines = [re.sub(r"https?://\S+", "", line).strip() for line in (ctx.raw.text or "").splitlines()]
+            lines = [re.sub(r"(?:https?|ed2k)://\S+|magnet:\?\S+", "", line, flags=re.I).strip()
+                     for line in (ctx.raw.text or "").splitlines()]
+            preview_lines = [line for line in lines if line]
+            if not preview_lines and p.magnet:
+                preview_lines = [item["name"] for item in p.magnet if item.get("name")][:3]
             # 消息没写集数时，用读取分享得到的季、集与大小展示（不改识别结果，转存仍以分享为准）
             share = meta.get("share") or {}
             from_share = not p.episodes and bool(share.get("episodes"))
@@ -76,7 +80,7 @@ class ReviewMixin(ServiceBase):
                 "rating": p.raw_fields.get("rating"),
                 "save_dir_alias": ctx.save_dir_alias,
                 **self._auto_target(ctx if pending else None, paths=dir_paths),
-                "preview": "\n".join(line for line in lines if line)[:400],
+                "preview": "\n".join(preview_lines)[:400],
                 "storage_phase": meta.get("storage", {}).get("phase"),
                 "has_landed": bool(meta.get("storage", {}).get("landed")),
                 "organize_error": meta.get("organize", {}).get("error"),

@@ -369,6 +369,24 @@ class TestMagnetCloudDownload(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "磁力链接按消息原文识别"):
             self.service.patch_parsed(ctx.task_id, {"magnet": []})
 
+    async def test_submit_message_parses_magnet_into_pending_approval_inbox(self):
+        from reelay.providers.decision import DefaultDecision
+        self.reg.add_provider("parser", RegexParser())
+        self.reg.add_provider("decision", DefaultDecision())
+        self.reg.add_hook(ShareProbe())
+        self.pipeline.cfg["defaults"] = {**self.pipeline.cfg["defaults"], "parser": "regex", "decision": "default"}
+
+        with self.assertRaisesRegex(ValueError, "未在内容中识别到"):
+            await self.service.submit_message("没有链接的纯文本")
+
+        detail = await self.service.submit_message(MAGNET_HEX)
+        self.assertEqual(detail["state"], TaskState.PENDING_APPROVAL.value)
+        self.assertEqual(detail["title"], "Example Show")
+        inbox = self.service.inbox("pending_approval")
+        item = next(i for i in inbox["items"] if i["task_id"] == detail["task_id"])
+        self.assertEqual(item["share"]["kind"], "magnet")
+        self.assertEqual(item["preview"], "Example.Show.2026.S01E05.2160p.WEB-DL.H265.mkv")
+
 
 if __name__ == "__main__":
     unittest.main()

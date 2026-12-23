@@ -1,4 +1,4 @@
-import { ArrowLeft, CheckCheck, Inbox, Search, Sparkles, Wand2, X } from 'lucide-react';
+import { ArrowLeft, CheckCheck, Inbox, Plus, Search, Sparkles, Wand2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useLiveReload } from '@/hooks/useLiveReload';
@@ -11,6 +11,7 @@ import { ErrorState, RefreshError } from '@/components/app/ErrorState';
 import { Page } from '@/components/app/Page';
 import { Segmented, SegmentCount } from '@/components/app/Segmented';
 import { Select } from '@/components/app/Select';
+import { SubmitLinkDialog } from '@/components/SubmitLinkDialog';
 import { TaskDetailSheet } from '@/components/TaskDetailSheet';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -52,6 +53,7 @@ export default function InboxPage() {
   const [busy, setBusy] = useState<Set<string>>(new Set());
   const [batchDir, setBatchDir] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
+  const [submitOpen, setSubmitOpen] = useState(false);
 
   useLiveReload(LIVE_SCOPES, reload);
 
@@ -180,9 +182,14 @@ export default function InboxPage() {
       title="批量待审批"
       description="多选批量转存、统一改目录或按建议一键处理；逐条精审可返回检片台。"
       actions={(
-        <Button asChild variant="outline" size="sm">
-          <Link to="/dashboard"><ArrowLeft className="size-3.5" />返回检片台</Link>
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button variant="default" size="sm" onClick={() => setSubmitOpen(true)}>
+            <Plus className="size-3.5" />添加链接
+          </Button>
+          <Button asChild variant="outline" size="sm">
+            <Link to="/dashboard"><ArrowLeft className="size-3.5" />返回检片台</Link>
+          </Button>
+        </div>
       )}
     >
       <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center">
@@ -286,6 +293,15 @@ export default function InboxPage() {
 
       <TaskDetailSheet taskId={openId} onClose={() => setOpenId(null)} onChanged={reload}
         saveDirs={data ? { dirs, paths: dirPaths } : undefined} />
+      <SubmitLinkDialog
+        open={submitOpen}
+        onOpenChange={setSubmitOpen}
+        saveDirs={dirs}
+        onSubmitted={() => {
+          setTab('pending_approval');
+          reload();
+        }}
+      />
     </Page>
   );
 }

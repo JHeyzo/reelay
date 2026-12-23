@@ -5,13 +5,15 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from dataclasses import asdict
 from typing import Any
 
 
 from .. import ignored, messages, runtime, subscriptions, works
-from ..contracts import ParsedResource, PipelineContext, TaskState
+from ..contracts import ParsedResource, PipelineContext, RawMessage, TaskState
 from ..media import RESOLUTION_LABELS, incoming_movie_rank, incoming_pair_rank, is_episodic, planned_pairs
+from ..parse_rules import parse_115_url, parse_ed2k, parse_magnet
 from ..validation import MEDIA_SCHEMA, validate_resource
 from .base import _BUSY, ConflictError, NotFoundError, ServiceBase
 
@@ -520,3 +522,61 @@ class TaskOpsMixin(ServiceBase):
         self.patch_parsed(task_id, patch)
         await self.pipeline.refresh_task(task_id)
         return self.get_task(task_id)
+
+    async def submit_message(
+        self,
+        text: str,
+        *,
+        urls: list[str] | None = None,
+        save_dir_alias: str | None = None,
+    ) -> dict[str, Any]:
+        """网页端手动提交包含 115 分享 / 电驴 / 磁力链接的消息：走完识别、TMDB 与分享读取并进入待确认列表。"""
+        self.pipeline.reload_config()
+        cleaned_text = (text or "").strip()
+        cleaned_urls = [u.strip() for u in (urls or []) if isinstance(u, str) and u.strip()]
+        if not cleaned_text and not cleaned_urls:
+            raise ValueError("请粘贴包含资源链接的内容")
+        if save_dir_alias:
+            self._validate_alias(save_dir_alias)
+        combined_text = cleaned_text or "\n".join(cleaned_urls)
+        raw = RawMessage(
+            source="手动提交",
+            msg_id=f"manual-{uuid.uuid4().hex[:12]}",
+            text=combined_text,
+            urls=cleaned_urls,
+            extra={"manual_submit": True},
+        )
+        ctx = PipelineContext(raw=raw)
+        storage = self.pipeline.services.storage_for(ctx)
+        has_builtin = bool(
+            parse_115_url(combined_text, cleaned_urls)[1]
+            or parse_ed2k(combined_text, cleaned_urls)
+            or parse_magnet(combined_text, cleaned_urls)
+            or any(host in content.lower() for content in (combined_text, *cleaned_urls)
+                   for host in ("telegra.ph/", "graph.org/"))
+        )
+        has_custom = bool(hasattr(storage, "extract_links") and storage.extract_links(combined_text, cleaned_urls))
+        if not has_builtin and not has_custom:
+            raise ValueError("未在内容中识别到 115 分享、电驴或磁力链接")
+        accepted = await self.pipeline.accept(ctx)
+        if accepted is None:
+            raise ConflictError("提交消息重复，请重试")
+        # 手动提交一律先进入待确认列表，不因全局自动规则静默跳过或直接转存
+        ctx.source_rule = {
+            **ctx.source_rule,
+            "approval_mode": "manual",
+            "decision": "default",
+            "subscriptions_only": False,
+        }
+        if save_dir_alias:
+            ctx.save_dir_alias = save_dir_alias
+            ctx.ns("library")["pinned"] = save_dir_alias
+        self.store.save_task(ctx)
+        await self.pipeline.process_received(ctx)
+        fresh = self.store.get_task(ctx.task_id)
+        if fresh and fresh.state in (TaskState.SKIPPED, TaskState.REJECTED) and fresh.parsed and fresh.parsed.has_link():
+            fresh.state = TaskState.PENDING_APPROVAL
+            fresh.ns("library")["preview"] = self.pipeline.display_target(self.pipeline.target_preview(fresh))
+            fresh.log("手动提交：保留在待确认列表供人工决定")
+            self.store.save_task(fresh)
+        return self.get_task(ctx.task_id)
