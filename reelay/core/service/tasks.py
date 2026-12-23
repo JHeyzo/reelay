@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from dataclasses import asdict
@@ -557,6 +558,17 @@ class TaskOpsMixin(ServiceBase):
         )
         has_custom = bool(hasattr(storage, "extract_links") and storage.extract_links(combined_text, cleaned_urls))
         if not has_builtin and not has_custom:
+            resolved_web = await self._resolve_web_source_url(combined_text, cleaned_urls)
+            if resolved_web is not None:
+                web_text, web_urls = resolved_web
+                raw.text = web_text
+                raw.urls = web_urls
+                has_builtin = bool(
+                    parse_115_url(web_text, web_urls)[1]
+                    or parse_ed2k(web_text, web_urls)
+                    or parse_magnet(web_text, web_urls)
+                )
+        if not has_builtin and not has_custom:
             raise ValueError("未在内容中识别到 115 分享、电驴或磁力链接")
         accepted = await self.pipeline.accept(ctx)
         if accepted is None:
@@ -580,3 +592,22 @@ class TaskOpsMixin(ServiceBase):
             fresh.log("手动提交：保留在待确认列表供人工决定")
             self.store.save_task(fresh)
         return self.get_task(ctx.task_id)
+
+    async def _resolve_web_source_url(self, text: str, urls: list[str]) -> tuple[str, list[str]] | None:
+        """通过扩展声明的 resolve_web_url 能力解析资源站下载页链接（如 btbtla.com/tdown/...）。"""
+        seen: set[int] = set()
+        for obj in self.pipeline.reg.instances():
+            if id(obj) in seen:
+                continue
+            method_name = (getattr(obj, "provides", None) or {}).get("resolve_web_url")
+            if not method_name:
+                continue
+            seen.add(id(obj))
+            fn = getattr(obj, method_name, None)
+            if fn is None:
+                continue
+            with self.pipeline.scope():
+                res = await asyncio.to_thread(fn, text, urls)
+            if isinstance(res, tuple) and len(res) == 2 and res[0] and res[1]:
+                return str(res[0]), [str(u) for u in res[1]]
+        return None

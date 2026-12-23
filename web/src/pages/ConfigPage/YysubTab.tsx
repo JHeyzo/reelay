@@ -19,11 +19,11 @@ import { normalizeUrl, sourceBots } from './shared';
 
 const FORMAT_PRESETS = ['WEB-2160P', 'WEB-1080P', 'HR-HDTV', 'WEB-720P', 'MP4', 'BD-1080P'];
 
-export function YysubTab({ config, saved, setField, update, onSwitchTab, secrets, onSecrets, pendingSecrets, setPendingSecret }: {
+export function YysubTab({ config, saved, setField, update, onGoRules, secrets, onSecrets, pendingSecrets, setPendingSecret }: {
   config: Obj; saved: Obj;
   setField: (key: string, name: string, value: unknown) => void;
-  update: (fn: (draft: Obj) => void) => void;
-  onSwitchTab: (tab: string) => void;
+  update: (key: string, value: unknown) => void;
+  onGoRules: () => void;
   secrets: ISecretStatus; onSecrets: (status: ISecretStatus) => void;
   pendingSecrets: Record<string, string>; setPendingSecret: (name: string, value: string) => void;
 }) {
@@ -93,13 +93,10 @@ export function YysubTab({ config, saved, setField, update, onSwitchTab, secrets
 
   const createSourceRule = () => {
     if (!hasSourceRule) {
-      update((draft) => {
-        const list = rows(draft.sources);
-        draft.sources = [...list, { bot: sourceName }];
-      });
+      update('sources', [...rows(config.sources), { bot: sourceName }]);
       toast.success(`已为「${sourceName}」新建来源规则卡片，请调整后点击底部保存`);
     }
-    onSwitchTab('sources');
+    onGoRules();
   };
 
   const healthStatus = text(status?.health?.status);

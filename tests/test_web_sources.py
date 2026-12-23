@@ -363,6 +363,38 @@ class TestWebSourcesPluginIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(plugin._next_poll_at, 0.0)
         pipeline.store.close()
 
+    async def test_manual_submit_resolves_btbtla_tdown_url_and_reports_health(self):
+        import tempfile
+        from pathlib import Path
+        from reelay.core.service import ManagementService
+
+        pipeline, plugin = self._make_pipeline()
+        plugin._fetcher = lambda url, **kw: SAMPLE_TV_2160_HTML
+        with tempfile.TemporaryDirectory() as tmp:
+            service = ManagementService(pipeline.store, pipeline, config_path=Path(tmp) / "config.yaml")
+
+            task = await service.submit_message("https://www.btbtla.com/tdown/868126180.html")
+            self.assertEqual(task["state"], TaskState.PENDING_APPROVAL.value)
+            self.assertEqual(task["title"], "心诉")
+            self.assertEqual(
+                task["context"]["parsed"]["magnet"][0]["url"],
+                "magnet:?xt=urn:btih:5917e0f771d65eb4eb549f492f0bda78ef80a1ed",
+            )
+
+            # 触发一次正常抓取并核验总览健康看板能看到 web_sources 状态
+            pages = {
+                "https://www.btbtla.com/tt/gxlist.html": SAMPLE_GXLIST_HTML,
+                "https://www.btbtla.com/tdown/868126180.html": SAMPLE_TV_2160_HTML,
+                "https://www.btbtla.com/tdown/868125654.html": SAMPLE_TV_1080_HTML,
+            }
+            plugin._fetcher = lambda url, **kw: pages[url]
+            with pipeline.scope():
+                await plugin.fetch_now({})
+            conns = service.connection_status()
+            self.assertIn("web_sources", conns)
+            self.assertEqual(conns["web_sources"]["status"], "connected")
+        pipeline.store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

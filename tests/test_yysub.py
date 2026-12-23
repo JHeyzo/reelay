@@ -318,6 +318,19 @@ class YysubPollerAndServiceTests(unittest.TestCase):
                 self.assertIn("220238", seen)
                 self.assertIn("220396", seen)
 
+    def test_poll_once_blocks_concurrent_reentry_via_lease(self) -> None:
+        import time
+
+        async def emit(raw: RawMessage) -> None:
+            pass
+
+        self.store.state_set(yysub_poller.STATE_PLUGIN, "poll_inflight", time.time())
+        try:
+            res = asyncio.run(yysub_poller.poll_once(self.pipeline, emit, client=FakeYysubClient(), pace_sec=0))
+            self.assertEqual(res["status"], "busy")
+        finally:
+            self.store.state_delete(yysub_poller.STATE_PLUGIN, "poll_inflight")
+
 
 class YysubWebApiTests(unittest.TestCase):
     def test_yysub_http_routes_end_to_end(self) -> None:

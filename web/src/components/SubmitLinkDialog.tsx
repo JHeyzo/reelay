@@ -14,7 +14,7 @@ import { refreshDashboard } from '@/hooks/useDashboard';
 import type { ITaskDetail } from '@/lib/types';
 import { errorMessage } from '@/lib/utils';
 
-const YYSUB_URL_RE = /yysub\.cc\/resource\/(?:list\/)?(\d+)/i;
+const YYSUB_URL_RE = /yysub\.(?:cc|net)\/resource\/(?:list\/)?(\d+)/i;
 
 interface SubmitLinkDialogProps {
   open: boolean;
@@ -89,16 +89,35 @@ export function SubmitLinkDialog({
     }
   };
 
-  useEffect(() => {
-    if (!open) return;
+  const [syncKey, setSyncKey] = useState('');
+  const currentSyncKey = open ? `${initialTab}:${initialQuery.trim()}` : '';
+  if (open && currentSyncKey !== syncKey) {
+    setSyncKey(currentSyncKey);
     setTab(initialTab);
     setPicked(new Set());
     if (initialTab === 'yysub' && initialQuery.trim()) {
       setQuery(initialQuery.trim());
-      void runSearch(initialQuery.trim());
     }
-    // 仅在弹窗打开或外部显式指定初始参数时同步
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  } else if (!open && syncKey !== '') {
+    setSyncKey('');
+  }
+
+  useEffect(() => {
+    const q = initialQuery.trim();
+    if (!open || initialTab !== 'yysub' || !q) return;
+    let active = true;
+    yysubApi.search(q)
+      .then((res) => {
+        if (!active) return;
+        setResults(res.items);
+        if (res.items.length === 1 && (/^\d+$/.test(q) || YYSUB_URL_RE.test(q))) {
+          void openResource(res.items[0].rid);
+        }
+      })
+      .catch((err: unknown) => {
+        if (active) toast.error(errorMessage(err, '搜索 YYSUB 失败'));
+      });
+    return () => { active = false; };
   }, [open, initialTab, initialQuery]);
 
   const pastedYysubRid = useMemo(() => YYSUB_URL_RE.exec(text)?.[1] ?? null, [text]);
@@ -224,7 +243,7 @@ export function SubmitLinkDialog({
             添加资源到待确认
           </DialogTitle>
           <DialogDescription>
-            支持粘贴磁力 / 电驴 / 115 分享 / YYSUB 链接，或直接搜索 YYSUB 剧名选季与清晰度一键入库。
+            支持粘贴磁力 / 电驴 / 115 分享 / BT影视 / YYSUB 链接，或直接搜索 YYSUB 剧名选季与清晰度一键入库。
           </DialogDescription>
         </DialogHeader>
 

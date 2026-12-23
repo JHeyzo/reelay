@@ -39,8 +39,12 @@ STATE_PLUGIN = "yysub"
 MAX_SEEN_ITEMS = 5000
 MISS_RETRY_SEC = 24 * 3600
 MAX_RESOURCES_PER_POLL = 20
+MAX_LINKS_PER_POLL = 20
+POLL_LEASE_SEC = 180.0
 DEFAULT_PACE_SEC = 1.5
 WAKE_TICK_SEC = 2.0
+
+_POLL_LOCK = asyncio.Lock()
 
 EmitFn = Callable[[RawMessage], Awaitable[None]]
 
@@ -129,7 +133,31 @@ async def poll_once(
     pace_sec: float = DEFAULT_PACE_SEC,
     force: bool = False,
 ) -> dict[str, Any]:
-    """执行一轮 YYSUB 巡检（首页更新 + 播出表 + 追剧订阅反查），返回本轮摘要。"""
+    """执行一轮 YYSUB 巡检（首页更新 + 播出表 + 追剧订阅反查），带进程内互斥与跨进程防重入保护。"""
+    if _POLL_LOCK.locked():
+        return {"status": "busy", "checked": 0, "emitted": 0, "error": "YYSUB 巡检正在执行中，请稍后再试"}
+    async with _POLL_LOCK:
+        store = pipeline.store
+        now_lease = time.time()
+        inflight = store.state_get(STATE_PLUGIN, "poll_inflight")
+        if isinstance(inflight, (int, float)) and now_lease - float(inflight) < POLL_LEASE_SEC:
+            return {"status": "busy", "checked": 0, "emitted": 0, "error": "另一进程正在执行 YYSUB 巡检，请稍后再试"}
+        store.state_set(STATE_PLUGIN, "poll_inflight", now_lease)
+        try:
+            return await _poll_once_locked(pipeline, emit, client=client, pace_sec=pace_sec, force=force)
+        finally:
+            store.state_delete(STATE_PLUGIN, "poll_inflight")
+
+
+async def _poll_once_locked(
+    pipeline: Any,
+    emit: EmitFn,
+    *,
+    client: YysubClient | None = None,
+    pace_sec: float = DEFAULT_PACE_SEC,
+    force: bool = False,
+) -> dict[str, Any]:
+    """在互斥锁保护下执行一轮 YYSUB 巡检。"""
     pipeline.reload_config()
     cfg = pipeline.cfg.get("yysub") or {}
     store = pipeline.store
@@ -138,7 +166,7 @@ async def poll_once(
 
     cookie = (client.cookie if client is not None else secret_store.get("yysub_cookie")) or ""
     if not cookie.strip():
-        msg = "已启用 YYSUB 自动巡检，但尚未在「设置 → YYSUB」保存登录 Cookie"
+        msg = "已启用 YYSUB 自动巡检，但尚未在「设置 → 资源渠道 → YYSUB」保存登录 Cookie"
         store.heartbeat("yysub", status="not_configured", error=msg)
         return {"status": "not_configured", "checked": 0, "emitted": 0, "error": msg}
 
@@ -259,7 +287,12 @@ async def poll_once(
 
     checked = 0
     emitted = 0
+    links_resolved = 0
+    max_per_res = 5
     for rid, target_season, meta in targets:
+        if links_resolved >= MAX_LINKS_PER_POLL:
+            log.info("YYSUB 本轮换链数已达上限 %d，其余资源顺延到下一轮巡检", MAX_LINKS_PER_POLL)
+            break
         if pace_sec > 0 and checked > 0:
             await asyncio.sleep(pace_sec)
         try:
@@ -289,6 +322,16 @@ async def poll_once(
         unseen = [item for item in chosen if item.item_id not in seen_set]
         if not unseen:
             continue
+        remaining_budget = max(1, MAX_LINKS_PER_POLL - links_resolved)
+        batch_cap = min(max_per_res, remaining_budget)
+        if len(unseen) > batch_cap:
+            # 首次巡检或整季一次放出时，仅换链最新几集，避免一次性爆刷频控与待确认列表
+            skipped_old = unseen[:-batch_cap]
+            unseen = unseen[-batch_cap:]
+            if not seen_set:
+                for old in skipped_old:
+                    seen_set.add(old.item_id)
+                    seen_list.append(old.item_id)
 
         resolved: list[tuple[YysubItem, str]] = []
         for item in unseen:
@@ -306,6 +349,7 @@ async def poll_once(
                 store.heartbeat("yysub", status="blocked", error=err)
                 store.raise_alert("yysub", f"YYSUB 获取链接被拦截：{err}", pipeline.notify_targets())
                 return {"status": "blocked", "checked": checked, "emitted": emitted, "error": err}
+            links_resolved += 1
             if link:
                 resolved.append((item, link))
 

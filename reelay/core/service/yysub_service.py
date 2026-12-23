@@ -197,7 +197,7 @@ class YysubMixin(ServiceBase):
             await self.pipeline.accept(PipelineContext(raw=raw))
 
         result = await yysub_poller.poll_once(self.pipeline, emit, pace_sec=0.8, force=True)
-        if result.get("status") in ("not_configured", "auth_failed", "blocked", "error"):
+        if result.get("status") in ("busy", "not_configured", "auth_failed", "blocked", "error"):
             raise ValueError(str(result.get("error") or "YYSUB 巡检失败"))
         self.store.state_set(yysub_poller.STATE_PLUGIN, "last_manual_poll", time.time())
         return result

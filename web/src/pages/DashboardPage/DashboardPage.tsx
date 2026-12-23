@@ -9,7 +9,6 @@ import { taskApi } from '@/api/tasks';
 import { RefreshError } from '@/components/app/ErrorState';
 import { MediaCover } from '@/components/app/MediaCover';
 import { TaskDetailSheet } from '@/components/TaskDetailSheet';
-import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAsync } from '@/hooks/useAsync';
 import { refreshDashboard, useDashboard } from '@/hooks/useDashboard';

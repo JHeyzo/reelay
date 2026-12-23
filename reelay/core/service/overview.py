@@ -145,6 +145,20 @@ class OverviewMixin(ServiceBase):
             if yysub_obs.get("error"):
                 entry["error"] = yysub_obs["error"]
             connections["yysub"] = entry
+        ws_cfg = (self.pipeline.cfg.get("plugins") or {}).get("web_sources") or {}
+        ws_obs = health.get("web_sources") or {}
+        if ws_cfg.get("enabled") or (ws_obs and ws_obs.get("status") not in (None, "", "unknown", "disabled")):
+            ws_status = str(ws_obs.get("status") or "")
+            ws_entry: dict[str, Any] = {
+                "configured": bool(ws_cfg.get("enabled")),
+                "label": "BT影视 (btbtla)",
+                "status": ws_status or ("unverified" if ws_cfg.get("enabled") else "not_configured"),
+            }
+            if ws_obs.get("updated_at"):
+                ws_entry["observed_at"] = ws_obs["updated_at"]
+            if ws_obs.get("error"):
+                ws_entry["error"] = ws_obs["error"]
+            connections["web_sources"] = ws_entry
         observed_as = {"telegram": "source"}
         if storage_health_key:
             observed_as[storage_key] = storage_health_key

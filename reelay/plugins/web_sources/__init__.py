@@ -89,6 +89,7 @@ class WebSourcesPlugin:
     ui_actions = ("status", "fetch_now", "reset_state")
     provides = {
         "periodic_tick": "tick",
+        "resolve_web_url": "resolve_web_url",
     }
 
     def __init__(self) -> None:
@@ -404,6 +405,19 @@ class WebSourcesPlugin:
         total_submitted += flushed
         final_ledger = selector.SelectionLedger(state.get("ledger"))
 
+        if errors:
+            first_err = next(iter(errors.values()))
+            services.heartbeat("web_sources", status="error", event_driven=True, error=first_err, last_poll_at=now_wall)
+        else:
+            services.heartbeat(
+                "web_sources",
+                status="connected",
+                event_driven=True,
+                error="",
+                last_poll_at=now_wall,
+                last_submitted=total_submitted,
+            )
+
         return {
             "ok": not errors,
             "polled_at": now_wall,
@@ -418,6 +432,46 @@ class WebSourcesPlugin:
             "pending_count": len(final_ledger.pending),
             "errors": errors,
         }
+
+    def resolve_web_url(self, text: str, urls: list[str]) -> tuple[str, list[str]] | None:
+        """支持网页端手动粘贴 btbtla.com/tdown/<id>.html 下载页链接直接提取磁力并入待确认。"""
+        import re
+        import urllib.parse
+
+        plugin_cfg = self._effective_config()
+        root_cfg = runtime.get_config() or {}
+        use_proxy = bool(plugin_cfg.get("use_proxy", False))
+        bt_cfg = (plugin_cfg.get("sites") or {}).get("btbtla") or {}
+        configured_base = str(bt_cfg.get("base_url") or "https://www.btbtla.com").rstrip("/")
+        configured_host = (urllib.parse.urlsplit(configured_base).hostname or "").lower()
+        allowed_hosts = {"btbtla.com", "www.btbtla.com"}
+        if configured_host:
+            allowed_hosts.add(configured_host)
+
+        blob = "\n".join([text or "", *(urls or [])])
+        m = re.search(r"https?://([^\s/]+)/tdown/(\d+)\.html", blob, re.I)
+        if not m:
+            return None
+        host = m.group(1).split(":", 1)[0].lower()
+        if host not in allowed_hosts and not host.endswith(".btbtla.com"):
+            return None
+
+        adapter = ADAPTERS["btbtla"]
+        url = m.group(0)
+        entry = FeedEntry(site="btbtla", entry_id=m.group(2), detail_url=url, raw_title="")
+        base_url = f"{urllib.parse.urlsplit(url).scheme}://{urllib.parse.urlsplit(url).netloc}"
+        try:
+            item = adapter.resolve_entry(
+                entry,
+                base_url,
+                lambda u: self._fetcher(u, timeout=15.0, use_proxy=use_proxy, cfg=root_cfg),
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"解析 BT影视 页面失败：{exc}") from None
+        if item is None or (not item.magnet and not item.ed2k):
+            raise ValueError("未在 BT影视 页面中找到有效的磁力或电驴链接")
+        raw = adapter.format_raw_message(item, group_key=selector.group_key(item))
+        return raw.text, raw.urls
 
     # ------------------------------------------------------------------ #
     # 管理台动作（ui_actions）
