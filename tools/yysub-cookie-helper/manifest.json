@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "YYSUB Cookie 抓取助手",
+  "version": "1.0.0",
+  "description": "一键提取 www.yysub.cc 完整登录 Cookie（含 HttpOnly 的 PHPSESSID），供 Reelay 使用。纯本地运行，不上传任何数据。",
+  "permissions": [
+    "cookies"
+  ],
+  "host_permissions": [
+    "https://*.yysub.cc/*",
+    "http://*.yysub.cc/*"
+  ],
+  "action": {
+    "default_title": "抓取 YYSUB Cookie",
+    "default_popup": "popup.html"
+  }
+}

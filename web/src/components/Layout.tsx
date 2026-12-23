@@ -1,6 +1,6 @@
 import {
   Activity, ArrowUpCircle, BellRing, ChartColumn, ChevronDown, FolderTree, Inbox, LayoutDashboard, LibraryBig,
-  ListChecks, Loader2, LogOut, Menu, Puzzle, RefreshCw, ScrollText, Search, Send, Settings2, Sparkles,
+  ListChecks, Loader2, LogOut, Menu, Plus, Puzzle, RefreshCw, ScrollText, Search, Send, Settings2, Sparkles,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { Suspense, useCallback, useEffect, useId, useRef, useState, type RefObject } from 'react';
@@ -8,6 +8,7 @@ import { ErrorBoundary } from 'react-error-boundary';
 import { NavLink, Outlet, useLocation, useOutletContext } from 'react-router-dom';
 import { toast } from 'sonner';
 import { authApi } from '@/api/auth';
+import { configApi } from '@/api/config';
 import { dashboardApi } from '@/api/dashboard';
 import { isUpgrading } from '@/api/update';
 import { AppBackdrop } from '@/components/app/AppBackdrop';
@@ -18,6 +19,7 @@ import { ToneBadge } from '@/components/app/StatusBadge';
 import { ThemeToggle } from '@/components/app/ThemeToggle';
 import { CommandMenu } from '@/components/CommandMenu';
 import { ErrorFallback } from '@/components/ErrorFallback';
+import { SubmitLinkDialog } from '@/components/SubmitLinkDialog';
 import { Button } from '@/components/ui/button';
 import { Toaster } from '@/components/ui/sonner';
 import { isMac, useCommandShortcut } from '@/hooks/useCommandShortcut';
@@ -27,6 +29,7 @@ import { usePullToRefresh } from '@/hooks/usePullToRefresh';
 import { UPDATE_PATH, useUpdateStatus } from '@/hooks/useUpdateStatus';
 import { fullTime } from '@/lib/format';
 import { connectionMeta, REALTIME_LABELS, workerStatus as workerStatusOf } from '@/lib/status';
+import { openSubmitDialog, subscribeSubmitDialog, type SubmitDialogRequest } from '@/lib/submitDialog';
 import type { IDashboard, IUpdateStatus } from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
 
@@ -516,6 +519,9 @@ export const Layout = () => {
   const status = useShellStatus();
   const [drawer, setDrawer] = useState(false);
   const [command, setCommand] = useState(false);
+  const [submitOpen, setSubmitOpen] = useState(false);
+  const [submitReq, setSubmitReq] = useState<SubmitDialogRequest>({});
+  const [saveDirs, setSaveDirs] = useState<string[]>([]);
   const openCommand = useCallback(() => { setDrawer(false); setCommand(true); }, []);
   useCommandShortcut(openCommand);
   const update = useUpdateStatus();
@@ -525,6 +531,20 @@ export const Layout = () => {
   const tabIndex = MOBILE_TABS.findIndex((t) => pathname.startsWith(t.path));
   const pullEnabled = useMediaQuery('(max-width: 1023px)');
   const { pull, refreshing, ready, threshold } = usePullToRefresh(pullEnabled);
+
+  useEffect(() => subscribeSubmitDialog((req) => {
+    setDrawer(false);
+    setCommand(false);
+    setSubmitReq(req);
+    setSubmitOpen(true);
+  }), []);
+
+  useEffect(() => {
+    if (!submitOpen || saveDirs.length > 0) return;
+    configApi.get()
+      .then((res) => setSaveDirs(Object.keys((res.config.save_dirs as Record<string, unknown>) ?? {})))
+      .catch(() => undefined);
+  }, [submitOpen, saveDirs.length]);
 
   const logout = async () => {
     try {
@@ -591,7 +611,7 @@ export const Layout = () => {
           />
         </nav>
 
-        <div className="flex shrink-0 items-center gap-2.5">
+        <div className="flex shrink-0 items-center gap-2">
           <SystemPulsePopover
             dashboard={status.dashboard}
             mode={status.mode}
@@ -600,6 +620,15 @@ export const Layout = () => {
             received24h={status.received24h}
             done24h={status.done24h}
           />
+          <button
+            type="button"
+            onClick={() => openSubmitDialog({ tab: 'paste' })}
+            aria-label="添加链接或搜索 YYSUB 资源"
+            className="press inline-flex h-8 items-center gap-1.5 rounded-md bg-primary/15 px-2.5 text-xs font-medium text-primary-ink hover:bg-primary/25"
+          >
+            <Plus className="size-3.5 shrink-0" />
+            <span>添加</span>
+          </button>
           <button
             type="button"
             onClick={openCommand}
@@ -621,7 +650,7 @@ export const Layout = () => {
           <BrandMark className="size-7" />
           <span className="font-serif text-base font-bold tracking-[0.06em] text-foreground">REELAY</span>
         </NavLink>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
           <span
             aria-label={!status.workerOnline ? '后台未运行' : status.stalled ? '有任务卡住' : status.monitorStalled ? '监控循环卡住' : status.configError ? '配置文件有误' : '后台运行中'}
             className={cn(
@@ -629,6 +658,14 @@ export const Layout = () => {
               !status.loaded ? 'bg-faint' : status.workerOnline && !status.stalled && !status.monitorStalled && !status.configError ? 'bg-success' : 'bg-warning',
             )}
           />
+          <button
+            type="button"
+            onClick={() => openSubmitDialog({ tab: 'paste' })}
+            aria-label="添加链接或搜索 YYSUB"
+            className="press grid size-9 place-items-center rounded-md text-primary-ink hover:bg-primary/15"
+          >
+            <Plus className="size-[19px]" />
+          </button>
           <button
             type="button"
             onClick={openCommand}
@@ -737,6 +774,13 @@ export const Layout = () => {
       </nav>
 
       <CommandMenu open={command} onOpenChange={setCommand} pages={COMMAND_PAGES} />
+      <SubmitLinkDialog
+        open={submitOpen}
+        onOpenChange={setSubmitOpen}
+        saveDirs={saveDirs}
+        initialTab={submitReq.tab ?? 'paste'}
+        initialQuery={submitReq.query ?? ''}
+      />
       <Toaster
         position={pullEnabled ? 'bottom-center' : 'bottom-right'}
         offset={pullEnabled ? { bottom: 'calc(5.25rem + env(safe-area-inset-bottom))' } : { bottom: 20, right: 24 }}

@@ -1,12 +1,13 @@
 /** 命令搜索（⌘K / Ctrl+K）：输入即过滤，跳转页面、切换主题、按片名搜索任务。上下键选择，回车执行。 */
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import type { LucideIcon } from 'lucide-react';
-import { CornerDownLeft, Layers, Monitor, Moon, Search, Sun } from 'lucide-react';
+import { CornerDownLeft, Layers, Link2, Monitor, Moon, Search, Sun, Tv } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { isMac } from '@/hooks/useCommandShortcut';
 import { useGlass } from '@/hooks/useGlass';
 import { setGlass } from '@/lib/appearance';
+import { openSubmitDialog } from '@/lib/submitDialog';
 import { useTheme } from 'next-themes';
 import { cn } from '@/lib/utils';
 
@@ -36,6 +37,10 @@ export function CommandMenu({ open, onOpenChange, pages }: {
     const go = (path: string) => () => { navigate(path); close(); };
     const theme = (value: string) => () => { setTheme(value); close(); };
     return [
+      { id: 'action-yysub', label: 'YYSUB 搜剧入库', group: '快捷操作', icon: Tv,
+        keywords: 'yysub 人人影视 搜剧 磁力 下载', run: () => { close(); openSubmitDialog({ tab: 'yysub' }); } },
+      { id: 'action-submit', label: '粘贴磁力 / 115 分享链接', group: '快捷操作', icon: Link2,
+        keywords: 'magnet ed2k 115 添加 提交 链接', run: () => { close(); openSubmitDialog({ tab: 'paste' }); } },
       ...pages.map((page) => ({ id: page.path, label: page.label, group: '页面', icon: page.icon,
         keywords: `${page.path} ${page.keywords ?? ''}`, run: go(page.path) })),
       { id: 'theme-light', label: '切换到浅色主题', group: '外观', icon: Sun, keywords: 'light theme 主题', run: theme('light') },
@@ -54,11 +59,18 @@ export function CommandMenu({ open, onOpenChange, pages }: {
       ? entries.filter((e) => `${e.label} ${e.keywords ?? ''}`.toLowerCase().includes(query))
       : entries;
     if (!query) return matched;
-    // 有输入时总能按片名搜任务
-    return [...matched, {
-      id: 'search-tasks', label: `在任务里搜索「${text.trim()}」`, group: '任务', icon: Search,
-      run: () => { navigate(`/tasks?q=${encodeURIComponent(text.trim())}`); close(); },
-    }];
+    // 有输入时总能按片名搜 YYSUB 或任务
+    return [
+      ...matched,
+      {
+        id: 'search-yysub', label: `在 YYSUB 搜索「${text.trim()}」`, group: 'YYSUB', icon: Tv,
+        run: () => { const q = text.trim(); close(); openSubmitDialog({ tab: 'yysub', query: q }); },
+      },
+      {
+        id: 'search-tasks', label: `在任务里搜索「${text.trim()}」`, group: '任务', icon: Search,
+        run: () => { navigate(`/tasks?q=${encodeURIComponent(text.trim())}`); close(); },
+      },
+    ];
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entries, query, text, navigate]);
 

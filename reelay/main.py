@@ -237,9 +237,11 @@ async def _run_live() -> int:
                         beat.ok()
                     await asyncio.sleep(1)
 
+        from .core import yysub_poller
         watch = asyncio.create_task(_restart_watch(store, started))
         tasks = [watch, *(asyncio.create_task(coro) for coro in (
-            _source_loop(pipeline, emit), worker.run(), sweep_loop(), bot.run_forever(),
+            _source_loop(pipeline, emit), yysub_poller.run_loop(pipeline, emit),
+            worker.run(), sweep_loop(), bot.run_forever(),
         ))]
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         if watch in done:

@@ -93,13 +93,14 @@ export const CONFIG_SECTIONS = [
   { label: 'AI 服务', tab: 'services', paths: ['llm'] },
   { label: 'TMDB', tab: 'services', paths: ['tmdb'] },
   { label: 'Telegram', tab: 'telegram', paths: ['telegram'] },
+  { label: 'YYSUB', tab: 'yysub', paths: ['yysub'] },
   { label: '115 请求限速', tab: 'connections', paths: ['p115'] },
   { label: '网络代理', tab: 'proxy', paths: ['proxy'] },
   { label: '运行参数', tab: 'system', paths: ['runtime'] },
 ];
 /** 设置页负责的配置块（插件页负责 providers、defaults 与 plugins）。追剧订阅与不再接收的作品存在数据库里，不在配置中。 */
 export const SYSTEM_KEYS = ['save_dirs', 'defaults', 'sources', 'forward', 'approval', 'ai', 'release',
-  'llm', 'tmdb', 'telegram', 'p115', 'proxy', 'runtime'];
+  'llm', 'tmdb', 'telegram', 'yysub', 'p115', 'proxy', 'runtime'];
 export const PLUGIN_KEYS = ['providers', 'defaults', 'plugins'];
 
 /**
@@ -137,6 +138,7 @@ export const URL_SECRETS: Array<{ path: string; secret: string; label: string }>
   { path: 'llm.base_url', secret: 'llm_api_key', label: 'AI 服务' },
   { path: 'tmdb.base_url', secret: 'tmdb_api_key', label: 'TMDB' },
   { path: 'proxy.url', secret: 'proxy_password', label: '网络代理' },
+  { path: 'yysub.base_url', secret: 'yysub_cookie', label: 'YYSUB' },
 ];
 
 /** 比较接口地址时去掉首尾空白与末尾的斜杠（与后端一致）。 */
