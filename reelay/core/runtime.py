@@ -57,11 +57,18 @@ class PluginState:
 class Services:
     """内核暴露给扩展的能力集。``store`` 只供内核模块使用，扩展用下面的方法。"""
 
-    def __init__(self, store, notify_targets, registry=None) -> None:
+    def __init__(self, store, notify_targets, registry=None, accept_message=None) -> None:
         self.store = store
         self._targets = notify_targets
         self._registry = registry
+        self._accept_message = accept_message
         self._known_series_cache: tuple[Any, Any, list[dict[str, Any]]] | None = None
+
+    async def accept_message(self, raw) -> Any:
+        """供来源类扩展向主管线投递新消息（进入标准接收/解析/审批/入库链路）。"""
+        if self._accept_message is None:
+            raise RuntimeError("当前运行环境不支持接收消息")
+        return await self._accept_message(raw)
 
     def data_dir(self) -> Path | None:
         """当前 Store 所在的数据目录（内存库返回 None，供扩展把大索引文件写在数据目录下）。"""

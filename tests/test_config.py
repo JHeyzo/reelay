@@ -105,11 +105,12 @@ class TestPluginSettings(unittest.TestCase):
                 found = registry.builtin_settings()
         finally:
             registry.builtin_settings.cache_clear()
-        self.assertEqual(set(found), {"organizer", "local_library"})
+        self.assertEqual(set(found), {"organizer", "local_library", "web_sources"})
         self.assertEqual(set(imported), {
             "reelay.plugins",
             "reelay.plugins.organizer.settings",
             "reelay.plugins.local_library.settings",
+            "reelay.plugins.web_sources.settings",
         })
 
     def test_extensions_bound_to_a_storage_reject_other_storages(self):

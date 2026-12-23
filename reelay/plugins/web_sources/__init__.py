@@ -1,0 +1,488 @@
+"""网页资源源自动抓取插件（``plugins.web_sources``）。
+
+- 默认关闭，在管理台「插件」页开启后由 Worker 的 ``periodic_tick`` 定时轮询，与 Telegram 监听完全并行；
+- 采用通用底座 + 站点适配器架构（首批内置 BT影视 ``btbtla.com``，后续可直接扩展其他站点或 RSS）；
+- 内置水位线增量抓取、三层异步版本优选（硬过滤 → 同轮聚合 → 跨轮高配递进 + 可选延迟汇总窗口），
+  复用 Reelay 原生 ``release.compare`` 偏好设置与完整识别/订阅/审批/入库链路。
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import Any
+
+from ...core import runtime, tmdb
+from ...core.contracts import PipelineContext
+from ...core.registry import register
+from . import http_client, selector, settings
+from .adapters import ADAPTERS, list_adapters
+from .models import FeedEntry, ResolvedItem
+
+log = logging.getLogger("reelay.plugin.web_sources")
+
+NAME = "web_sources"
+MAX_SEEN_IDS = 500
+MAX_RECENT_ITEMS = 20
+DETAIL_SPACING_SEC = 0.25
+MAX_BACKOFF_SEC = 3600.0
+
+
+def _numeric_id(entry_id: str) -> int | None:
+    return int(entry_id) if entry_id and entry_id.isdigit() else None
+
+
+def _subscribed_title_set(services: runtime.Services) -> set[str]:
+    names: set[str] = set()
+    for sub in services.subscriptions():
+        if sub.get("finished"):
+            continue
+        for key in ("title", "name", "original_title"):
+            val = sub.get(key)
+            if isinstance(val, str) and val.strip():
+                norm = tmdb.normalize(val)
+                if norm:
+                    names.add(norm)
+        for alias in sub.get("aliases") or ():
+            if isinstance(alias, str) and alias.strip():
+                norm = tmdb.normalize(alias)
+                if norm:
+                    names.add(norm)
+    return names
+
+
+def _select_new_entries(
+    entries: list[FeedEntry],
+    *,
+    watermark_id: str | None,
+    seen_ids: set[str],
+    limit: int,
+) -> list[FeedEntry]:
+    """从按时间倒序的列表中选出尚未处理的新条目（按从旧到新返回，最多 limit 条）。"""
+    wm_num = _numeric_id(watermark_id or "")
+    fresh: list[FeedEntry] = []
+    for entry in entries:
+        if entry.entry_id in seen_ids:
+            continue
+        cur_num = _numeric_id(entry.entry_id)
+        if wm_num is not None and cur_num is not None and cur_num <= wm_num:
+            continue
+        fresh.append(entry)
+        if len(fresh) >= limit:
+            break
+    # 翻转为由旧到新，确保同轮推进水位线与任务时间顺序自然
+    fresh.reverse()
+    return fresh
+
+
+@register(kind="event", event="on_daily")
+class WebSourcesPlugin:
+    name = NAME
+    default_enabled = False
+    event = "on_daily"
+    ui_label = "网页资源源"
+    ui_description = (
+        "定时抓取免登录影视资源站（如 BT影视 btbtla.com），提取磁力链接并按你的版本偏好"
+        "执行三层异步优选（去水印/最低清晰度 → 同轮去重 → 跨轮高配递进），与 Telegram 监听并行进入同一套审批与入库链路。"
+    )
+    ui_config_type = "web_sources"
+    ui_actions = ("status", "fetch_now", "reset_state")
+    provides = {
+        "periodic_tick": "tick",
+    }
+
+    def __init__(self) -> None:
+        self._poll_lock = asyncio.Lock()
+        self._next_poll_at: float = 0.0
+        self._detail_spacing_sec: float = DETAIL_SPACING_SEC
+        self._fetcher = http_client.fetch_html
+
+    def _effective_config(self) -> dict[str, Any]:
+        cfg = runtime.get_config()
+        section = dict(settings.DEFAULTS)
+        raw = runtime.plugin_config(self.name, cfg)
+        if raw:
+            for key, val in raw.items():
+                if key == "sites" and isinstance(val, dict):
+                    merged_sites = {
+                        sid: dict(sdef, media_types=list(sdef["media_types"]))
+                        for sid, sdef in settings.SITE_DEFAULTS.items()
+                    }
+                    for sid, sval in val.items():
+                        if sid in merged_sites and isinstance(sval, dict):
+                            merged_sites[sid].update(sval)
+                    section["sites"] = merged_sites
+                else:
+                    section[key] = val
+        return section
+
+    async def handle(self, ctx: PipelineContext) -> None:
+        """每日事件：顺手清理超过 7 天的优选账本记录。"""
+        services = runtime.services()
+        state = services.state(self.name)
+        ledger = selector.SelectionLedger(state.get("ledger"))
+        ledger.prune()
+        state.set("ledger", ledger.to_dict())
+
+    async def tick(self) -> None:
+        """由 Worker 定期调用：始终检查到期暂存条目，到点则执行新一轮站点轮询。"""
+        if self._poll_lock.locked():
+            return
+        async with self._poll_lock:
+            services = runtime.services()
+            plugin_cfg = self._effective_config()
+            now_wall = time.time()
+            # 1. 先放出已到延迟窗口的暂存条目（即使还没到下一次站点抓取间隔）
+            await self._flush_pending_locked(services, plugin_cfg, now_wall)
+
+            # 2. 检查是否到达定时抓取间隔（0 表示仅手动抓取）
+            interval_min = int(plugin_cfg.get("poll_interval_minutes") or 0)
+            if interval_min <= 0:
+                return
+            now_mono = time.monotonic()
+            if now_mono < self._next_poll_at:
+                return
+
+            result = await self._poll_all_locked(services, plugin_cfg, site_filter=None, now_wall=now_wall)
+            errors = result.get("errors") or {}
+            base_sec = interval_min * 60
+            if errors:
+                # 全部启用的站点都出错时指数退避，部分成功保持正常间隔
+                enabled_count = len(result.get("sites") or {})
+                if enabled_count and len(errors) >= enabled_count:
+                    state = services.state(self.name)
+                    fail_streak = max(
+                        (int((state.get(f"site:{sid}") or {}).get("consecutive_errors") or 1) for sid in errors),
+                        default=1,
+                    )
+                    delay = min(base_sec * (2 ** min(fail_streak - 1, 4)), MAX_BACKOFF_SEC)
+                    self._next_poll_at = time.monotonic() + delay
+                    return
+            self._next_poll_at = time.monotonic() + base_sec
+
+    async def _flush_pending_locked(
+        self,
+        services: runtime.Services,
+        plugin_cfg: dict[str, Any],
+        now_wall: float,
+    ) -> int:
+        state = services.state(self.name)
+        ledger = selector.SelectionLedger(state.get("ledger"))
+        if not ledger.pending:
+            return 0
+        release_prefs = (runtime.get_config() or {}).get("release") or {}
+        ready = ledger.flush_due_pending(
+            dedup_mode=str(plugin_cfg.get("dedup_mode") or "upgrade"),
+            hold_minutes=int(plugin_cfg.get("hold_minutes") or 0),
+            release_prefs=release_prefs,
+            now=now_wall,
+        )
+        if not ready:
+            return 0
+        submitted = 0
+        recent = list(state.get("recent_items") or [])
+        for gkey, item in ready:
+            adapter = ADAPTERS.get(item.site)
+            if adapter is None:
+                continue
+            raw = adapter.format_raw_message(item, group_key=gkey)
+            ctx = await services.accept_message(raw)
+            if ctx is not None:
+                submitted += 1
+                recent.insert(0, self._recent_record(item, ctx.task_id, now_wall))
+        state.set("ledger", ledger.to_dict())
+        state.set("recent_items", recent[:MAX_RECENT_ITEMS])
+        if submitted:
+            log.info("网页资源源延迟窗口到期，已推送 %d 条优选资源", submitted)
+        return submitted
+
+    @staticmethod
+    def _recent_record(item: ResolvedItem, task_id: str, ts: float) -> dict[str, Any]:
+        return {
+            "task_id": task_id,
+            "site": item.site,
+            "entry_id": item.entry_id,
+            "title": item.show_title or item.release_title,
+            "release_title": item.release_title,
+            "resolution": item.resolution,
+            "size": item.size_text,
+            "media_type": item.media_type,
+            "detail_url": item.detail_url,
+            "submitted_at": ts,
+        }
+
+    async def _poll_all_locked(
+        self,
+        services: runtime.Services,
+        plugin_cfg: dict[str, Any],
+        *,
+        site_filter: str | None,
+        now_wall: float,
+    ) -> dict[str, Any]:
+        root_cfg = runtime.get_config() or {}
+        release_prefs = root_cfg.get("release") or {}
+        use_proxy = bool(plugin_cfg.get("use_proxy", False))
+        dedup_mode = str(plugin_cfg.get("dedup_mode") or "upgrade")
+        hold_minutes = int(plugin_cfg.get("hold_minutes") or 0)
+        max_items = int(plugin_cfg.get("max_items_per_poll") or 20)
+        subscribed_titles = _subscribed_title_set(services) if plugin_cfg.get("subscriptions_only") else None
+
+        state = services.state(self.name)
+        ledger = selector.SelectionLedger(state.get("ledger"))
+        recent = list(state.get("recent_items") or [])
+
+        sites_cfg = plugin_cfg.get("sites") or {}
+        target_ids = [site_filter] if site_filter else list(ADAPTERS.keys())
+        site_results: dict[str, dict[str, Any]] = {}
+        errors: dict[str, str] = {}
+
+        total_scanned = 0
+        total_fetched = 0
+        total_filtered = 0
+        total_dedup_skipped = 0
+        total_held = 0
+        total_submitted = 0
+        total_duplicate_tasks = 0
+
+        def _fetch_html(url: str) -> str:
+            return self._fetcher(url, timeout=15.0, use_proxy=use_proxy, cfg=root_cfg)
+
+        for site_id in target_ids:
+            adapter = ADAPTERS.get(site_id)
+            if adapter is None:
+                raise ValueError(f"不支持的站点：{site_id}")
+            scfg = sites_cfg.get(site_id) or {}
+            if site_filter is None and not scfg.get("enabled", False):
+                continue
+
+            base_url = str(scfg.get("base_url") or adapter.default_base_url).rstrip("/")
+            allowed_types = set(scfg.get("media_types") or ["movie", "tv"])
+            site_state = dict(state.get(f"site:{site_id}") or {})
+            seen_list = list(site_state.get("seen_ids") or [])
+            seen_set = set(seen_list)
+            watermark_id = site_state.get("watermark_id")
+
+            summary = {
+                "site": site_id,
+                "label": adapter.label,
+                "scanned": 0,
+                "new_entries": 0,
+                "fetched": 0,
+                "filtered": 0,
+                "dedup_skipped": 0,
+                "held": 0,
+                "submitted": 0,
+                "duplicate_tasks": 0,
+                "error": "",
+            }
+
+            try:
+                entries = await asyncio.to_thread(adapter.fetch_listing, base_url, _fetch_html)
+                summary["scanned"] = len(entries)
+                total_scanned += len(entries)
+
+                fresh = _select_new_entries(
+                    entries,
+                    watermark_id=watermark_id,
+                    seen_ids=seen_set,
+                    limit=max_items,
+                )
+                summary["new_entries"] = len(fresh)
+
+                resolved_items: list[ResolvedItem] = []
+                for idx, entry in enumerate(fresh):
+                    reason = selector.listing_filter_reason(entry, plugin_cfg)
+                    if reason is not None:
+                        summary["filtered"] += 1
+                        total_filtered += 1
+                        seen_list.append(entry.entry_id)
+                        seen_set.add(entry.entry_id)
+                        continue
+
+                    if idx > 0 and self._detail_spacing_sec > 0:
+                        await asyncio.sleep(self._detail_spacing_sec)
+
+                    try:
+                        item = await asyncio.to_thread(adapter.resolve_entry, entry, base_url, _fetch_html)
+                    except Exception as exc:  # noqa: BLE001 - 单条详情失败不阻塞整轮
+                        log.warning("网页资源源 %s 解析详情失败 (%s): %s", site_id, entry.detail_url, exc)
+                        continue
+
+                    summary["fetched"] += 1
+                    total_fetched += 1
+                    seen_list.append(entry.entry_id)
+                    seen_set.add(entry.entry_id)
+
+                    if item is None:
+                        summary["filtered"] += 1
+                        total_filtered += 1
+                        continue
+
+                    item_reason = selector.item_filter_reason(
+                        item,
+                        plugin_cfg,
+                        allowed_media_types=allowed_types,
+                        subscribed_titles=subscribed_titles,
+                    )
+                    if item_reason is not None:
+                        summary["filtered"] += 1
+                        total_filtered += 1
+                        continue
+                    resolved_items.append(item)
+
+                ready, dedup_skipped, held = ledger.select_batch(
+                    resolved_items,
+                    dedup_mode=dedup_mode,
+                    hold_minutes=hold_minutes,
+                    release_prefs=release_prefs,
+                    now=now_wall,
+                )
+                summary["dedup_skipped"] = dedup_skipped
+                summary["held"] = held
+                total_dedup_skipped += dedup_skipped
+                total_held += held
+
+                for gkey, item in ready:
+                    raw = adapter.format_raw_message(item, group_key=gkey)
+                    ctx = await services.accept_message(raw)
+                    if ctx is not None:
+                        summary["submitted"] += 1
+                        total_submitted += 1
+                        recent.insert(0, self._recent_record(item, ctx.task_id, now_wall))
+                    else:
+                        summary["duplicate_tasks"] += 1
+                        total_duplicate_tasks += 1
+
+                # 更新水位线：取本次抓取条目与历史水位线中的最大数值 ID
+                new_wm = watermark_id
+                new_wm_num = _numeric_id(new_wm or "")
+                for entry in fresh:
+                    cur_num = _numeric_id(entry.entry_id)
+                    if cur_num is not None and (new_wm_num is None or cur_num > new_wm_num):
+                        new_wm_num = cur_num
+                        new_wm = entry.entry_id
+                if new_wm is None and entries:
+                    new_wm = entries[0].entry_id
+
+                totals = dict(site_state.get("totals") or {})
+                totals["submitted"] = int(totals.get("submitted") or 0) + summary["submitted"]
+                totals["filtered"] = int(totals.get("filtered") or 0) + summary["filtered"]
+                totals["dedup_skipped"] = int(totals.get("dedup_skipped") or 0) + summary["dedup_skipped"]
+
+                site_state.update({
+                    "watermark_id": new_wm,
+                    "seen_ids": seen_list[-MAX_SEEN_IDS:],
+                    "last_run_at": now_wall,
+                    "last_ok_at": now_wall,
+                    "last_error": "",
+                    "consecutive_errors": 0,
+                    "last_summary": summary,
+                    "totals": totals,
+                })
+                state.set(f"site:{site_id}", site_state)
+            except Exception as exc:  # noqa: BLE001 - 单站点网络或结构异常隔离
+                err_msg = str(exc)[:240] or type(exc).__name__
+                log.warning("网页资源源 %s 抓取失败：%s", site_id, err_msg)
+                summary["error"] = err_msg
+                errors[site_id] = err_msg
+                site_state.update({
+                    "last_run_at": now_wall,
+                    "last_error": err_msg,
+                    "consecutive_errors": int(site_state.get("consecutive_errors") or 0) + 1,
+                    "last_summary": summary,
+                })
+                state.set(f"site:{site_id}", site_state)
+
+            site_results[site_id] = summary
+
+        state.set("ledger", ledger.to_dict())
+        state.set("recent_items", recent[:MAX_RECENT_ITEMS])
+        state.set("last_poll_at", now_wall)
+
+        # 顺手检查是否有到期的暂存条目（在保存当前批次账本之后，避免相互覆盖）
+        flushed = await self._flush_pending_locked(services, plugin_cfg, now_wall)
+        total_submitted += flushed
+        final_ledger = selector.SelectionLedger(state.get("ledger"))
+
+        return {
+            "ok": not errors,
+            "polled_at": now_wall,
+            "sites": site_results,
+            "scanned": total_scanned,
+            "fetched": total_fetched,
+            "filtered": total_filtered,
+            "dedup_skipped": total_dedup_skipped,
+            "held": total_held,
+            "submitted": total_submitted,
+            "duplicate_tasks": total_duplicate_tasks,
+            "pending_count": len(final_ledger.pending),
+            "errors": errors,
+        }
+
+    # ------------------------------------------------------------------ #
+    # 管理台动作（ui_actions）
+    # ------------------------------------------------------------------ #
+    def status(self, payload: dict[str, Any]) -> dict[str, Any]:
+        services = runtime.services()
+        state = services.state(self.name)
+        plugin_cfg = self._effective_config()
+        ledger = selector.SelectionLedger(state.get("ledger"))
+        sites_cfg = plugin_cfg.get("sites") or {}
+
+        sites_info: list[dict[str, Any]] = []
+        for adapter in list_adapters():
+            sstate = state.get(f"site:{adapter.site_id}") or {}
+            scfg = sites_cfg.get(adapter.site_id) or {}
+            sites_info.append({
+                "site_id": adapter.site_id,
+                "label": adapter.label,
+                "description": adapter.description,
+                "enabled": bool(scfg.get("enabled", False)),
+                "base_url": scfg.get("base_url") or adapter.default_base_url,
+                "watermark_id": sstate.get("watermark_id"),
+                "last_run_at": sstate.get("last_run_at"),
+                "last_ok_at": sstate.get("last_ok_at"),
+                "last_error": sstate.get("last_error") or "",
+                "consecutive_errors": int(sstate.get("consecutive_errors") or 0),
+                "last_summary": sstate.get("last_summary"),
+                "totals": sstate.get("totals") or {"submitted": 0, "filtered": 0, "dedup_skipped": 0},
+            })
+
+        return {
+            "last_poll_at": state.get("last_poll_at"),
+            "pending_count": len(ledger.pending),
+            "tracked_groups": len(ledger.best_sent),
+            "sites": sites_info,
+            "recent_items": list(state.get("recent_items") or [])[:10],
+        }
+
+    async def fetch_now(self, payload: dict[str, Any]) -> dict[str, Any]:
+        site_filter = payload.get("site")
+        if site_filter is not None and (type(site_filter) is not str or site_filter not in ADAPTERS):
+            raise ValueError("site 参数必须是已支持的站点标识")
+        async with self._poll_lock:
+            services = runtime.services()
+            plugin_cfg = self._effective_config()
+            now_wall = time.time()
+            result = await self._poll_all_locked(services, plugin_cfg, site_filter=site_filter, now_wall=now_wall)
+            interval_min = int(plugin_cfg.get("poll_interval_minutes") or 0)
+            if interval_min > 0:
+                self._next_poll_at = time.monotonic() + interval_min * 60
+            return result
+
+    def reset_state(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """重置水位线与优选账本（可按站点或全部清除）。"""
+        site_filter = payload.get("site")
+        if site_filter is not None and (type(site_filter) is not str or site_filter not in ADAPTERS):
+            raise ValueError("site 参数必须是已支持的站点标识")
+        services = runtime.services()
+        state = services.state(self.name)
+        targets = [site_filter] if site_filter else list(ADAPTERS.keys())
+        for sid in targets:
+            state.delete(f"site:{sid}")
+        if site_filter is None:
+            state.delete("ledger")
+            state.delete("recent_items")
+            state.delete("last_poll_at")
+        self._next_poll_at = 0.0
+        return {"ok": True, "cleared_sites": targets}

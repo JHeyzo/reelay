@@ -4,6 +4,8 @@ import { localLibraryFlowNote } from './local_library/config';
 import { LocalLibraryEditor } from './local_library/LocalLibraryEditor';
 import { organizerFlowNote } from './organizer/layouts';
 import { OrganizerEditor } from './organizer/OrganizerEditor';
+import { webSourcesFlowNote } from './web_sources/config';
+import { WebSourcesEditor } from './web_sources/WebSourcesEditor';
 import type { PluginEditorProps } from './types';
 
 /** 内置插件在管理台里的专用界面。 */
@@ -21,4 +23,5 @@ export interface PluginUi {
 export const PLUGIN_UI: Record<string, PluginUi> = {
   media_library: { editor: OrganizerEditor, flowNote: organizerFlowNote },
   local_library: { editor: LocalLibraryEditor, flowNote: localLibraryFlowNote },
+  web_sources: { editor: WebSourcesEditor, flowNote: webSourcesFlowNote },
 };

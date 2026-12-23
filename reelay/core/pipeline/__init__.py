@@ -15,6 +15,7 @@ from typing import Any
 
 from .. import runtime
 from ..config import config_revision, normalize_config
+from ..contracts import PipelineContext
 from ..registry import Registry
 from ..store import Store
 from .hooks import (
@@ -42,10 +43,13 @@ class Pipeline(_IngestMixin, _TransferMixin, _ScheduleMixin):
         self._config_stamp: tuple[int, int, int] | None = None  # 上次读取时配置文件的 (inode, mtime, 大小)
         self.save_dirs: dict[str, str] = self.cfg["save_dirs"]
         self._organize_locks: dict[str, asyncio.Lock] = {}
-        self.services = runtime.Services(store, self.notify_targets, registry)
+        self.services = runtime.Services(store, self.notify_targets, registry, accept_message=self._accept_raw)
         # 启动补拉期间推迟日报（见 hold_daily）；消息源完成补拉后由主进程置为 True
         self.sources_ready = True
         self._daily_hold_until: float | None = None
+
+    async def _accept_raw(self, raw) -> PipelineContext | None:
+        return await self.accept(PipelineContext(raw=raw))
 
 
 __all__ = [
