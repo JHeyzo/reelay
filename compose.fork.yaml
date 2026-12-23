@@ -1,0 +1,52 @@
+# Fork 版 Docker Compose：直接拉取本仓库自动构建的镜像（含磁力解析与网页手动添加，支持 amd64 / arm64）。
+# 启动：docker compose -f compose.fork.yaml up -d
+# 更新：docker compose -f compose.fork.yaml pull && docker compose -f compose.fork.yaml up -d
+services:
+  worker:
+    image: ghcr.io/jheyzo/reelay:${REELAY_VERSION:-latest}
+    init: true
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - reelay-data:/app/data
+      - ./deploy/plugins:/app/data/plugins:ro
+      # 可选：启用「本地影视库索引」插件时，只读挂载本地实体盘或 STRM 目录（切勿挂网盘 FUSE 目录）
+      # - /path/to/media:/media:ro
+    healthcheck:
+      test: ["CMD", "python", "-m", "reelay.core.health", "worker"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    stop_grace_period: 120s
+
+  web:
+    image: ghcr.io/jheyzo/reelay:${REELAY_VERSION:-latest}
+    init: true
+    command: ["python", "-m", "reelay.web"]
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      REELAY_WEB_HOST: 0.0.0.0
+      REELAY_WEB_PORT: "28080"
+    volumes:
+      - reelay-data:/app/data
+      - ./deploy/plugins:/app/data/plugins:ro
+      # 可选：与 worker 保持一致，供管理台「立即扫描」与本地刮削海报展示
+      # - /path/to/media:/media:ro
+    ports:
+      - "127.0.0.1:28080:28080"
+    healthcheck:
+      test: ["CMD", "python", "-m", "reelay.core.health", "web"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    stop_grace_period: 120s
+
+volumes:
+  reelay-data:

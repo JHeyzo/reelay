@@ -12,6 +12,7 @@ on:
 permissions:
   contents: write
   issues: write
+  packages: write
 
 concurrency:
   group: sync-upstream
@@ -21,6 +22,8 @@ jobs:
   sync:
     name: 合并 Derrors/reelay main
     runs-on: ubuntu-24.04
+    outputs:
+      pushed: ${{ steps.push.outputs.ok }}
     steps:
       - name: 检出完整历史
         uses: actions/checkout@v7
@@ -123,3 +126,12 @@ jobs:
           else
             gh issue create --title "$title" --body "$body"
           fi
+
+  publish_image:
+    name: 构建并推送最新镜像
+    needs: sync
+    if: needs.sync.outputs.pushed == 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/fork-image.yml
