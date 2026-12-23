@@ -1,0 +1,125 @@
+name: 定期合并上游
+
+# 每天自动检查上游 Derrors/reelay 的 main 分支：
+# - 无新提交时直接结束；
+# - 可无冲突合并且后端校验通过时自动推送到本仓库 main；
+# - 发生冲突、测试未通过或上游改动了 workflow 导致 GITHUB_TOKEN 无权推送时，记录冲突并创建/更新 Issue 提醒。
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: 合并 Derrors/reelay main
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 检出完整历史
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: 拉取上游并检查差异
+        id: check
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/Derrors/reelay.git
+          git fetch upstream main
+          behind="$(git rev-list --count HEAD..upstream/main)"
+          upstream_sha="$(git rev-parse --short upstream/main)"
+          echo "behind=$behind" >> "$GITHUB_OUTPUT"
+          echo "upstream_sha=$upstream_sha" >> "$GITHUB_OUTPUT"
+          echo "落后上游提交数：$behind（上游最新：$upstream_sha）"
+
+      - name: 尝试无冲突合并
+        id: merge
+        if: steps.check.outputs.behind != '0'
+        run: |
+          if git merge --no-edit upstream/main; then
+            echo "status=merged" >> "$GITHUB_OUTPUT"
+          else
+            conflicts="$(git diff --name-only --diff-filter=U | paste -sd ',' -)"
+            git merge --abort
+            echo "status=conflict" >> "$GITHUB_OUTPUT"
+            echo "conflicts=$conflicts" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 安装 Python 验证合并结果
+        if: steps.merge.outputs.status == 'merged'
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: constraints.txt
+
+      - name: 运行后端检查与单元测试
+        id: verify
+        if: steps.merge.outputs.status == 'merged'
+        run: |
+          pip install -c constraints.txt -e ".[all,dev]"
+          if ruff check . && python -m unittest discover -s tests; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 推送合并结果到 main
+        id: push
+        if: steps.merge.outputs.status == 'merged' && steps.verify.outputs.ok == 'true'
+        run: |
+          if git push origin main; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 合并异常时创建或更新提醒 Issue
+        if: >-
+          steps.check.outputs.behind != '0' &&
+          (steps.merge.outputs.status != 'merged' || steps.verify.outputs.ok != 'true' || steps.push.outputs.ok != 'true')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_SHA: ${{ steps.check.outputs.upstream_sha }}
+          BEHIND: ${{ steps.check.outputs.behind }}
+          MERGE_STATUS: ${{ steps.merge.outputs.status }}
+          CONFLICTS: ${{ steps.merge.outputs.conflicts }}
+          VERIFY_OK: ${{ steps.verify.outputs.ok }}
+          PUSH_OK: ${{ steps.push.outputs.ok }}
+        run: |
+          title="上游同步需处理（Derrors/reelay@${UPSTREAM_SHA}）"
+          commits="$(git log --oneline -n 20 HEAD..upstream/main)"
+          if [ "$MERGE_STATUS" != "merged" ]; then
+            reason="自动合并发生冲突，冲突文件：\`${CONFLICTS:-未知}\`"
+          elif [ "$VERIFY_OK" != "true" ]; then
+            reason="合并无冲突，但合并后的后端检查或单元测试未通过"
+          else
+            reason="合并与测试均通过，但推送失败（通常是上游改动了 \`.github/workflows/\`，受限于 GITHUB_TOKEN 权限）"
+          fi
+          body=$(cat <<EOF
+          检测到上游 \`Derrors/reelay\` \`main\` 新增 **${BEHIND}** 个提交（最新 \`${UPSTREAM_SHA}\`），自动同步未完成：
+
+          - **原因**：${reason}
+          - **运行日志**：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+
+          ### 上游新增提交（最多 20 条）
+          \`\`\`
+          ${commits}
+          \`\`\`
+          EOF
+          )
+          existing="$(gh issue list --state open --search 'in:title 上游同步需处理' --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh issue edit "$existing" --title "$title" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi
