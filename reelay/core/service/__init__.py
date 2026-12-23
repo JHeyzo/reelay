@@ -23,10 +23,11 @@ from .review import ReviewMixin
 from .settings import SettingsMixin
 from .sources import SourceMixin
 from .tasks import TaskOpsMixin
+from .yysub_service import YysubMixin
 
 __all__ = ["ManagementService", "ConflictError", "NotFoundError", "parsed_sample"]
 
 
 class ManagementService(OverviewMixin, TaskOpsMixin, ReviewMixin, SourceMixin, CatalogMixin, FollowMixin,
-                        AIServiceMixin, SettingsMixin):
+                        AIServiceMixin, SettingsMixin, YysubMixin):
     """Web、控制 Bot 与 MCP 使用的全部业务操作。"""

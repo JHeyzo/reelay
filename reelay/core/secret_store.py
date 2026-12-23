@@ -30,6 +30,7 @@ NAMES = {
     "web_password": "Web 登录密码",
     "mcp_token": "MCP 访问令牌（读写）",
     "mcp_readonly_token": "MCP 访问令牌（只读）",
+    "yysub_cookie": "YYSUB 登录 Cookie",
 }
 # 外部 Agent 凭它们经 Web 的 /mcp 操作 Reelay，至少 24 个字符，两个不能相同。
 TOKEN_NAMES = ("mcp_token", "mcp_readonly_token")

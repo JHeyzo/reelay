@@ -21,7 +21,7 @@ from ..core.bootstrap import open_service
 from ..core.config import load_env
 from ..core.contracts import StorageBusy
 from ..core.service import ConflictError, NotFoundError
-from . import ai, auth, config, follow, library, sources, storage, system, tasks
+from . import ai, auth, config, follow, library, sources, storage, system, tasks, yysub
 from .realtime import EventBus, close_all_streams
 
 log = logging.getLogger("reelay.web")
@@ -137,7 +137,7 @@ def create_app(*, data_dir: str | Path | None = None, frontend_dir: str | Path |
     for api in (auth.router(store, service), system.router(service, store, bus, log_file=data / paths.LOG.name),
                 tasks.router(service), config.router(service, registry),
                 storage.router(service), sources.router(service), follow.router(service),
-                library.router(service), ai.router(service)):
+                library.router(service), ai.router(service), yysub.router(service)):
         app.include_router(api)
     mount_provider_routes(app, registry, service)
     if mcp:

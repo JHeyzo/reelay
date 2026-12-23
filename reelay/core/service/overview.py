@@ -125,6 +125,26 @@ class OverviewMixin(ServiceBase):
                 "label": "TMDB 元数据",
             },
         }
+        yysub_cfg = self.pipeline.cfg.get("yysub") or {}
+        yysub_cookie = bool(secret_store.get("yysub_cookie"))
+        if yysub_cfg.get("enabled") or yysub_cookie:
+            yysub_obs = health.get("yysub") or {}
+            raw_status = str(yysub_obs.get("status") or "")
+            mapped = {
+                "auth_failed": "expired",
+                "blocked": "error",
+                "disabled": "unverified",
+            }.get(raw_status, raw_status or ("unverified" if yysub_cookie else "not_configured"))
+            entry: dict[str, Any] = {
+                "configured": yysub_cookie,
+                "label": "YYSUB 巡检",
+                "status": mapped,
+            }
+            if yysub_obs.get("updated_at"):
+                entry["observed_at"] = yysub_obs["updated_at"]
+            if yysub_obs.get("error"):
+                entry["error"] = yysub_obs["error"]
+            connections["yysub"] = entry
         observed_as = {"telegram": "source"}
         if storage_health_key:
             observed_as[storage_key] = storage_health_key

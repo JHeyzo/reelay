@@ -59,6 +59,17 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     "runtime": {"concurrency": 3, "log_level": "INFO", "task_retention_days": 180},
     # 网络代理：Telegram、TMDB、AI 服务、GitHub（检查更新）各自是否走代理（115 始终直连）；代理密码在 secrets.json
     "proxy": {"url": "", "telegram": True, "tmdb": True, "ai": True, "github": True},
+    # YYeTs 人人影视（www.yysub.cc）：登录 Cookie 存在 secrets.json，与 Telegram 监听并行运行
+    "yysub": {
+        "enabled": False,
+        "base_url": "https://www.yysub.cc",
+        "poll_interval_min": 30,
+        "preferred_formats": ["WEB-2160P", "WEB-1080P", "HR-HDTV"],
+        "watch_home": True,
+        "watch_subscriptions": True,
+        "source_name": "yysub",
+        "use_proxy": False,
+    },
     "plugins": {},
 }
 # 内核自己的系统配置键；Provider 还可以声明自己的系统配置段（如 115 存储的 p115），见 system_keys
@@ -200,7 +211,7 @@ def normalize_config(data: Any) -> dict[str, Any]:
     if "save_dirs" in data:
         cfg["save_dirs"] = copy.deepcopy(data["save_dirs"])
     for key in ("save_dirs", "defaults", "forward", "providers", "plugins", "approval", "schedule", "ai", "release",
-                "llm", "tmdb", "telegram", "runtime", "proxy", *sections):
+                "llm", "tmdb", "telegram", "runtime", "proxy", "yysub", *sections):
         if not isinstance(cfg[key], dict):
             raise ValueError(f"{key} 必须是对象")
     dirs = cfg["save_dirs"]
@@ -338,6 +349,29 @@ def _validate_services(cfg: dict) -> None:
         raise ValueError(f"runtime.log_level 必须为 {'、'.join(LOG_LEVELS)} 之一")
     from .proxy import validate as validate_proxy
     validate_proxy(cfg["proxy"])
+    _validate_yysub(cfg["yysub"])
+
+
+def _validate_yysub(section: dict) -> None:
+    for key in ("enabled", "watch_home", "watch_subscriptions", "use_proxy"):
+        if type(section.get(key)) is not bool:
+            raise ValueError(f"yysub.{key} 必须是 true 或 false")
+    base_url = section.get("base_url")
+    if type(base_url) is not str:
+        raise ValueError("yysub.base_url 必须是字符串")
+    base_url = base_url.strip()
+    if base_url and not re.match(r"https?://[^/\s]+", base_url):
+        raise ValueError("yysub.base_url 必须是 http(s):// 开头的地址，留空使用默认 https://www.yysub.cc")
+    section["base_url"] = (base_url or "https://www.yysub.cc").rstrip("/")
+    _number(section, "poll_interval_min", "yysub", 10, 1440, integer=True)
+    formats = section.get("preferred_formats")
+    if type(formats) is not list or len(formats) > 20 or any(type(v) is not str or not v.strip() for v in formats):
+        raise ValueError("yysub.preferred_formats 必须是非空字符串数组（最多 20 项）")
+    section["preferred_formats"] = list(dict.fromkeys(v.strip().upper() for v in formats))
+    source_name = section.get("source_name")
+    if type(source_name) is not str or not source_name.strip() or len(source_name.strip()) > 64:
+        raise ValueError("yysub.source_name 必须是 1 到 64 字的非空字符串")
+    section["source_name"] = source_name.strip()
 
 
 def _validate_rule(rule: dict, dirs: dict, label: str) -> None:

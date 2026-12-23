@@ -124,9 +124,9 @@ function SourceCard({ index, source, defaults, aliases, catalog, collapsible, ex
             </Notice>
           ) : null}
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-            <Field label="Bot 或频道" className="md:col-span-2 xl:col-span-3" hint={bots.length > 1 ? `这 ${bots.length} 个来源共用这张卡片的设置。` : undefined}>
+            <Field label="来源标识（Bot / 频道 / YYSUB）" className="md:col-span-2 xl:col-span-3" hint={bots.length > 1 ? `这 ${bots.length} 个来源共用这张卡片的设置。` : undefined}>
               <ListInput
-                id={`source-${index}`} placeholder="@resource_bot；多个用逗号分开，共用这张卡片的设置"
+                id={`source-${index}`} placeholder="@resource_bot 或 yysub；多个用逗号分开，共用这张卡片的设置"
                 value={bots} onChange={list => onChange({ bot: botValue(list) })}
               />
             </Field>

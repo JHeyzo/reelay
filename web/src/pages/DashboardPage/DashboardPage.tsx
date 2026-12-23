@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowRight, Inbox, Plus, Sparkles } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Inbox, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -8,7 +8,6 @@ import { subscriptionApi, type ISubscription } from '@/api/subscriptions';
 import { taskApi } from '@/api/tasks';
 import { RefreshError } from '@/components/app/ErrorState';
 import { MediaCover } from '@/components/app/MediaCover';
-import { SubmitLinkDialog } from '@/components/SubmitLinkDialog';
 import { TaskDetailSheet } from '@/components/TaskDetailSheet';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -197,7 +196,6 @@ export default function DashboardPage() {
   const [busy, setBusy] = useState<Set<string>>(new Set());
   const [enablingSource, setEnablingSource] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
-  const [submitOpen, setSubmitOpen] = useState(false);
   // 检片台手选保存目录提升到父层：键盘 Enter 与舞台按钮必须用同一份选择，避免 Enter 静默落自动目录。
   const [deskDir, setDeskDir] = useState('');
   const [dirTaskId, setDirTaskId] = useState<string | null>(null);
@@ -537,14 +535,9 @@ export default function DashboardPage() {
                 </span>
               </button>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="hidden font-mono text-[11.5px] text-faint xl:inline">
-                {tab === 'need_manual' ? 'J / K 切换 · Enter 核验' : 'J / K 切换 · Enter 转存'}
-              </span>
-              <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={() => setSubmitOpen(true)}>
-                <Plus className="size-3" />添加
-              </Button>
-            </div>
+            <span className="hidden font-mono text-[11.5px] text-faint xl:inline">
+              {tab === 'need_manual' ? 'J / K 切换 · Enter 核验' : 'J / K 切换 · Enter 转存'}
+            </span>
           </div>
 
           <div className="flex-1 overflow-y-auto px-3 py-2.5">
@@ -690,16 +683,6 @@ export default function DashboardPage() {
         onClose={() => setOpenId(null)}
         onChanged={refresh}
         saveDirs={saveDirs ? { dirs: saveDirs.save_dirs, paths: saveDirs.save_dir_paths } : undefined}
-      />
-      <SubmitLinkDialog
-        open={submitOpen}
-        onOpenChange={setSubmitOpen}
-        saveDirs={saveDirs?.save_dirs ?? []}
-        onSubmitted={(task) => {
-          setPickedTab('pending_approval');
-          setSelectedId(task.task_id);
-          refresh();
-        }}
       />
     </div>
   );

@@ -10,6 +10,7 @@ import { ServicesTab, SystemTab, TelegramTab } from './ServiceTabs';
 import { CONFIG_SECTIONS, SYSTEM_KEYS } from './shared';
 import { SourcesTab } from './SourcesTab';
 import { useConfigDraft } from './useConfigDraft';
+import { YysubTab } from './YysubTab';
 
 const TABS = [
   { value: 'common', label: '基础' },
@@ -17,6 +18,7 @@ const TABS = [
   { value: 'advanced', label: '识别与确认' },
   { value: 'services', label: 'AI 与 TMDB' },
   { value: 'telegram', label: 'Telegram' },
+  { value: 'yysub', label: 'YYSUB' },
   { value: 'connections', label: '115 网盘' },
   { value: 'proxy', label: '网络代理' },
   { value: 'system', label: '运行与安全' },
@@ -56,7 +58,7 @@ export default function SettingsPage() {
     >
       {data && secretProps ? (
         <Tabs value={tab} onValueChange={setTab} className="gap-5">
-          <TabsList className="grid h-auto w-full grid-cols-3 rounded-lg sm:grid-cols-5 bg-muted p-1 md:inline-flex md:w-fit">
+          <TabsList className="grid h-auto w-full grid-cols-2 rounded-lg bg-muted p-1 sm:grid-cols-5 lg:inline-flex lg:w-fit">
             {TABS.map(t => (
               <TabsTrigger key={t.value} value={t.value} className={TRIGGER_CLASS}>
                 {t.label}
@@ -83,6 +85,11 @@ export default function SettingsPage() {
           </TabsContent>
           <TabsContent value="telegram">
             <TelegramTab config={config} setField={setField} {...secretProps} />
+          </TabsContent>
+          <TabsContent value="yysub">
+            <YysubTab config={config} saved={data.config} setField={setField} update={update}
+              onSwitchTab={setTab} {...secretProps}
+              pendingSecrets={draft.pendingSecrets} setPendingSecret={draft.setPendingSecret} />
           </TabsContent>
           <TabsContent value="connections">
             <ConnectionsTab connections={data.connections} config={config} setField={setField} />
