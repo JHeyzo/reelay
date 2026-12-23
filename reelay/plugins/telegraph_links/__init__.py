@@ -23,7 +23,7 @@ from typing import Any, Callable
 
 from ...core import proxy
 from ...core.contracts import PipelineContext
-from ...core.parse_rules import parse_115_url, parse_ed2k
+from ...core.parse_rules import parse_115_url, parse_ed2k, parse_magnet
 from ...core.registry import register
 from ...providers.parser import storage_for
 
@@ -36,7 +36,7 @@ RETRY_DELAY = 2.0
 MAX_BYTES = 2_000_000
 # telegra.ph 与它的别名 graph.org；/file/... 是页面里的图片，不是页面
 _PAGE_RE = re.compile(r"https?://(?:www\.)?(?:telegra\.ph|graph\.org)/([^\s/?#\"'<>]+)", re.I)
-_URL_RE = re.compile(r"(?:https?|ed2k)://[^\s\"'<>]+", re.I)
+_URL_RE = re.compile(r"(?:https?|ed2k)://[^\s\"'<>]+|magnet:\?[^\s\"'<>]+", re.I)
 Extract = Callable[[str, list[str]], Any]  # 存储 Provider 的 extract_links(text, urls)
 
 
@@ -96,10 +96,10 @@ def _found(extracted: Any) -> bool:
 
 
 def has_link(text: str, urls: list[str], extract: Extract | None = None) -> bool:
-    """消息里已经有可转存的链接：extract 是任务所用存储的 extract_links，没有时按内置规则（115 分享、电驴链接）。"""
+    """消息里已经有可转存的链接：extract 是任务所用存储的 extract_links，没有时按内置规则（115 分享、电驴与磁力链接）。"""
     if extract is not None:
         return _found(extract(text, urls))
-    return bool(parse_115_url(text, urls)[1] or parse_ed2k(text, urls))
+    return bool(parse_115_url(text, urls)[1] or parse_ed2k(text, urls) or parse_magnet(text, urls))
 
 
 def _with_password(url: str, password: str) -> str:
@@ -113,7 +113,7 @@ def _with_password(url: str, password: str) -> str:
 
 def page_links(content: Any, extract: Extract | None = None) -> list[str]:
     """页面里的分享链接，按 extract（任务所用存储的 extract_links）认；没有时按内置规则：第一个 115 分享
-    （访问码写在页面文字里时带到链接上），以及电驴链接。
+    （访问码写在页面文字里时带到链接上），以及电驴与磁力链接。
 
     存储自己认的链接逐条交给它判断（只把它认出链接的那几条补进消息），访问码写在页面文字里时无法通用地并进链接，
     由存储自己的链接写法决定。"""
@@ -130,6 +130,7 @@ def page_links(content: Any, extract: Extract | None = None) -> list[str]:
     if code:
         links.append(_with_password(share_url, password) if password else share_url)
     links += [item["url"] for item in parse_ed2k(text, hrefs)]
+    links += [item["url"] for item in parse_magnet(text, hrefs)]
     return links
 
 

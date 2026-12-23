@@ -376,7 +376,7 @@ class SubscriptionDecision(DefaultDecision):
 def _resource(parsed) -> dict:
     # reason 是解析时的说明（可能提到推广链接、广告判定），不是用户偏好要看的资源属性。
     return {key: value for key, value in asdict(parsed).items()
-            if key not in {"share_code", "receive_code", "ed2k", "links", "raw_fields", "reason"}}
+            if key not in {"share_code", "receive_code", "ed2k", "magnet", "links", "raw_fields", "reason"}}
 
 
 def decision_history(ctx: PipelineContext, limit: int) -> list[dict]:

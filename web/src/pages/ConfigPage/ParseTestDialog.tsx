@@ -210,7 +210,7 @@ export function ParseTestDialog({ open, onOpenChange, source, bot }: ParseTestDi
             <Field label="跳转链接（可选）" hint="消息按钮背后的真实链接；多个用空格或逗号分隔。">
               <Input
                 className="bg-card"
-                placeholder="https://115cdn.com/s/… 或 ed2k://|file|…"
+                placeholder="https://115cdn.com/s/…、ed2k://|file|… 或 magnet:?xt=urn:btih:…"
                 value={urls}
                 onChange={(e) => setUrls(e.target.value)}
               />

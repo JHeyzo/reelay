@@ -328,6 +328,41 @@ def describe_ed2k(parsed, *, tmdb_ns: dict | None = None) -> dict[str, Any]:
     return {**_describe_videos(videos, parsed, tmdb_ns=tmdb_ns), **share_root_facts(entries, True), 'kind': 'ed2k'}
 
 
+def magnet_listing(parsed) -> list[dict]:
+    """磁力链接 → 云下载任务记录（id 是 40 位小写 BTIH，url 是规范化磁力链接），确保名称非空且不重名。"""
+    seen: set[str] = set()
+    items: list[dict] = []
+    for item in parsed.magnet:
+        digest = item['hash']
+        base = (item.get('name') or '').strip() or f'magnet-{digest[:12]}'
+        name = base
+        if name in seen:
+            name = f'{base} ({digest[:8]})'
+        seen.add(name)
+        items.append({'id': digest, 'name': name, 'size': item.get('size'), 'sha1': None,
+                      'is_dir': False, 'url': item['url']})
+    return items
+
+
+def describe_magnet(parsed, *, tmdb_ns: dict | None = None) -> dict[str, Any]:
+    """磁力链接在 115 下载前不含文件列表：不访问 115，尽可能从 dn/xl 补出清晰度、片源与大小提示。"""
+    if not parsed.magnet:
+        return {'status': 'issue', 'videos': 0, 'note': '消息里没有有效的磁力链接', 'kind': 'magnet'}
+    names = [item['name'] for item in parsed.magnet if item.get('name')]
+    out: dict[str, Any] = {'status': 'available', 'videos': len(parsed.magnet), 'kind': 'magnet'}
+    resolution = next(filter(None, (resolution_label(name) for name in names)), None)
+    if resolution:
+        out['resolution'] = resolution
+    if names:
+        info = {key: value for key, value in release.from_text(names[0]).items() if value}
+        if info:
+            out['release'] = info
+    sizes = [item.get('size') for item in parsed.magnet]
+    if sizes and all(type(size) is int and size > 0 for size in sizes):
+        out['size'] = sum(sizes)
+    return out
+
+
 def _landing_progress(expected: list[dict], actual: list[dict]) -> dict | None:
     """暂存目录里的文件都能和清单对上（名称、大小、可用 SHA1），只是少了几个时，返回
     ``{"landed": 已到的文件（按清单顺序）, "missing": 缺少的文件名}``；有对不上的文件或目录时返回 None。"""

@@ -22,14 +22,21 @@ import time
 from collections import OrderedDict
 
 from ..core import ai, link_text, parse_rules, release, runtime
-from ..core.parse_rules import AD_KEYWORDS, keyword_filter_reason, parse_115_url, parse_ed2k, regex_fields
+from ..core.parse_rules import (
+    AD_KEYWORDS,
+    keyword_filter_reason,
+    parse_115_url,
+    parse_ed2k,
+    parse_magnet,
+    regex_fields,
+)
 from ..core.ai import response_format
 from ..core.contracts import ParsedResource, PipelineContext
 from ..core.registry import register
 from ..core.validation import MEDIA_SCHEMA, validate_resource
 
 
-DEFAULT_LINK_LABEL = "115 链接或电驴链接"  # 内置提取规则认的链接（见 _builtin_links）
+DEFAULT_LINK_LABEL = "115 链接、电驴或磁力链接"  # 内置提取规则认的链接（见 _builtin_links）
 
 
 def storage_for(ctx: PipelineContext):
@@ -41,51 +48,67 @@ def storage_for(ctx: PipelineContext):
 
 
 def missing_link_text(storage) -> str:
-    """消息里没有可转存的链接时的说明：存储自己提取链接时是「无可用分享链接」，否则是「无 115 链接或电驴链接」
+    """消息里没有可转存的链接时的说明：存储自己提取链接时是「无可用分享链接」，否则是「无 115 链接、电驴或磁力链接」
     （内置规则认的链接）。叫法以数字或字母开头时与「无」之间留空格。"""
     label = "可用分享链接" if hasattr(storage, "extract_links") else DEFAULT_LINK_LABEL
     return f"无 {label}" if label[:1].isascii() else f"无{label}"
 
 
 def _builtin_links(text: str, urls: list[str]) -> dict:
-    """内置提取规则：115 分享链接，没有分享时再找电驴链接（有分享时只转存分享）。"""
+    """内置提取规则：优先 115 分享链接，其次电驴链接，最后磁力链接（不重复转存）。"""
     share_url, share_code, recv = parse_115_url(text, urls)
+    ed2k = [] if share_code else parse_ed2k(text, urls)
+    magnet = [] if (share_code or ed2k) else parse_magnet(text, urls)
     return {"share_url": share_url, "share_code": share_code, "receive_code": recv,
-            "ed2k": [] if share_code else parse_ed2k(text, urls)}
+            "ed2k": ed2k, "magnet": magnet}
 
 
-def _extract_links(ctx: PipelineContext) -> tuple[str | None, str | None, str | None, list[dict], dict]:
-    """从消息提取存储链接，返回 (share_url, share_code, receive_code, ed2k, links)。
+def _extract_links(ctx: PipelineContext) -> tuple[str | None, str | None, str | None, list[dict], list[dict], dict]:
+    """从消息提取存储链接，返回 (share_url, share_code, receive_code, ed2k, magnet, links)。
 
     任务所用的存储 Provider 实现了 ``extract_links(text, urls)`` 时由它提取，结果一律放进 ``links``：
     返回值里有 ``links`` 时用它，否则整个返回值记在 ``links[存储名]`` 下（去重键因此带存储名前缀，见
-    ParsedResource.link_code）。share_code / receive_code / ed2k 这几个字段只由内置规则（115 分享与电驴链接，
-    见 _builtin_links）填写，第三方的分享码不会被当成 115 分享；share_url 只是通知里展示的原链接，两种都有。
+    ParsedResource.link_code）。share_code / receive_code / ed2k / magnet 这几个字段只由内置规则
+    （115 分享、电驴与磁力链接，见 _builtin_links）填写，第三方的分享码不会被当成 115 分享；
+    share_url 只是通知里展示的原链接，两种都有。
     """
     text = ctx.raw.text or ""
     urls = ctx.raw.urls
     storage = storage_for(ctx)
     if not hasattr(storage, "extract_links"):
         found = _builtin_links(text, urls)
-        return found["share_url"], found["share_code"], found["receive_code"], list(found["ed2k"]), {}
+        return (found["share_url"], found["share_code"], found["receive_code"],
+                list(found["ed2k"]), list(found["magnet"]), {})
     extracted = storage.extract_links(text, urls) or {}
     if not isinstance(extracted, dict):
-        return None, None, None, [], {}
+        return None, None, None, [], [], {}
     own = extracted.get("links")
     if not isinstance(own, dict):
         own = {storage.name: {k: v for k, v in extracted.items() if k != "links" and v}}
     links = {k: v for k, v in own.items() if v and (not isinstance(v, dict) or any(v.values()))}
-    return extracted.get("share_url") or extracted.get("url"), None, None, [], links
+    return extracted.get("share_url") or extracted.get("url"), None, None, [], [], links
+
+
+def _magnet_fallback_text(text: str, magnet: list[dict]) -> str:
+    """消息只有磁力链接（正文去掉链接后没有标题）时，用磁力 dn 名称补出规则解析用的文本。"""
+    if not magnet:
+        return text
+    names = [item["name"] for item in magnet if item.get("name")]
+    if not names:
+        return text
+    meta = link_text.metadata_text(text).strip()
+    return text if meta else "\n".join(names)
 
 
 def _regex_parse(ctx: PipelineContext) -> ParsedResource:
     text = ctx.raw.text or ""
-    share_url, share_code, recv, ed2k, links = _extract_links(ctx)
-    has_any_link = bool(share_code or ed2k or any(links.values()))
+    share_url, share_code, recv, ed2k, magnet, links = _extract_links(ctx)
+    has_any_link = bool(share_code or ed2k or magnet or any(links.values()))
 
     is_ad = any(kw in text for kw in AD_KEYWORDS) and not has_any_link
     is_media = has_any_link
-    fields = regex_fields(text, (ctx.source_rule or {}).get("parse_rules"))
+    source_text = _magnet_fallback_text(text, magnet) if is_media else text
+    fields = regex_fields(source_text, (ctx.source_rule or {}).get("parse_rules"))
     if not is_media:  # 不是资源时只留集数、清晰度这些不影响判断的字段
         fields.update(title=None, year=None, season=None, from_rules=[])
     reason = "regex 规则解析"
@@ -103,10 +126,11 @@ def _regex_parse(ctx: PipelineContext) -> ParsedResource:
         episodes=fields["episodes"],
         resolution=fields["resolution"],
         size=fields["size"],
-        release=release.from_text(link_text.metadata_text(text)) if is_media else {},
+        release=release.from_text(link_text.metadata_text(source_text)) if is_media else {},
         share_code=share_code,
         receive_code=recv,
         ed2k=ed2k,
+        magnet=magnet,
         links=links,
         reason=reason,
         raw_fields={"share_url": share_url},
@@ -165,7 +189,9 @@ _HINT_FIELDS = ("title", "year", "season", "episodes", "media_type", "resolution
 
 def rule_hint(ctx: PipelineContext) -> dict:
     """规则识别的结果（去掉空字段），作为 AI 识别的参考。"""
-    fields = regex_fields(ctx.raw.text or "", (ctx.source_rule or {}).get("parse_rules"))
+    _, _, _, _, magnet, _ = _extract_links(ctx)
+    source_text = _magnet_fallback_text(ctx.raw.text or "", magnet)
+    fields = regex_fields(source_text, (ctx.source_rule or {}).get("parse_rules"))
     return {key: fields[key] for key in _HINT_FIELDS if fields[key] not in (None, "", [])}
 
 
@@ -236,12 +262,12 @@ class LLMParser(ai.UsesAI):
 
     async def parse(self, ctx: PipelineContext) -> ParsedResource:
         # 链接始终用确定性代码抽，不依赖 LLM；优先由任务指定的存储 Provider 提取
-        share_url, share_code, recv, ed2k, links = _extract_links(ctx)
+        share_url, share_code, recv, ed2k, magnet, links = _extract_links(ctx)
 
         ctx.ns("parse").clear()
         request = ctx.meta.pop("parse_request", {})
         bypass_cache = bool(request.get("bypass_cache"))
-        has_link = share_code or ed2k or any(links.values())
+        has_link = share_code or ed2k or magnet or any(links.values())
         reason = (keyword_filter_reason(ctx, has_115_share=bool(share_code)) if has_link
                   else missing_link_text(storage_for(ctx)))
         if reason:
@@ -287,11 +313,13 @@ class LLMParser(ai.UsesAI):
             resolution=data.get("resolution"),
             size=data.get("size"),
             # LLM 为主，正文里明确的标记（HDR、WEB-DL、内封简繁等）补上 LLM 留空的项
-            release=(release.fill(data.get("release"), release.from_text(link_text.metadata_text(ctx.raw.text)))
+            release=(release.fill(data.get("release"), release.from_text(
+                link_text.metadata_text(_magnet_fallback_text(ctx.raw.text or "", magnet))))
                      if data["is_media"] else {}),
             share_code=share_code,          # 以确定性结果为准
             receive_code=recv,
             ed2k=ed2k,
+            magnet=magnet,
             links=links,
             reason=data.get("reason") or "LLM 解析",
             raw_fields={"share_url": share_url, "llm_raw": data},

@@ -221,6 +221,8 @@ def approval_card(ctx: PipelineContext, target: str | None = None) -> str:
         )
     if ctx.parsed and not ctx.parsed.share_code and ctx.parsed.ed2k:
         warnings.append("电驴链接：由 115 云下载，115 已有的文件几秒就到，冷门的可能要等很久")
+    elif ctx.parsed and not ctx.parsed.share_code and ctx.parsed.magnet:
+        warnings.append("磁力链接：由 115 云下载，115 已有的资源几秒就到，冷门的可能要等很久")
     if warnings:
         lines += ["", *(f"⚠️ {esc(w)}" for w in warnings)]
     reminders = (meta.get("task") or {}).get("approval_reminders", 0)
@@ -337,7 +339,7 @@ def problem_reason(ctx: PipelineContext, event: str | None = None) -> tuple[str,
                     [f"缺 {len(missing)} 个文件：", *missing[:5], *([f"…等 {len(missing)} 个"] if len(missing) > 5 else [])],
                     "可以按已到的文件继续入库，或放弃并删除")
         record = storage.get("auto_recheck") or {}
-        if ctx.parsed and not ctx.parsed.share_code and ctx.parsed.ed2k:  # 电驴链接：在 115 云下载里下载
+        if ctx.parsed and not ctx.parsed.share_code and (ctx.parsed.ed2k or ctx.parsed.magnet):  # 电驴/磁力：115 云下载
             result = str(record.get("result") or "")
             if record.get("gave_up"):
                 return ("115 云下载 24 小时内都没有下完", [result] if result else [],

@@ -17,7 +17,7 @@ from typing import Any, Awaitable, Callable
 
 from ..core.contracts import PipelineContext, RawMessage
 from ..core.media import resolution_name
-from .storage.selection import ShareStorage, describe_ed2k, describe_share, file_record
+from .storage.selection import ShareStorage, describe_ed2k, describe_magnet, describe_share, file_record
 
 EmitFn = Callable[[RawMessage], Awaitable[None]]
 
@@ -175,6 +175,8 @@ class DryRunStorage(ShareStorage):
     def inspect_share(self, parsed, *, describe: bool) -> dict[str, Any]:
         if not parsed.share_code and parsed.ed2k:
             return describe_ed2k(parsed)
+        if not parsed.share_code and parsed.magnet:
+            return describe_magnet(parsed)
         if not describe:
             return {"status": "available"}
         return describe_share(_SampleShare(parsed), parsed)

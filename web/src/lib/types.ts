@@ -141,6 +141,8 @@ export interface IParsedResource {
   receive_code?: string | null;
   /** 从消息中提取的电驴文件；同时有 115 分享时优先使用分享。 */
   ed2k?: Array<{ name: string; size: number; hash: string; url: string }>;
+  /** 从消息中提取的磁力链接；同时有 115 分享或电驴链接时优先使用前者。 */
+  magnet?: Array<{ name: string; size: number | null; hash: string; url: string }>;
   reason?: string | null;
   raw_fields?: Record<string, unknown>;
 }
@@ -177,8 +179,8 @@ export interface IShareProbe {
   note: string | null;
   videos: number | null;
   from_share: boolean;
-  /** ed2k：消息里只有电驴链接，由 115 云下载（季集、大小按链接里的文件名得出，不访问 115）。 */
-  kind?: 'ed2k' | null;
+  /** ed2k / magnet：消息里只有电驴或磁力链接，由 115 云下载。 */
+  kind?: 'ed2k' | 'magnet' | null;
 }
 
 export interface IInboxItem {

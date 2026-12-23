@@ -138,13 +138,15 @@ export function ScreeningStage({
 
   const shareSummary = item.share?.kind === 'ed2k'
     ? `电驴云下载 · ${item.share.videos ?? 1} 个文件`
-    : item.share?.status === 'unavailable'
-      ? '115 分享已失效'
-      : item.share?.status === 'issue'
-        ? (item.share.note || '115 分享需人工确认')
-        : item.share?.videos
-          ? `115 分享已探查 ${item.share.videos} 个视频`
-          : '115 分享核验正常';
+    : item.share?.kind === 'magnet'
+      ? `磁力云下载 · ${item.share.videos ?? 1} 条链接`
+      : item.share?.status === 'unavailable'
+        ? '115 分享已失效'
+        : item.share?.status === 'issue'
+          ? (item.share.note || '115 分享需人工确认')
+          : item.share?.videos
+            ? `115 分享已探查 ${item.share.videos} 个视频`
+            : '115 分享核验正常';
 
   const verdictTone = manual
     ? 'border-destructive bg-destructive/10'

@@ -131,7 +131,8 @@ class ShareProbe:
 
     @staticmethod
     def _summary(result: dict) -> str:
-        what = "电驴链接" if result.get("kind") == "ed2k" else "分享"
+        kind = result.get("kind")
+        what = "电驴链接" if kind == "ed2k" else "磁力链接" if kind == "magnet" else "分享"
         if result["status"] == "ok":
             episodes = (pairs_label(result["pairs"]) if result["season"] is None
                         else f"S{result['season']:02d} {format_episodes(result['episodes'])}")
@@ -140,5 +141,9 @@ class ShareProbe:
         if result["status"] == "error":
             return f"读取分享失败（{result['note']}），稍后重试"
         if result["status"] == "available":
+            if kind == "magnet":
+                count = result.get("videos") or 1
+                size = f" {result['size_text']}" if result.get("size_text") else ""
+                return f"读取磁力链接：{count} 条{size}，由 115 云下载"
             return "分享有效"
         return f"读取{what}：{result['note']}"

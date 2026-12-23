@@ -47,10 +47,13 @@ from .drive import (
 )
 from .selection import (
     ShareStorage,
+    _select_video_items,
     describe_ed2k,
+    describe_magnet,
     describe_share,
     ed2k_listing,
     file_record,
+    magnet_listing,
     share_root_facts,
     verified_files,
 )
@@ -238,6 +241,8 @@ class P115Storage(ShareStorage):
         """只读查询分享：是否过期、取消或违规；describe 时再列出分享，按文件名得到季、集与大小（见 describe_share）。"""
         if not parsed.share_code and parsed.ed2k:
             return describe_ed2k(parsed, tmdb_ns=tmdb_ns) if tmdb_ns else describe_ed2k(parsed)
+        if not parsed.share_code and parsed.magnet:
+            return describe_magnet(parsed, tmdb_ns=tmdb_ns) if tmdb_ns else describe_magnet(parsed)
         client = self._require_client()
         problem, entries, complete = share_check(client, parsed.share_code, parsed.receive_code)
         if problem:
@@ -265,11 +270,22 @@ class P115Storage(ShareStorage):
         self._require_client()
         if ctx.parsed.share_code:
             listing = await run_blocking(self._list_share_sync, ctx)
-        else:  # 电驴链接：文件名与大小就写在链接里
+            selection = await self.select(ctx, listing)
+        elif ctx.parsed.ed2k:  # 电驴链接：文件名与大小就写在链接里
             listing = ed2k_listing(ctx.parsed)
             if not listing:
                 raise NeedsManual('电驴链接里没有视频文件')
-        selection = await self.select(ctx, listing)
+            selection = await self.select(ctx, listing)
+        elif ctx.parsed.magnet:  # 磁力链接：下载完成后再从暂存目录递归筛选视频与季集
+            listing = magnet_listing(ctx.parsed)
+            if not listing:
+                raise NeedsManual('消息里没有有效的磁力链接')
+            pairs = [[ctx.parsed.season if ctx.parsed.season is not None else 1, ep]
+                     for ep in ctx.parsed.episodes] if ctx.parsed.episodes else []
+            selection = {'files': listing, 'cloud_tasks': list(listing), 'cloud_kind': 'magnet',
+                         'episodes': list(ctx.parsed.episodes), 'season': ctx.parsed.season, 'pairs': pairs}
+        else:
+            raise NeedsManual('缺少可转存的分享、电驴或磁力链接')
         return await run_blocking(self._stage_sync, ctx, selection)
 
     async def discard(self, ctx: PipelineContext) -> None:
@@ -306,9 +322,10 @@ class P115Storage(ShareStorage):
         await run_blocking(self._abandon_sync, int(manifest['staging_cid']), int(manifest['to_cid']))
 
     def _cloud_cancel_sync(self, manifest: dict) -> None:
-        """放弃电驴链接的转存：删掉还在云下载里的任务（已下到暂存目录的文件随目录一起删）。"""
+        """放弃电驴或磁力链接的转存：删掉还在云下载里的任务（已下到暂存目录的文件随目录一起删）。"""
         client = self._require_client()
-        cloud_drop(client, sorted(cloud_tasks(client, {f['id'] for f in manifest['files']})))
+        tasks = manifest.get('cloud_tasks') or manifest['files']
+        cloud_drop(client, sorted(cloud_tasks(client, {f['id'] for f in tasks})))
 
     def _abandon_sync(self, stage: int, parent: int) -> None:
         client = self._require_client()
@@ -332,7 +349,7 @@ class P115Storage(ShareStorage):
         登录失效、风控等查不清分享状态的情况照常抛出（见 share_check），不按失败处理。"""
         manifest, p = ctx.ns('storage')['manifest'], ctx.parsed
         if not p.share_code:
-            return self._cloud_verify_sync(manifest)
+            return self._cloud_verify_sync(ctx, manifest)
         client = self._require_client()
         if list_dir(client, manifest['staging_cid']):
             _forget_refusal(manifest)  # 已有文件落地：之前的拒绝不再说明什么，只按清单核验
@@ -401,7 +418,7 @@ class P115Storage(ShareStorage):
             # 不能当成结果不明转人工：那样会一直复查一个什么都不会出现的空目录
             raise TransferRejected(f'发送前读不了暂存目录：{str(exc)[:120]}') from exc
         if not p.share_code:
-            return self._cloud_receive_sync(client, manifest, staged, ctx.ns('storage'))
+            return self._cloud_receive_sync(ctx, client, manifest, staged, ctx.ns('storage'))
         # 独占目录非空时只能核验，绝不追加一份转存。
         if staged:
             return self._reconcile_sync(manifest)
@@ -468,14 +485,17 @@ class P115Storage(ShareStorage):
             problem = None
         raise TransferRejected(problem or reason, permanent=bool(problem)) from None
 
-    def _cloud_receive_sync(self, client, manifest: dict, staged: list[dict], ns: dict) -> dict[str, Any]:
-        """把电驴链接交给 115 云下载，下到独占暂存目录。115 已有这个文件时几秒内就到；
+    def _cloud_receive_sync(
+        self, ctx: PipelineContext, client, manifest: dict, staged: list[dict], ns: dict,
+    ) -> dict[str, Any]:
+        """把电驴或磁力链接交给 115 云下载，下到独占暂存目录。115 已有资源时几秒内就到；
         没到时结果不明，交给 reconcile 只读核验（之后后台按云下载的进度复查）。"""
         if staged:
-            return self._cloud_verify_sync(manifest)  # 独占目录非空：已经发过，只核验
-        resp = self._cloud_add(client, manifest['files'], manifest['staging_cid'], ns)
+            return self._cloud_verify_sync(ctx, manifest)  # 独占目录非空：已经发过，只核验
+        cloud_files = manifest.get('cloud_tasks') or manifest['files']
+        resp = self._cloud_add(client, cloud_files, manifest['staging_cid'], ns)
         try:
-            receipt = _await_landing(lambda: self._cloud_verify_sync(manifest, just_added=True), CLOUD_WAIT)
+            receipt = _await_landing(lambda: self._cloud_verify_sync(ctx, manifest, just_added=True), CLOUD_WAIT)
         except StorageBusy as busy:
             uncertain = TransferUncertain(f'云下载任务已添加，核验时 {busy}')
             uncertain.response = _response_text(resp)
@@ -562,10 +582,10 @@ class P115Storage(ShareStorage):
         delay = min(CLOUD_BUSY_BASE_SEC * 2 ** (count - 1), CLOUD_BUSY_MAX_SEC)
         raise StorageBusy(f'「{name}」已在 115 云下载里下载中，{int(delay)} 秒后自动重试', now + delay)
 
-    def _cloud_verify_sync(self, manifest: dict, *, just_added: bool = False) -> dict[str, Any]:
-        """只读核验电驴链接的转存：暂存目录里的文件与清单（文件名、大小）都对得上就通过；没到齐时看云下载任务——
-        下载失败且一个都没到时抛 TransferRejected（permanent），任务不见了且一个都没到时可以重新发送，
-        还在下载时抛 TransferUncertain 并写明进度。核验通过后删掉云下载里的任务记录（不删文件）。"""
+    def _cloud_verify_sync(self, ctx: PipelineContext, manifest: dict, *, just_added: bool = False) -> dict[str, Any]:
+        """只读核验电驴或磁力链接的云下载转存。"""
+        if manifest.get('cloud_kind') == 'magnet':
+            return self._magnet_verify_sync(ctx, manifest, just_added=just_added)
         client = self._require_client()
         actual = self._staged(manifest)
         expected = manifest['files']
@@ -618,6 +638,79 @@ class P115Storage(ShareStorage):
         except Exception as exc:  # noqa: BLE001 - 记录删不掉不影响已入库的文件
             log.warning('删除云下载任务记录失败：%s', exc)
         return self._receipt(manifest, landed, via='cloud_download')
+
+    def _magnet_verify_sync(self, ctx: PipelineContext, manifest: dict, *, just_added: bool = False) -> dict[str, Any]:
+        """只读核验磁力链接的云下载：必须先确认全部磁力任务已达到 CLOUD_DONE，再递归扫描暂存目录、
+        复用同一套视频筛选规则确定正片与季集，最后清理云下载记录（不删文件）。"""
+        client = self._require_client()
+        magnet_tasks = manifest.get('cloud_tasks') or manifest['files']
+        tasks = cloud_tasks(client, {t['id'] for t in magnet_tasks})
+        staged_top = list_dir(client, manifest['staging_cid'])
+        done = [t for t in magnet_tasks if t['id'] in tasks and int(tasks[t['id']].get('status') or 0) == CLOUD_DONE]
+        failed = [t['name'] for t in magnet_tasks if t['id'] in tasks and int(tasks[t['id']].get('status') or 0) < 0]
+        absent = [t['name'] for t in magnet_tasks if t['id'] not in tasks]
+        pending = [tasks[t['id']] for t in magnet_tasks
+                   if t['id'] in tasks and 0 <= int(tasks[t['id']].get('status') or 0) < CLOUD_DONE]
+        if failed and not done and not staged_top:
+            raise TransferRejected(f'115 云下载失败：{"、".join(failed[:2])}{" 等" if len(failed) > 2 else ""}',
+                                   permanent=True)
+        if absent and not done and not pending and not staged_top and not just_added:
+            raise TransferRejected('115 云下载里没有这次的任务（没加上或已被删除）')
+        if len(done) < len(magnet_tasks):
+            settling = [t for t in pending if float(t.get('percentDone') or 0) >= 100]
+            downloading = [t for t in pending if float(t.get('percentDone') or 0) < 100]
+            waiting = [t for t in downloading if t.get('display_status') == 'waiting']
+            running = [t for t in downloading if t.get('display_status') != 'waiting']
+            parts = [f'已完成 {len(done)}/{len(magnet_tasks)} 个磁力任务']
+            if settling:
+                parts.append(f'{len(settling)} 个进度已到 100%，等待 115 确认完成')
+            for group, label in ((waiting, '在 115 等待下载'), (running, '还在下载')):
+                if group:
+                    progress = sum(float(t.get('percentDone') or 0) for t in group) / len(group)
+                    parts.append(f'{len(group)} 个{label}，进度 {int(progress)}%')
+            if failed:
+                parts.append(f'{len(failed)} 个下载失败：{"、".join(failed[:2])}')
+            if absent:
+                parts.append(f'{len(absent)} 个在云下载里找不到')
+            status = '等待文件核验' if (done or settling) and not downloading else '还没完成'
+            raise TransferUncertain(f'115 云下载{status}：{"，".join(parts)}')
+        if not staged_top:
+            raise TransferUncertain(f'115 云下载等待文件核验：{len(done)} 个已完成，等待暂存目录文件核验')
+        videos = self._collect_staged_videos(client, manifest['staging_cid'], top=staged_top)
+        if not videos:
+            raise TransferUncertain('115 云下载已完成，但暂存目录内未找到视频文件，请核验')
+        try:
+            selection = _select_video_items(
+                videos, ctx.parsed, scope=ctx.source_rule.get('episodes_from', 'share'), tmdb_ns=ctx.meta.get('tmdb'),
+            )
+        except NeedsManual as exc:
+            raise TransferUncertain(f'115 云下载已完成，但无法自动筛选视频：{exc}') from None
+        manifest['files'] = selection['files']
+        manifest['episodes'] = selection['episodes']
+        manifest['season'] = selection['season']
+        manifest['pairs'] = selection['pairs']
+        try:
+            cloud_drop(client, [t['id'] for t in magnet_tasks])
+        except Exception as exc:  # noqa: BLE001 - 记录删不掉不影响已入库的文件
+            log.warning('删除云下载任务记录失败：%s', exc)
+        return self._receipt(manifest, selection['files'], via='cloud_download')
+
+    @staticmethod
+    def _collect_staged_videos(client, root: int, *, top: list[dict] | None = None, max_depth: int = 4) -> list[dict]:
+        """递归收集暂存目录里的视频文件（磁力资源常自带子目录、字幕与附加文件）。"""
+        out: list[dict] = []
+
+        def walk(entries: list[dict], depth: int) -> None:
+            for item in entries:
+                if item.get('is_directory') or item.get('is_dir'):
+                    if depth >= max_depth:
+                        raise TransferUncertain('磁力下载目录层级过深，无法自动核验视频清单，请核验')
+                    walk(list_dir(client, int(item['id'])), depth + 1)
+                elif is_video(item.get('name', '')):
+                    out.append(file_record(item))
+
+        walk(top if top is not None else list_dir(client, root), 0)
+        return out
 
     def _reconcile_sync(self, manifest: dict) -> dict[str, Any]:
         return self._full_receipt(manifest, self._staged(manifest))

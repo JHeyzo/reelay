@@ -196,18 +196,20 @@ class ParsedResource:
     receive_code: str | None = None   # 访问码
     # 电驴链接（没有 115 分享时由 115 云下载）：[{name, size, hash, url}]，见 parse_rules.parse_ed2k
     ed2k: list[dict[str, Any]] = field(default_factory=list)
+    # 磁力链接（没有 115 分享与电驴链接时由 115 云下载）：[{name, size, hash, url}]，见 parse_rules.parse_magnet
+    magnet: list[dict[str, Any]] = field(default_factory=list)
     # 其他存储 Provider 提取的分享链接：{storage_name: {"code": ..., "url": ..., "password": ...}}
     links: dict[str, Any] = field(default_factory=dict)
     reason: str | None = None         # AI 判定理由（便于回查）
     raw_fields: dict[str, Any] = field(default_factory=dict)
 
     def has_link(self) -> bool:
-        """有可以转存的链接：115 分享、电驴链接，或任一存储 Provider 提取出的非空链接。"""
+        """有可以转存的链接：115 分享、电驴链接、磁力链接，或任一存储 Provider 提取出的非空链接。"""
         has_custom = any(bool(v) and (not isinstance(v, dict) or any(v.values())) for v in self.links.values())
-        return bool(self.share_code or self.ed2k or has_custom)
+        return bool(self.share_code or self.ed2k or self.magnet or has_custom)
 
     def link_code(self) -> str | None:
-        """资源级去重键：分享码、电驴哈希摘要，或第三方存储 Provider 链接键。"""
+        """资源级去重键：分享码、电驴/磁力哈希摘要，或第三方存储 Provider 链接键。"""
         if self.share_code:
             return self.share_code
         if self.ed2k:
@@ -216,6 +218,12 @@ class ParsedResource:
                 return f"ed2k{hashes[0]}"
             import hashlib
             return "ed2k" + hashlib.sha1(",".join(hashes).encode()).hexdigest()[:32]
+        if self.magnet:
+            hashes = sorted(item["hash"] for item in self.magnet)
+            if len(hashes) == 1:
+                return f"magnet{hashes[0]}"
+            import hashlib
+            return "magnet" + hashlib.sha1(",".join(hashes).encode()).hexdigest()[:32]
         for provider, info in self.links.items():
             if not info:
                 continue

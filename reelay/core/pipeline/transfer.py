@@ -79,6 +79,8 @@ class _TransferMixin(_DeliveryMixin):
         if receipt is None:
             return
 
+        if (ns.get("manifest") or {}).get("cloud_kind") == "magnet":
+            self._adopt_manifest(ctx, ns["manifest"])
         ctx.result = receipt
         ns["landed"] = receipt["landed"]
         ns["phase"] = "stored"
@@ -103,7 +105,7 @@ class _TransferMixin(_DeliveryMixin):
         # 这里兜底人工修正把链接清空的边界）：确定性失败、不自动重试，交回人工修正。
         code = ctx.parsed.link_code() if ctx.parsed else None
         if not code:
-            await self._fail(ctx, "缺少可转存的分享或电驴链接，请修正识别结果",
+            await self._fail(ctx, "缺少可转存的分享、电驴或磁力链接，请修正识别结果",
                              retry_from=TaskState.QUEUED, auto_retry=False)
             return False
         ctx.state = TaskState.SAVING
@@ -1138,21 +1140,26 @@ class _TransferMixin(_DeliveryMixin):
                             file_ranks=file_ranks, ext_series=ext_view["series"],
                         )
                     }
-                    remaining = [
-                        f for f in manifest["files"]
-                        if (f.get("season"), f.get("episode")) not in stored
-                    ]
-                    if not remaining:
-                        verdict_action, reason = "skip", "分享内的集数均已入库或实际文件清晰度不高于库中版本"
-                    elif len(remaining) < len(manifest["files"]):
-                        manifest["files"] = remaining
-                        manifest["pairs"] = [[f["season"], f["episode"]] for f in remaining]
-                        manifest["season"], manifest["episodes"] = summarize_pairs(manifest["pairs"])
-                        self._adopt_manifest(ctx, manifest)
-                        ns["content_keys"] = self._content_keys(storage.name, ctx)
-                        ctx.log("部分集已由其他任务入库或无需洗版，本次只转存 "
-                                + (str(manifest["episodes"]) if manifest["season"] is not None else pairs_label(manifest["pairs"])))
-                        self.store.save_task(ctx)
+                    if manifest.get("cloud_kind") == "magnet":
+                        declared = [tuple(int(x) for x in pair) for pair in manifest.get("pairs") or ()]
+                        if declared and all(pair in stored for pair in declared):
+                            verdict_action, reason = "skip", "磁力链接声明的集数均已入库"
+                    else:
+                        remaining = [
+                            f for f in manifest["files"]
+                            if (f.get("season"), f.get("episode")) not in stored
+                        ]
+                        if not remaining:
+                            verdict_action, reason = "skip", "分享内的集数均已入库或实际文件清晰度不高于库中版本"
+                        elif len(remaining) < len(manifest["files"]):
+                            manifest["files"] = remaining
+                            manifest["pairs"] = [[f["season"], f["episode"]] for f in remaining]
+                            manifest["season"], manifest["episodes"] = summarize_pairs(manifest["pairs"])
+                            self._adopt_manifest(ctx, manifest)
+                            ns["content_keys"] = self._content_keys(storage.name, ctx)
+                            ctx.log("部分集已由其他任务入库或无需洗版，本次只转存 "
+                                    + (str(manifest["episodes"]) if manifest["season"] is not None else pairs_label(manifest["pairs"])))
+                            self.store.save_task(ctx)
         if verdict_action is None:
             return True
         if hasattr(storage, "discard"):

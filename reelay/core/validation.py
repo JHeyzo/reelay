@@ -36,7 +36,7 @@ MEDIA_SCHEMA["required"] = list(MEDIA_SCHEMA["properties"])
 def validate_resource(data: Any, *, complete: bool = False) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("解析结果必须是对象")
-    allowed = set(MEDIA_SCHEMA["properties"]) | {"share_code", "receive_code", "ed2k", "links", "raw_fields"}
+    allowed = set(MEDIA_SCHEMA["properties"]) | {"share_code", "receive_code", "ed2k", "magnet", "links", "raw_fields"}
     if complete:
         allowed = set(MEDIA_SCHEMA["properties"])
         optional_new = {"genre_ids", "origin_country"}
@@ -82,6 +82,12 @@ def validate_resource(data: Any, *, complete: bool = False) -> dict[str, Any]:
                 and type(item.get("size")) is int and item["size"] >= 0
                 and type(item.get("hash")) is str and re.fullmatch(r"[0-9a-f]{32}", item["hash"])
                 and type(item.get("url")) is str and item["url"].startswith("ed2k://") for item in value)
+        elif key == "magnet":
+            valid = type(value) is list and len(value) <= 200 and all(
+                isinstance(item, dict) and type(item.get("name")) is str
+                and (item.get("size") is None or (type(item.get("size")) is int and item["size"] >= 0))
+                and type(item.get("hash")) is str and re.fullmatch(r"[0-9a-f]{40}", item["hash"])
+                and type(item.get("url")) is str and item["url"].startswith("magnet:?") for item in value)
         elif key in {"share_code", "receive_code"}:
             pattern = r"[A-Za-z0-9]{1,100}" if key == "share_code" else r"[A-Za-z0-9]{4}"
             valid = value is None or (type(value) is str and re.fullmatch(pattern, value) is not None)

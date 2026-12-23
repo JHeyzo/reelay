@@ -49,8 +49,8 @@ class TestDecision(unittest.TestCase):
             name = "anything"
 
         d = self.reg.get_provider("decision", "default")
-        for storage, expected in ((Custom(), "过滤：无可用分享链接"), (Builtin(), "过滤：无 115 链接或电驴链接"),
-                                  (None, "过滤：无 115 链接或电驴链接")):
+        for storage, expected in ((Custom(), "过滤：无可用分享链接"), (Builtin(), "过滤：无 115 链接、电驴或磁力链接"),
+                                  (None, "过滤：无 115 链接、电驴或磁力链接")):
             registry = Registry()
             if storage is not None:
                 registry.add_provider("storage", storage)

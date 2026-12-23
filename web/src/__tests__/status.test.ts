@@ -9,9 +9,17 @@ describe('识别测试的资源链接提示', () => {
     name: '示例.S01E31.2160p.mkv', size: 366323694, hash: '0123456789abcdef0123456789abcdef',
     url: 'ed2k://|file|示例.S01E31.2160p.mkv|366323694|0123456789abcdef0123456789abcdef|/',
   }];
+  const magnet = [{
+    name: '示例.S01E31.2160p.mkv', size: null, hash: '0123456789abcdef0123456789abcdef01234567',
+    url: 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567',
+  }];
 
   it('只有电驴链接时显示已提取，不误报缺少 115 链接', () => {
     expect(resourceLinkMeta({ share_code: null, ed2k })).toEqual({ label: '已提取电驴链接', tone: 'success' });
+  });
+
+  it('只有磁力链接时显示已提取，不误报缺少 115 链接', () => {
+    expect(resourceLinkMeta({ share_code: null, ed2k: [], magnet })).toEqual({ label: '已提取磁力链接', tone: 'success' });
   });
 
   it('115 分享仍显示已提取 115 链接', () => {
@@ -19,12 +27,14 @@ describe('识别测试的资源链接提示', () => {
       .toEqual({ label: '已提取 115 链接', tone: 'success' });
   });
 
-  it('两种链接都有时，与后端一致优先使用 115 分享', () => {
-    expect(resourceLinkMeta({ share_code: 'swabc123', ed2k }))
+  it('多种链接都有时，与后端一致按 115 分享 > 电驴 > 磁力 优先', () => {
+    expect(resourceLinkMeta({ share_code: 'swabc123', ed2k, magnet }))
       .toEqual({ label: '已提取 115 链接', tone: 'success' });
+    expect(resourceLinkMeta({ share_code: null, ed2k, magnet }))
+      .toEqual({ label: '已提取电驴链接', tone: 'success' });
   });
 
-  it.each([undefined, null, {}, { share_code: null, ed2k: [] }])('没有提取到链接时使用通用提示：%j', (parsed) => {
+  it.each([undefined, null, {}, { share_code: null, ed2k: [], magnet: [] }])('没有提取到链接时使用通用提示：%j', (parsed) => {
     expect(resourceLinkMeta(parsed)).toEqual({ label: '没有找到资源链接', tone: 'warning' });
   });
 });

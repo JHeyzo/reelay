@@ -63,10 +63,11 @@ export const DECISION_META: Record<string, { label: string; tone: Tone }> = {
   skip: { label: '建议忽略', tone: 'neutral' },
 };
 
-/** 识别结果中的资源链接；与后端一致，115 分享优先于电驴链接。 */
+/** 识别结果中的资源链接；与后端一致，115 分享优先于电驴链接与磁力链接。 */
 export function resourceLinkMeta(parsed: IParsedResource | null | undefined): { label: string; tone: Tone } {
   if (parsed?.share_code) return { label: '已提取 115 链接', tone: 'success' };
   if (parsed?.ed2k?.length) return { label: '已提取电驴链接', tone: 'success' };
+  if (parsed?.magnet?.length) return { label: '已提取磁力链接', tone: 'success' };
   return { label: '没有找到资源链接', tone: 'warning' };
 }
 

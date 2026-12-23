@@ -21,7 +21,9 @@
 """
 from __future__ import annotations
 
+import base64
 import functools
+import html
 import re
 import urllib.parse
 from typing import Any
@@ -161,6 +163,87 @@ def parse_ed2k(text: str, urls: list[str]) -> list[dict[str, Any]]:
                 found[digest] = {"name": name, "size": int(m.group(2)), "hash": digest,
                                  "url": f"ed2k://|file|{m.group(1)}|{m.group(2)}|{digest}|/"}
     return [item for item in found.values() if item["name"]]
+
+
+# 磁力链接：magnet:?xt=urn:btih:<40 位十六进制或 32 位 Base32 哈希>（支持 dn/xl/tr 参数，参数顺序不限）
+_MAGNET_RE = re.compile(r"magnet:\?[^\s\"'<>，。；！？、】》）]+", re.I)
+_BTIH_HEX_RE = re.compile(r"^[0-9A-Fa-f]{40}$")
+_BTIH_B32_RE = re.compile(r"^[A-Za-z2-7]{32}$")
+MAGNET_LIMIT = 200  # 一条消息最多认多少个磁力链接
+_MAGNET_URL_LIMIT = 2000
+
+
+def _strip_magnet_tail(raw: str) -> str:
+    """去掉消息正文中紧贴在磁力链接末尾的标点与未配对括号。"""
+    value = raw.rstrip(".,;!?")
+    while value and value[-1] in ")]":
+        opener = "(" if value[-1] == ")" else "["
+        if value.count(value[-1]) > value.count(opener):
+            value = value[:-1].rstrip(".,;!?")
+        else:
+            break
+    return value
+
+
+def _normalize_btih(value: str) -> str | None:
+    """把 BTIH（40 位十六进制或 32 位 Base32）统一转成 40 位小写十六进制；不合法返回 None。"""
+    token = (value or "").strip()
+    if _BTIH_HEX_RE.fullmatch(token):
+        return token.lower()
+    if _BTIH_B32_RE.fullmatch(token):
+        try:
+            return base64.b32decode(token.upper(), casefold=False).hex()
+        except Exception:
+            return None
+    return None
+
+
+def parse_magnet(text: str, urls: list[str]) -> list[dict[str, Any]]:
+    """从正文、超链接与按钮里提取磁力链接：``{name, size, hash, url}``，按 40 位小写 BTIH 去重。
+
+    支持 40 位十六进制与 32 位 Base32 哈希，规范化后统一输出 ``xt=urn:btih:<40位小写hex>``，
+    与 115 云下载返回的 ``info_hash`` 保持一致；截断或缺少合法 BTIH 的链接会被忽略。
+    """
+    found: dict[str, dict[str, Any]] = {}
+    for content in [text, *urls]:
+        for match in _MAGNET_RE.finditer(content or ""):
+            raw = html.unescape(_strip_magnet_tail(match.group(0)))
+            _, _, query = raw.partition("?")
+            if not query:
+                continue
+            params = urllib.parse.parse_qsl(query, keep_blank_values=False)
+            digest: str | None = None
+            name = ""
+            size: int | None = None
+            extras: list[tuple[str, str]] = []
+            for key, val in params:
+                lower = key.lower()
+                if lower == "xt":
+                    if val.lower().startswith("urn:btih:"):
+                        candidate = _normalize_btih(val[9:])
+                        if candidate and digest is None:
+                            digest = candidate
+                        continue
+                    extras.append((lower, val))
+                elif lower == "dn":
+                    if not name:
+                        name = urllib.parse.unquote_plus(val).strip()[:255]
+                    extras.append((lower, val))
+                elif lower == "xl":
+                    if size is None and val.isdecimal() and len(val) <= 15:
+                        size = int(val)
+                    extras.append((lower, val))
+                elif lower in ("tr", "ws", "as", "xs", "kt", "mt"):
+                    extras.append((lower, val))
+            if not digest or digest in found or len(found) >= MAGNET_LIMIT:
+                continue
+            canonical = f"magnet:?xt=urn:btih:{digest}"
+            for key, val in extras:
+                part = "&" + urllib.parse.urlencode([(key, val)], safe=":/")
+                if len(canonical) + len(part) <= _MAGNET_URL_LIMIT:
+                    canonical += part
+            found[digest] = {"name": name, "size": size, "hash": digest, "url": canonical}
+    return list(found.values())
 
 
 # --------------------------------------------------------------------------- #
