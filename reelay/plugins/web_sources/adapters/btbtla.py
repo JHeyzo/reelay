@@ -215,3 +215,182 @@ class BtbtlaAdapter(SiteAdapter):
             has_watermark=entry.has_watermark,
             is_clean_edition=is_clean,
         )
+
+    def parse_search(self, html_text: str, base_url: str) -> list[dict]:
+        """解析 BT影视 ``/search/<keyword>`` 搜索结果页，返回统一作品摘要列表。"""
+        if not html_text:
+            return []
+        root = base_url.rstrip("/")
+        items: list[dict] = []
+        seen: set[str] = set()
+        parts = html_text.split('class="module-item"')
+        for chunk in parts[1:]:
+            link_m = re.search(
+                r'href=["\'](/detail/(\d+)\.html)["\'](?:[^>]*title=["\']([^"\']*)["\'])?',
+                chunk[:2500],
+                re.I,
+            )
+            if not link_m:
+                continue
+            rel_path, work_id, attr_title = link_m.groups()
+            if work_id in seen:
+                continue
+            seen.add(work_id)
+
+            name_m = re.search(r'class="[^"]*video-name[^"]*"[^>]*>.*?<a[^>]*>(.*?)</a>', chunk[:3000], re.S | re.I)
+            title = _strip_html(name_m.group(1)) if name_m else html.unescape(attr_title or "").strip()
+            if not title:
+                continue
+
+            img_m = re.search(r'<img[^>]+(?:data-src|src)=["\']([^"\']+)["\']', chunk[:2500], re.I)
+            poster = html.unescape(img_m.group(1)).strip() if img_m else ""
+            if poster.startswith("/"):
+                poster = urllib.parse.urljoin(root + "/", poster.lstrip("/"))
+
+            cls_m = re.search(r'class="[^"]*video-class[^"]*"[^>]*>(.*?)</span>', chunk[:2500], re.S | re.I)
+            category = _strip_html(cls_m.group(1)) if cls_m else ""
+
+            text_m = re.search(r'class="[^"]*video-text[^"]*"[^>]*>(.*?)</div>', chunk[:3500], re.S | re.I)
+            overview = _strip_html(text_m.group(1)) if text_m else ""
+
+            yr_m = re.search(r"\b((?:19|20)\d{2})\b", chunk[:2500])
+            year = int(yr_m.group(1)) if yr_m else None
+            is_tv_hint = bool(re.search(r"第[一二三四五六七八九十\d]+季|全\d+集|更新至", title + " " + category))
+            items.append({
+                "source": self.site_id,
+                "id": work_id,
+                "title": title,
+                "original_title": "",
+                "year": year,
+                "media_type": "tv" if is_tv_hint else "movie",
+                "category": category,
+                "poster": poster,
+                "subtitle": category,
+                "overview": overview[:260],
+                "detail_url": urllib.parse.urljoin(root + "/", rel_path.lstrip("/")),
+            })
+        return items
+
+    def parse_work_downloads(self, html_text: str, work_id: str, base_url: str) -> dict:
+        """解析 BT影视 ``/detail/<work_id>.html`` 作品页，提取所有可勾选种子条目。"""
+        root = base_url.rstrip("/")
+        if not html_text:
+            return {
+                "source": self.site_id,
+                "id": work_id,
+                "title": f"BT影视 #{work_id}",
+                "original_title": "",
+                "year": None,
+                "media_type": "movie",
+                "status_text": "",
+                "seasons": [],
+                "resolutions": [],
+                "items": [],
+            }
+
+        title = ""
+        h1_page = _PAGE_TITLE_H1_RE.search(html_text)
+        if h1_page:
+            title = _strip_html(h1_page.group(1))
+        if not title:
+            for m in _ALL_H1_RE.finditer(html_text):
+                cand = _strip_html(m.group(1))
+                if cand and cand != "BT影视":
+                    title = cand
+                    break
+
+        original_title = ""
+        h2_sub = _SUBTITLE_H2_RE.search(html_text)
+        if h2_sub:
+            original_title = _strip_html(h2_sub.group(1))
+
+        media_type = "movie"
+        tag_m = _TAG_ICON_RE.search(html_text)
+        if tag_m:
+            tag_text = _strip_html(tag_m.group(1)).lower()
+            if "tv" in tag_text or "电视" in tag_text or "剧" in tag_text:
+                media_type = "tv"
+            elif "movie" in tag_text or "电影" in tag_text:
+                media_type = "movie"
+
+        year: int | None = None
+        yr_m = _TAG_YEAR_RE.search(html_text)
+        if yr_m:
+            year = int(yr_m.group(1))
+
+        res_rank = {"2160p": 4, "1080p": 3, "720p": 2}
+        raw_items: list[dict] = []
+        seen_ids: set[str] = set()
+        parts = html_text.split('class="module-row-info"')
+        for chunk in parts[1:]:
+            link_m = _TDOWN_LINK_RE.search(chunk[:2500])
+            if not link_m:
+                continue
+            rel_path, tid, inner = link_m.groups()
+            if tid in seen_ids:
+                continue
+            seen_ids.add(tid)
+
+            h4_m = re.search(r"<h4[^>]*>(.*?)</h4>", inner, re.S | re.I)
+            h4_raw = h4_m.group(1) if h4_m else inner
+            has_watermark = bool(re.search(r'class=["\']wk["\']|\[水印\]', h4_raw, re.I))
+
+            size_matches = re.findall(r"\[([0-9.]+\s*(?:GB|MB|TB|G|M))\]", h4_raw, re.I)
+            size_text = size_matches[-1].strip() if size_matches else ""
+
+            clean_h4 = re.sub(r"<span[^>]*>.*?</span>", " ", h4_raw, flags=re.S | re.I)
+            name = _strip_torrent_suffix(_strip_html(clean_h4))
+            if not name:
+                attr = _TITLE_ATTR_RE.search(link_m.group(0))
+                name = _strip_torrent_suffix(html.unescape(attr.group(1)).strip()) if attr else f"种子 #{tid}"
+
+            parsed = parse_rules.regex_fields(f"{title}\n{name}")
+            if year is None and parsed.get("year"):
+                year = parsed["year"]
+            res = resolution_name(name) or parsed.get("resolution") or "其他"
+            season = parsed.get("season") if media_type != "movie" else None
+            eps = list(parsed.get("episodes") or []) if media_type != "movie" else []
+            if season is not None or eps:
+                media_type = "tv"
+            ep_num = eps[0] if len(eps) == 1 else None
+            raw_items.append({
+                "item_id": tid,
+                "name": name,
+                "resolution": res,
+                "raw_format": res,
+                "season": season,
+                "episode": ep_num,
+                "episodes": eps,
+                "size": size_text,
+                "has_magnet": True,
+                "has_ed2k": False,
+                "has_watermark": has_watermark,
+                "detail_url": urllib.parse.urljoin(root + "/", rel_path.lstrip("/")),
+            })
+
+        # 无水印优先 → 清晰度从高到低 → 季/集升序
+        raw_items.sort(
+            key=lambda it: (
+                1 if it["has_watermark"] else 0,
+                -res_rank.get(it["resolution"], 1),
+                it["season"] if it["season"] is not None else 999,
+                it["episode"] if it["episode"] is not None else 9999,
+            )
+        )
+        seasons = sorted({it["season"] for it in raw_items if it["season"] is not None}, reverse=True)
+        resolutions = sorted(
+            {it["resolution"] for it in raw_items if it["resolution"]},
+            key=lambda r: (-res_rank.get(r, 0), r),
+        )
+        return {
+            "source": self.site_id,
+            "id": work_id,
+            "title": title or f"BT影视 #{work_id}",
+            "original_title": original_title,
+            "year": year,
+            "media_type": media_type,
+            "status_text": f"共 {len(raw_items)} 个种子版本" if raw_items else "暂无可用种子",
+            "seasons": seasons,
+            "resolutions": resolutions,
+            "items": raw_items,
+        }

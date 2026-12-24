@@ -97,3 +97,29 @@ export function splitTrail(line: string): { time: string | null; text: string } 
   const match = TRAIL_STAMP.exec(line);
   return match ? { time: match[1], text: match[2] } : { time: null, text: line };
 }
+
+/** 将内部来源标识转为友好中文名称。 */
+export function friendlySourceName(source?: string | null): string {
+  const raw = (source ?? '').trim();
+  const low = raw.toLowerCase();
+  if (!raw) return '来源';
+  if (low === 'yysub' || low.startsWith('yysub:')) return 'YYSUB';
+  if (low === 'btbtla' || low.startsWith('btbtla:') || low.includes('btbtla')) return 'BT影视';
+  if (raw === '手动提交' || low === 'web:manual' || low === 'manual') return '手动提交';
+  if (low.startsWith('web_sources:')) return raw.slice('web_sources:'.length) || '网页资源站';
+  if (low.startsWith('telegram:')) return raw.slice('telegram:'.length) || 'Telegram';
+  return raw;
+}
+
+/** 按任务真实来源返回「原始消息/信息」区块标题，不再一律写死 Telegram。 */
+export function rawSourceTitle(source?: string | null, excerpt = false): string {
+  const raw = (source ?? '').trim();
+  const low = raw.toLowerCase();
+  const suffix = excerpt ? '节选' : '';
+  if (low === 'yysub' || low.startsWith('yysub:')) return `YYSUB 原始信息${suffix}`;
+  if (low === 'btbtla' || low.startsWith('btbtla:') || low.includes('btbtla')) return `BT影视 原始信息${suffix}`;
+  if (raw === '手动提交' || low === 'web:manual' || low === 'manual') return `手动提交内容${suffix}`;
+  if (low.startsWith('web_sources:')) return `${friendlySourceName(raw)} 原始信息${suffix}`;
+  if (low.startsWith('telegram:') || raw.startsWith('@') || raw.startsWith('-100')) return `Telegram 原始消息${suffix}`;
+  return raw ? `${raw} 原始信息${suffix}` : `来源原始信息${suffix}`;
+}

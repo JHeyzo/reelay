@@ -18,6 +18,14 @@ class YysubSubmitPayload(BaseModel):
     season: int | None = None
 
 
+class MediaSubmitPayload(BaseModel):
+    source: str
+    id: str
+    item_ids: list[str] = Field(default_factory=list)
+    save_dir_alias: str | None = None
+    season: int | None = None
+
+
 def router(service) -> APIRouter:
     api = APIRouter()
 
@@ -53,5 +61,26 @@ def router(service) -> APIRouter:
     @api.post("/api/yysub/poll-now")
     async def poll_now():
         return await service.yysub_poll_now()
+
+    @api.get("/api/search")
+    async def media_search(
+        q: str = Query(default="", max_length=200),
+        source: str = Query(default="all", max_length=20),
+    ):
+        return await service.media_search(q, source=source)
+
+    @api.get("/api/search/resource/{source}/{resource_id}")
+    async def media_resource(source: str, resource_id: str):
+        return await service.media_resource(source, resource_id)
+
+    @api.post("/api/search/submit")
+    async def media_submit(payload: MediaSubmitPayload):
+        return await service.media_submit(
+            payload.source,
+            payload.id,
+            payload.item_ids,
+            save_dir_alias=payload.save_dir_alias,
+            season=payload.season,
+        )
 
     return api

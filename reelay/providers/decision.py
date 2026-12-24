@@ -18,7 +18,7 @@ import inspect
 import json
 from dataclasses import asdict
 
-from ..core import ai, link_text, rules, runtime, subscriptions, works
+from ..core import ai, confidence, link_text, rules, runtime, subscriptions, works
 from ..core.contracts import ApprovalMode, Decision, PipelineContext
 from ..core.media import (
     RESOLUTION_LABELS,
@@ -276,8 +276,8 @@ class DefaultDecision:
             return Decision.SKIP
 
         # 2) 低置信度转人工
-        if ctx.meta.get("parse", {}).get("fallback"):
-            ctx.log("LLM 降级结果只允许人工确认")
+        if confidence.is_fallback_penalized(ctx):
+            ctx.log("AI 降级结果只允许人工确认")
             return Decision.ASK
         threshold = rule.get("confidence_threshold", CONFIDENCE_ASK_THRESHOLD)
         if p.confidence < threshold:
@@ -326,7 +326,7 @@ class SubscriptionDecision(DefaultDecision):
     @staticmethod
     def promote(ctx: PipelineContext, decision: Decision) -> Decision:
         p, rule = ctx.parsed, ctx.source_rule or {}
-        if decision != Decision.ASK or ctx.meta.get("parse", {}).get("fallback"):
+        if decision != Decision.ASK or confidence.is_fallback_penalized(ctx):
             return decision
         ext_meta = ctx.meta.get("external_library") or {}
         if ext_meta.get("ask_upgrade") or ext_meta.get("unavailable"):
@@ -448,7 +448,7 @@ class LLMDecision(ai.UsesAI, SubscriptionDecision):
 
     async def _prefer(self, ctx: PipelineContext) -> Decision:
         baseline = await super().decide(ctx)
-        if baseline == Decision.SKIP or ctx.meta.get("parse", {}).get("fallback"):
+        if baseline == Decision.SKIP or confidence.is_fallback_penalized(ctx):
             return baseline
         preferences = ctx.source_rule.get("preferences", "")
         if not preferences:

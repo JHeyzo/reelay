@@ -1,5 +1,5 @@
 import {
-  AlertTriangle, Ban, BellPlus, Check, CircleAlert, FolderTree, Loader2, RefreshCw, RotateCcw, ShieldCheck, Trash2, X,
+  AlertTriangle, Ban, BellPlus, Check, ChevronDown, CircleAlert, FolderTree, Loader2, Pencil, RefreshCw, RotateCcw, ShieldCheck, Star, Trash2, X,
 } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
@@ -21,7 +21,7 @@ import { useAsync } from '@/hooks/useAsync';
 import { refreshDashboard } from '@/hooks/useDashboard';
 import { confirmDialog } from '@/lib/confirm';
 import { CONFLICT_DONE, confirmAbandon, type ConflictChoice } from '@/lib/conflict';
-import { episodeLabel, fullTime, mediaTypeLabel, relativeTime } from '@/lib/format';
+import { episodeLabel, friendlySourceName, fullTime, mediaTypeLabel, rawSourceTitle, relativeTime } from '@/lib/format';
 import { CONFIDENCE_CAP_LABELS, MEDIA_TYPE_LABELS } from '@/lib/status';
 import { announceIgnoredWork, announceSubscription, confirmIgnoreWork } from '@/lib/subscriptions';
 import {
@@ -83,6 +83,8 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
   const [busy, setBusy] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [actionError, setActionError] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [showRaw, setShowRaw] = useState(false);
 
   // 换了任务或保存了修改：表单回到这份详情（渲染时同步，而不是在 effect 里再设一次）
   if (detail !== shown) {
@@ -94,6 +96,8 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
       setTargetDir('');
       setChoosing(false);
       setActionError('');
+      setEditing(detail?.state === 'need_manual');
+      setShowRaw(false);
     }
   }
 
@@ -368,13 +372,25 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
   ) : null;
 
   const autoAlias = detail?.state === 'pending_approval' ? detail.auto_dir?.split('/')[0] : detail?.context.save_dir_alias;
+  const rawFields = (parsed?.raw_fields ?? {}) as Record<string, unknown>;
+  const rating = typeof rawFields.rating === 'number' && rawFields.rating > 0 ? rawFields.rating : null;
+  const overview = typeof rawFields.overview === 'string' ? rawFields.overview.trim() : '';
+  const originalTitle = typeof rawFields.original_title === 'string' ? rawFields.original_title.trim() : '';
+  const cast = Array.isArray(rawFields.cast)
+    ? rawFields.cast.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).slice(0, 6)
+    : [];
+  const genres = Array.isArray(parsed?.genres)
+    ? parsed.genres.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    : [];
+  const sourceTitle = rawSourceTitle(detail?.context.raw.source);
+  const editorExpanded = editing || dirty;
 
   return (
     <Sheet
       open={taskId !== null}
       onOpenChange={(open) => { if (!open) requestClose(); }}
       title={detail ? (parsed?.title || '尚未识别片名') : '任务详情'}
-      description={detail ? `${detail.context.raw.source || '未知来源'} · ${relativeTime(detail.created_at)}` : undefined}
+      description={detail ? `${friendlySourceName(detail.context.raw.source)} · ${relativeTime(detail.created_at)}` : undefined}
       footer={footer}
       backdrop={detail ? backdrop : null}
     >
@@ -398,9 +414,19 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
             <div className="relative min-w-0 flex-1 space-y-2">
               <div className="flex flex-wrap items-center gap-2">
                 <StatusBadge state={detail.state} />
+                {rating ? (
+                  <span className="inline-flex items-center gap-0.5 rounded-sm bg-black/75 px-1.5 py-0.5 font-mono text-xs font-bold text-[#e5a93c]">
+                    <Star className="size-3 fill-current" />
+                    {rating.toFixed(1)}
+                  </span>
+                ) : null}
                 {parsed?.year ? <span className="font-mono text-xs text-muted-foreground">{parsed.year}</span> : null}
                 {tmdbid ? <span className="font-mono text-xs text-success-ink">TMDB #{tmdbid}</span> : null}
               </div>
+
+              {originalTitle && originalTitle !== parsed?.title ? (
+                <p className="truncate text-xs text-muted-foreground">{originalTitle}</p>
+              ) : null}
 
               {/* 35mm 规格栏 */}
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-xs text-muted-foreground">
@@ -413,7 +439,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
               {confPct !== null ? (
                 <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-muted-foreground">
                   <span className="inline-flex items-center gap-1.5">
-                    <span>信度</span>
+                    <span>推荐度</span>
                     <span className="h-[3px] w-10 overflow-hidden rounded-full bg-muted">
                       <span
                         className={cn('block h-full', (confScore ?? 0) >= 0.8 ? 'bg-success' : (confScore ?? 0) >= 0.5 ? 'bg-primary' : 'bg-destructive')}
@@ -435,6 +461,27 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
               </div>
             </div>
           </div>
+
+          {/* 剧情简介、类型与主演预览 */}
+          {(overview || genres.length > 0 || cast.length > 0) ? (
+            <Section title="剧情概览">
+              {(genres.length > 0 || cast.length > 0) ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {genres.map((genre) => (
+                    <span key={genre} className="rounded-md bg-secondary px-2 py-0.5 text-[11.5px] font-medium text-foreground/85">
+                      {genre}
+                    </span>
+                  ))}
+                  {cast.length > 0 ? (
+                    <span className="text-xs text-muted-foreground">主演：{cast.join(' / ')}</span>
+                  ) : null}
+                </div>
+              ) : null}
+              {overview ? (
+                <p className="text-[13.5px] leading-6 text-foreground/95">{overview}</p>
+              ) : null}
+            </Section>
+          ) : null}
 
           {/* 异常与待人工诊断块（统一安全灯红） */}
           {detail.error || organizeError || detail.explanation ? (
@@ -484,63 +531,74 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
           ) : null}
 
           {can('correct') ? (
-            <Section
-              title="识别结果（可修改）"
-              badge={dirty ? <ToneBadge tone="primary" dot={false}>有未保存修改</ToneBadge> : null}
-            >
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="片名" className="col-span-2">
-                  <Input value={String(draft.title ?? '')} onChange={(e) => updateDraft({ title: e.target.value })} />
-                </Field>
-                <Field label="类型">
-                  <Select
-                    value={String(draft.media_type ?? '')}
-                    onValueChange={(v) => updateDraft({ media_type: v || null })}
-                    placeholder="未识别"
-                    options={MEDIA_TYPES}
-                  />
-                </Field>
-                <Field label="年份">
-                  <Input
-                    inputMode="numeric"
-                    className="font-mono"
-                    value={String(draft.year ?? '')}
-                    onChange={(e) => updateDraft({ year: Number(e.target.value) || null })}
-                  />
-                </Field>
-                {!isMovie ? (
-                  <Field label="季">
+            <section className="space-y-3 border-t border-border/75 pt-4">
+              <button
+                type="button"
+                onClick={() => setEditing((v) => !v)}
+                className="flex w-full items-center justify-between gap-2 rounded-lg bg-secondary/50 px-3 py-2.5 text-left transition-colors hover:bg-secondary/80"
+              >
+                <span className="flex items-center gap-2 text-[13px] font-semibold text-foreground">
+                  <Pencil className="size-3.5 text-primary-ink" />
+                  <span>修正识别信息</span>
+                  {dirty ? <ToneBadge tone="primary" dot={false}>有未保存修改</ToneBadge> : null}
+                </span>
+                <ChevronDown className={cn('size-4 text-muted-foreground transition-transform duration-200', editorExpanded && 'rotate-180')} />
+              </button>
+              {editorExpanded ? (
+                <div className="grid grid-cols-2 gap-3 pt-1">
+                  <Field label="片名" className="col-span-2">
+                    <Input value={String(draft.title ?? '')} onChange={(e) => updateDraft({ title: e.target.value })} />
+                  </Field>
+                  <Field label="类型">
+                    <Select
+                      value={String(draft.media_type ?? '')}
+                      onValueChange={(v) => updateDraft({ media_type: v || null })}
+                      placeholder="未识别"
+                      options={MEDIA_TYPES}
+                    />
+                  </Field>
+                  <Field label="年份">
                     <Input
                       inputMode="numeric"
                       className="font-mono"
-                      value={String(draft.season ?? '')}
-                      onChange={(e) => {
-                        const value = e.target.value.trim();
-                        if (value === '' || /^\d+$/.test(value)) updateDraft({ season: value === '' ? null : Number(value) });
-                      }}
+                      value={String(draft.year ?? '')}
+                      onChange={(e) => updateDraft({ year: Number(e.target.value) || null })}
                     />
                   </Field>
-                ) : null}
-                <Field label="清晰度" className={isMovie ? 'col-span-2' : undefined}>
-                  <Input className="font-mono" value={String(draft.resolution ?? '')} onChange={(e) => updateDraft({ resolution: e.target.value })} />
-                </Field>
-                {!isMovie ? (
-                  <Field label="集号（逗号分隔）" className="col-span-2">
-                    <Input className="font-mono" value={episodesText} onChange={(e) => { setActionError(''); setEpisodesText(e.target.value); }} />
+                  {!isMovie ? (
+                    <Field label="季">
+                      <Input
+                        inputMode="numeric"
+                        className="font-mono"
+                        value={String(draft.season ?? '')}
+                        onChange={(e) => {
+                          const value = e.target.value.trim();
+                          if (value === '' || /^\d+$/.test(value)) updateDraft({ season: value === '' ? null : Number(value) });
+                        }}
+                      />
+                    </Field>
+                  ) : null}
+                  <Field label="清晰度" className={isMovie ? 'col-span-2' : undefined}>
+                    <Input className="font-mono" value={String(draft.resolution ?? '')} onChange={(e) => updateDraft({ resolution: e.target.value })} />
                   </Field>
-                ) : null}
-                <Field label="判断理由" className="col-span-2">
-                  <Textarea
-                    value={String(draft.reason ?? '')}
-                    onChange={(e) => updateDraft({ reason: e.target.value })}
-                    placeholder="可选：补充说明或判断依据"
-                    className="min-h-10 resize-y"
-                  />
-                </Field>
-              </div>
-            </Section>
+                  {!isMovie ? (
+                    <Field label="集号（逗号分隔）" className="col-span-2">
+                      <Input className="font-mono" value={episodesText} onChange={(e) => { setActionError(''); setEpisodesText(e.target.value); }} />
+                    </Field>
+                  ) : null}
+                  <Field label="判断理由" className="col-span-2">
+                    <Textarea
+                      value={String(draft.reason ?? '')}
+                      onChange={(e) => updateDraft({ reason: e.target.value })}
+                      placeholder="可选：补充说明或判断依据"
+                      className="min-h-10 resize-y"
+                    />
+                  </Field>
+                </div>
+              ) : null}
+            </section>
           ) : parsed?.reason ? (
-            <Section title="判断理由">
+            <Section title="识别说明">
               <p className="text-sm leading-6 text-muted-foreground">{parsed.reason}</p>
             </Section>
           ) : null}
@@ -558,25 +616,40 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
             </Section>
           ) : null}
 
-          <Section title="Telegram 原始消息">
-            <div className="max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded-md bg-muted/75 p-3 font-mono text-xs leading-6 text-muted-foreground">
-              {detail.context.raw.text || '（空消息）'}
-            </div>
-          </Section>
-
-          <Section title="处理过程">
-            <ol className="relative ml-1.5 border-l border-border pl-4">
-              {detail.context.trail.length ? detail.context.trail.map((line, index) => (
-                <li key={`${index}-${line}`} className="relative pb-2.5 font-mono text-xs leading-5 text-muted-foreground last:pb-0">
-                  <span className={cn(
-                    'absolute -left-[21px] top-1.5 size-2 rounded-full ring-2 ring-popover',
-                    index === detail.context.trail.length - 1 ? 'bg-primary' : 'bg-success/75',
-                  )} />
-                  {line}
-                </li>
-              )) : <li className="text-xs text-muted-foreground">暂无处理记录</li>}
-            </ol>
-          </Section>
+          <section className="space-y-3 border-t border-border/75 pt-4">
+            <button
+              type="button"
+              onClick={() => setShowRaw((v) => !v)}
+              className="flex w-full items-center justify-between gap-2 rounded-lg bg-secondary/35 px-3 py-2 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary/65 hover:text-foreground"
+            >
+              <span>{sourceTitle}与处理过程</span>
+              <ChevronDown className={cn('size-4 transition-transform duration-200', showRaw && 'rotate-180')} />
+            </button>
+            {showRaw ? (
+              <div className="space-y-4 pt-1">
+                <div className="space-y-2">
+                  <h4 className="text-xs font-semibold text-foreground">{sourceTitle}</h4>
+                  <div className="max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded-md bg-muted/75 p-3 font-mono text-xs leading-6 text-muted-foreground">
+                    {detail.context.raw.text || '（空内容）'}
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  <h4 className="text-xs font-semibold text-foreground">处理过程</h4>
+                  <ol className="relative ml-1.5 border-l border-border pl-4">
+                    {detail.context.trail.length ? detail.context.trail.map((line, index) => (
+                      <li key={`${index}-${line}`} className="relative pb-2.5 font-mono text-xs leading-5 text-muted-foreground last:pb-0">
+                        <span className={cn(
+                          'absolute -left-[21px] top-1.5 size-2 rounded-full ring-2 ring-popover',
+                          index === detail.context.trail.length - 1 ? 'bg-primary' : 'bg-success/75',
+                        )} />
+                        {line}
+                      </li>
+                    )) : <li className="text-xs text-muted-foreground">暂无处理记录</li>}
+                  </ol>
+                </div>
+              </div>
+            ) : null}
+          </section>
         </div>
       )}
     </Sheet>

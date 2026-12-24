@@ -421,21 +421,21 @@ export const Layout = () => {
           />
           <button
             type="button"
-            onClick={() => openSubmitDialog({ tab: 'paste' })}
-            aria-label="粘贴链接或搜索 YYSUB 资源"
+            onClick={() => openSubmitDialog({ tab: 'search' })}
+            aria-label="聚合搜片或粘贴资源链接"
             className="press inline-flex h-8 items-center gap-1.5 rounded-md bg-primary/15 px-2.5 text-xs font-medium text-primary-ink hover:bg-primary/25"
           >
             <Plus className="size-3.5 shrink-0" />
-            <span>添加</span>
+            <span>搜片 / 添加</span>
           </button>
           <button
             type="button"
             onClick={openCommand}
-            aria-label={`搜索影视或跳转（${isMac ? '⌘' : 'Ctrl+'}K）`}
+            aria-label={`快捷搜索或跳转（${isMac ? '⌘' : 'Ctrl+'}K）`}
             className="press inline-flex h-8 items-center gap-2 rounded-md bg-card px-2.5 text-xs text-muted-foreground shadow-btn hover:text-foreground"
           >
             <Search className="size-3.5 shrink-0" />
-            <span className="hidden xl:inline">搜索</span>
+            <span className="hidden xl:inline">快捷命令</span>
             <kbd className="rounded-sm bg-muted px-1 py-0.5 font-mono text-[11px] leading-none text-faint">
               {isMac ? '⌘' : 'Ctrl'}K
             </kbd>
@@ -456,11 +456,11 @@ export const Layout = () => {
             )}
           />
         </NavLink>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => openSubmitDialog({ tab: 'paste' })}
-            aria-label="粘贴链接或搜索资源"
+            aria-label="粘贴磁力或 115 分享链接"
             className="press inline-flex h-8 items-center gap-1 rounded-full bg-primary/15 px-3 text-xs font-medium text-primary-ink hover:bg-primary/25"
           >
             <Plus className="size-3.5" />
@@ -468,11 +468,11 @@ export const Layout = () => {
           </button>
           <button
             type="button"
-            onClick={openCommand}
-            aria-label="全局搜索"
-            className="press grid size-8 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+            onClick={() => openSubmitDialog({ tab: 'search' })}
+            aria-label="聚合搜片（BT影视 / YYSUB）"
+            className="press grid size-8 place-items-center rounded-full bg-secondary/80 text-foreground hover:bg-accent"
           >
-            <Search className="size-[17px]" />
+            <Search className="size-[16px]" />
           </button>
         </div>
       </header>
@@ -547,7 +547,8 @@ export const Layout = () => {
         open={submitOpen}
         onOpenChange={setSubmitOpen}
         saveDirs={saveDirs}
-        initialTab={submitReq.tab ?? 'paste'}
+        initialTab={submitReq.tab ?? 'search'}
+        initialSource={submitReq.source}
         initialQuery={submitReq.query ?? ''}
       />
       <Toaster

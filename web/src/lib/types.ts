@@ -205,6 +205,10 @@ export interface IInboxItem {
   poster_path: string | null;
   backdrop_path?: string | null;
   rating?: number | null;
+  overview?: string;
+  original_title?: string;
+  genres?: string[];
+  cast?: string[];
   save_dir_alias: string | null;
   /** 待审批任务不手动改目录时将存入的位置，如「剧集/国产剧集」（目录别名/分类）。 */
   auto_dir: string | null;

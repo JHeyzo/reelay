@@ -84,6 +84,47 @@ def build_resource_message(
     return "\n".join(lines), urls
 
 
+def build_structured_media(
+    res_list: YysubResourceList,
+    resolved: list[tuple[YysubItem, str]],
+    *,
+    season: int | None = None,
+    year: int | None = None,
+) -> dict[str, Any]:
+    """构建 YYSUB 结构化元数据，供解析器直接使用而无需走 LLM 猜测。"""
+    from .media import resolution_name
+
+    cat = (res_list.category or "").strip()
+    episodes = sorted({item.episode for item, _ in resolved if item.episode is not None})
+    inferred_seasons = sorted({item.season for item, _ in resolved if item.season is not None})
+    eff_season = season if season is not None else (inferred_seasons[0] if len(inferred_seasons) == 1 else None)
+    if "电影" in cat and not episodes and eff_season is None:
+        media_type = "movie"
+    elif "动画" in cat or "动漫" in cat:
+        media_type = "anime"
+    elif episodes or eff_season is not None or any(k in cat for k in ("剧", "TV", "tv")):
+        media_type = "tv"
+    else:
+        media_type = "tv"
+
+    resolution = None
+    for item, _ in resolved:
+        resolution = resolution_name(item.format or "") or resolution_name(item.name or "")
+        if resolution:
+            break
+    size = resolved[0][0].size if len(resolved) == 1 and resolved[0][0].size else None
+    return {
+        "title": (res_list.title or "").strip() or None,
+        "media_type": media_type,
+        "year": year,
+        "season": eff_season,
+        "episodes": episodes,
+        "resolution": resolution,
+        "size": size,
+        "source_label": "YYSUB",
+    }
+
+
 def _resolve_item_link(client: YysubClient, item: YysubItem, rid: str) -> str | None:
     """优先换磁力（way=2），失败且存在电驴时回退电驴（way=1）；磁力缺 dn= 时自动补齐文件名。"""
     ways: list[int] = []
@@ -366,6 +407,12 @@ async def _poll_once_locked(
         )
         ids_sig = ",".join(sorted(item.item_id for item, _ in resolved))
         digest = hashlib.sha1(ids_sig.encode()).hexdigest()[:12]
+        structured_media = build_structured_media(
+            res_list,
+            resolved,
+            season=effective_season,
+            year=meta.get("year"),
+        )
         raw = RawMessage(
             source=source_name,
             msg_id=f"yysub-{rid}-s{effective_season or 0}-{digest}",
@@ -374,6 +421,7 @@ async def _poll_once_locked(
             extra={
                 "yysub_rid": rid,
                 "yysub_item_ids": [item.item_id for item, _ in resolved],
+                "structured_media": structured_media,
             },
         )
         await emit(raw)

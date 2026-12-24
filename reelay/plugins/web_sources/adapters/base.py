@@ -72,5 +72,15 @@ class SiteAdapter(ABC):
                 "entry_id": item.entry_id,
                 "detail_url": item.detail_url,
                 "group_key": group_key,
+                "structured_media": {
+                    "title": item.show_title or item.release_title,
+                    "media_type": item.media_type,
+                    "year": item.year,
+                    "season": item.season,
+                    "episodes": list(item.episodes or []),
+                    "resolution": item.resolution,
+                    "size": item.size_text or None,
+                    "source_label": item.site_label or item.site,
+                },
             },
         )

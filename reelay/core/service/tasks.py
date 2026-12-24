@@ -530,8 +530,15 @@ class TaskOpsMixin(ServiceBase):
         *,
         urls: list[str] | None = None,
         save_dir_alias: str | None = None,
+        source: str = "手动提交",
+        extra: dict[str, Any] | None = None,
+        auto_approve: bool = False,
     ) -> dict[str, Any]:
-        """网页端手动提交包含 115 分享 / 电驴 / 磁力链接的消息：走完识别、TMDB 与分享读取并进入待确认列表。"""
+        """网页端提交包含 115 分享 / 电驴 / 磁力链接的消息。
+
+        - ``auto_approve=False``（默认，如手动粘贴陌生链接）：走完识别、TMDB 与分享读取并进入待确认列表；
+        - ``auto_approve=True``（如聚合搜片亲选入库）：走完结构化识别与 TMDB 后跳过审片，直接进入 APPROVED 队列交由 Worker 转存 115。
+        """
         self.pipeline.reload_config()
         cleaned_text = (text or "").strip()
         cleaned_urls = [u.strip() for u in (urls or []) if isinstance(u, str) and u.strip()]
@@ -540,12 +547,15 @@ class TaskOpsMixin(ServiceBase):
         if save_dir_alias:
             self._validate_alias(save_dir_alias)
         combined_text = cleaned_text or "\n".join(cleaned_urls)
+        merged_extra = {"manual_submit": True, **(extra or {})}
+        if auto_approve:
+            merged_extra["direct_save"] = True
         raw = RawMessage(
-            source="手动提交",
+            source=(source or "手动提交").strip() or "手动提交",
             msg_id=f"manual-{uuid.uuid4().hex[:12]}",
             text=combined_text,
             urls=cleaned_urls,
-            extra={"manual_submit": True},
+            extra=merged_extra,
         )
         ctx = PipelineContext(raw=raw)
         storage = self.pipeline.services.storage_for(ctx)
@@ -573,10 +583,10 @@ class TaskOpsMixin(ServiceBase):
         accepted = await self.pipeline.accept(ctx)
         if accepted is None:
             raise ConflictError("提交消息重复，请重试")
-        # 手动提交一律先进入待确认列表，不因全局自动规则静默跳过或直接转存
+        # 手动提交走独立规则，避免被全局过滤/仅订阅策略静默丢弃
         ctx.source_rule = {
             **ctx.source_rule,
-            "approval_mode": "manual",
+            "approval_mode": "auto" if auto_approve else "manual",
             "decision": "default",
             "subscriptions_only": False,
         }
@@ -586,11 +596,25 @@ class TaskOpsMixin(ServiceBase):
         self.store.save_task(ctx)
         await self.pipeline.process_received(ctx)
         fresh = self.store.get_task(ctx.task_id)
-        if fresh and fresh.state in (TaskState.SKIPPED, TaskState.REJECTED) and fresh.parsed and fresh.parsed.has_link():
-            fresh.state = TaskState.PENDING_APPROVAL
-            fresh.ns("library")["preview"] = self.pipeline.display_target(self.pipeline.target_preview(fresh))
-            fresh.log("手动提交：保留在待确认列表供人工决定")
-            self.store.save_task(fresh)
+        if fresh and fresh.parsed and fresh.parsed.has_link():
+            if auto_approve:
+                if fresh.state not in (
+                    TaskState.QUEUED,
+                    TaskState.SAVING,
+                    TaskState.STORED,
+                    TaskState.ORGANIZING,
+                    TaskState.DONE,
+                ):
+                    fresh.state = TaskState.QUEUED
+                    fresh.ns("task")["approved_by_user"] = True
+                    fresh.ns("library")["preview"] = self.pipeline.display_target(self.pipeline.target_preview(fresh))
+                    fresh.log("搜片直通 115：已跳过审片，直接加入转存队列")
+                    self.store.save_task(fresh)
+            elif fresh.state in (TaskState.SKIPPED, TaskState.REJECTED):
+                fresh.state = TaskState.PENDING_APPROVAL
+                fresh.ns("library")["preview"] = self.pipeline.display_target(self.pipeline.target_preview(fresh))
+                fresh.log("手动提交：保留在待确认列表供人工决定")
+                self.store.save_task(fresh)
         return self.get_task(ctx.task_id)
 
     async def _resolve_web_source_url(self, text: str, urls: list[str]) -> tuple[str, list[str]] | None:

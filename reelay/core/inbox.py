@@ -12,7 +12,7 @@ import hashlib
 import json
 from typing import Any
 
-from . import ai, release, tmdb, works
+from . import ai, confidence, release, tmdb, works
 from .contracts import PipelineContext
 from .media import RESOLUTION_LABELS, incoming_pair_rank, is_episodic, pairs_text, planned_pairs
 
@@ -86,7 +86,7 @@ def facts(ctx: PipelineContext, *, stored: dict | list, versions: dict, subscrib
     out: dict[str, Any] = {
         "title": p.title, "media_type": p.media_type, "version": version_label(p),
         "confidence": p.confidence, "caps": meta.get("confidence", {}).get("caps", []),
-        "fallback": bool(meta.get("parse", {}).get("fallback")), "tmdb_matched": meta.get("tmdb", {}).get("matched"),
+        "fallback": confidence.is_fallback_penalized(ctx), "tmdb_matched": meta.get("tmdb", {}).get("matched"),
         "subscribed": subscribed,
     }
     share = meta.get("share") or {}

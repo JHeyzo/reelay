@@ -159,12 +159,60 @@ class _ResultCache:
             self._items.popitem(last=False)
 
 
+def _structured_parse(ctx: PipelineContext) -> ParsedResource | None:
+    """结构化资源渠道（如 BT影视、YYSUB）已自带精确片名/季集/画质，直接组合正则链接抽取，避免误走 AI 降级。"""
+    structured = (ctx.raw.extra or {}).get("structured_media")
+    if not isinstance(structured, dict):
+        return None
+    title = str(structured.get("title") or "").strip()
+    if not title:
+        return None
+    resource = _regex_parse(ctx)
+    if not resource.has_link():
+        return None
+    resource.is_media = True
+    resource.is_ad = False
+    resource.title = title
+    media_type = structured.get("media_type")
+    if media_type in ("movie", "tv", "anime"):
+        resource.media_type = media_type
+    year = structured.get("year")
+    if isinstance(year, int) and 1900 <= year <= 2100:
+        resource.year = year
+    if resource.media_type == "movie":
+        resource.season = None
+        resource.episodes = []
+    else:
+        season = structured.get("season")
+        if isinstance(season, int) and season >= 0:
+            resource.season = season
+        eps = structured.get("episodes")
+        if isinstance(eps, list):
+            clean_eps = sorted({int(ep) for ep in eps if isinstance(ep, int) and ep > 0})
+            if clean_eps:
+                resource.episodes = clean_eps
+    resolution = str(structured.get("resolution") or "").strip()
+    if resolution:
+        resource.resolution = resolution
+    size = str(structured.get("size") or "").strip()
+    if size:
+        resource.size = size
+    label = str(structured.get("source_label") or ctx.raw.source or "站点").strip()
+    resource.confidence = 0.9
+    resource.reason = f"结构化来源解析（{label}）"
+    ctx.ns("parse")["structured"] = True
+    return resource
+
+
 @register(kind="provider", ptype="parser")
 class RegexParser:
     name = "regex"
 
     async def parse(self, ctx: PipelineContext) -> ParsedResource:
         ctx.ns("parse").clear()
+        structured = _structured_parse(ctx)
+        if structured is not None:
+            return structured
         return _regex_parse(ctx)
 
 
@@ -275,6 +323,9 @@ class LLMParser(ai.UsesAI):
             resource = _regex_parse(ctx)
             resource.reason = f"预过滤：{reason}，未调用 LLM"
             return resource
+        structured = _structured_parse(ctx)
+        if structured is not None:
+            return structured
         if self._client is None:
             return self._fallback(ctx, "unavailable")
 
@@ -328,5 +379,8 @@ class LLMParser(ai.UsesAI):
     def _fallback(self, ctx: PipelineContext, category: str) -> ParsedResource:
         ctx.ns("parse").update(fallback=True, category=category)
         resource = _regex_parse(ctx)
-        resource.reason = f"LLM 未通过解析校验，降级 regex（{category}），需人工确认"
+        if category == "unavailable":
+            resource.reason = "未配置 AI，已使用规则解析"
+        else:
+            resource.reason = f"AI 识别失败（{category}），已降级规则解析，需人工确认"
         return resource

@@ -177,7 +177,24 @@ class YysubMixin(ServiceBase):
             year=detail_year,
             base_url=client.base_url,
         )
-        task = await self.submit_message(text, urls=urls, save_dir_alias=save_dir_alias)
+        structured_media = yysub_poller.build_structured_media(
+            res_list,
+            resolved,
+            season=effective_season,
+            year=detail_year,
+        )
+        task = await self.submit_message(
+            text,
+            urls=urls,
+            save_dir_alias=save_dir_alias,
+            source="yysub",
+            extra={
+                "yysub_rid": clean_rid,
+                "yysub_item_ids": [item.item_id for item, _ in resolved],
+                "structured_media": structured_media,
+            },
+            auto_approve=True,
+        )
 
         # 记入已见条目，避免后台巡检重复投递同一批集数
         seen = list(self.store.state_get(yysub_poller.STATE_PLUGIN, "seen_items", []) or [])
@@ -201,3 +218,275 @@ class YysubMixin(ServiceBase):
             raise ValueError(str(result.get("error") or "YYSUB 巡检失败"))
         self.store.state_set(yysub_poller.STATE_PLUGIN, "last_manual_poll", time.time())
         return result
+
+    # ------------------------------------------------------------------ #
+    # 双源统一聚合搜片（BT影视 + YYSUB）与免审直通 115 转存
+    # ------------------------------------------------------------------ #
+
+    def _btbtla_options(self) -> tuple[str, bool, float]:
+        self.pipeline.reload_config()
+        ws_cfg = (self.pipeline.cfg.get("plugins") or {}).get("web_sources") or {}
+        sites = ws_cfg.get("sites") if isinstance(ws_cfg, dict) else {}
+        site_cfg = sites.get("btbtla") if isinstance(sites, dict) else {}
+        base_url = str((site_cfg or {}).get("base_url") or "https://www.btbtla.com").strip().rstrip("/")
+        use_proxy = bool(ws_cfg.get("use_proxy", False)) if isinstance(ws_cfg, dict) else False
+        timeout = float(ws_cfg.get("timeout", 15.0) or 15.0) if isinstance(ws_cfg, dict) else 15.0
+        return base_url, use_proxy, timeout
+
+    async def media_search(self, query: str, *, source: str = "all") -> dict[str, Any]:
+        """统一聚合搜片：支持全部 / BT影视 / YYSUB，返回完全同构的影视列表与各源状态。"""
+        import urllib.parse
+        from ...plugins.web_sources import http_client as ws_http
+        from ...plugins.web_sources.adapters.btbtla import BtbtlaAdapter
+
+        q = (query or "").strip()
+        src = (source or "all").strip().lower()
+        if src not in ("all", "btbtla", "yysub"):
+            raise ValueError("不支持的搜索来源")
+        if not q:
+            return {"items": [], "sources": {}}
+
+        wanted_bt = src in ("all", "btbtla")
+        wanted_yy = src in ("all", "yysub")
+
+        async def search_bt() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+            base_url, use_proxy, timeout = self._btbtla_options()
+            adapter = BtbtlaAdapter()
+            url = f"{base_url}/search/{urllib.parse.quote(q)}"
+            try:
+                html_text = await asyncio.to_thread(
+                    ws_http.fetch_html, url, timeout=timeout, use_proxy=use_proxy, cfg=self.pipeline.cfg
+                )
+                found = adapter.parse_search(html_text, base_url)
+                return found, {"ok": True, "count": len(found), "note": ""}
+            except Exception as exc:  # noqa: BLE001
+                return [], {"ok": False, "count": 0, "note": f"BT影视查询失败：{exc}"}
+
+        async def search_yy() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+            if not (secret_store.get("yysub_cookie") or "").strip():
+                return [], {"ok": False, "count": 0, "note": "尚未配置 YYSUB Cookie"}
+            try:
+                res = await self.yysub_search(q)
+                raw_items = res.get("items") or []
+                normalized: list[dict[str, Any]] = []
+                for it in raw_items:
+                    cat = str(it.get("category") or "")
+                    hint = str(it.get("episode_hint") or "")
+                    normalized.append({
+                        "source": "yysub",
+                        "id": str(it.get("rid") or ""),
+                        "title": str(it.get("title") or ""),
+                        "original_title": str(it.get("original_title") or ""),
+                        "year": it.get("year"),
+                        "media_type": "movie" if "电影" in cat and not hint else "tv",
+                        "category": cat,
+                        "poster": str(it.get("poster") or ""),
+                        "subtitle": " · ".join(p for p in (cat, hint) if p),
+                        "overview": "",
+                    })
+                return normalized, {"ok": True, "count": len(normalized), "note": ""}
+            except Exception as exc:  # noqa: BLE001
+                return [], {"ok": False, "count": 0, "note": str(exc)}
+
+        tasks = []
+        if wanted_bt:
+            tasks.append(("btbtla", search_bt()))
+        if wanted_yy:
+            tasks.append(("yysub", search_yy()))
+        results = await asyncio.gather(*(coro for _, coro in tasks))
+
+        by_src: dict[str, list[dict[str, Any]]] = {}
+        sources_meta: dict[str, dict[str, Any]] = {}
+        for (name, _), (items, meta) in zip(tasks, results, strict=True):
+            by_src[name] = items
+            sources_meta[name] = meta
+
+        # 全部模式下交替混排，兼顾两个来源的首屏曝光
+        merged: list[dict[str, Any]] = []
+        if src == "all":
+            bt_list = by_src.get("btbtla") or []
+            yy_list = by_src.get("yysub") or []
+            max_len = max(len(bt_list), len(yy_list))
+            for i in range(max_len):
+                if i < len(bt_list):
+                    merged.append(bt_list[i])
+                if i < len(yy_list):
+                    merged.append(yy_list[i])
+        else:
+            merged = by_src.get(src) or []
+
+        return {"items": merged, "sources": sources_meta}
+
+    async def media_resource(self, source: str, resource_id: str) -> dict[str, Any]:
+        """拉取任意来源的作品下载版本/集数列表，返回完全同构的选片模型。"""
+        from ..media import resolution_name
+        from ...plugins.web_sources import http_client as ws_http
+        from ...plugins.web_sources.adapters.btbtla import BtbtlaAdapter
+
+        src = (source or "").strip().lower()
+        clean_id = (resource_id or "").strip()
+        if not clean_id:
+            raise ValueError("无效的资源编号")
+
+        if src == "btbtla":
+            if not clean_id.isdigit():
+                raise ValueError("无效的 BT影视 作品编号")
+            base_url, use_proxy, timeout = self._btbtla_options()
+            adapter = BtbtlaAdapter()
+            url = f"{base_url}/detail/{clean_id}.html"
+            try:
+                html_text = await asyncio.to_thread(
+                    ws_http.fetch_html, url, timeout=timeout, use_proxy=use_proxy, cfg=self.pipeline.cfg
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise ValueError(f"读取 BT影视 详情失败：{exc}") from None
+            return adapter.parse_work_downloads(html_text, clean_id, base_url)
+
+        if src == "yysub":
+            res = await self.yysub_resource(clean_id)
+            detail = res.get("detail") or {}
+            res_rank = {"2160p": 4, "1080p": 3, "720p": 2}
+            items: list[dict[str, Any]] = []
+            for raw_item in res.get("items") or []:
+                fmt = str(raw_item.get("format") or "")
+                name = str(raw_item.get("name") or "")
+                norm_res = resolution_name(fmt) or resolution_name(name) or (fmt or "其他")
+                items.append({
+                    "item_id": str(raw_item.get("item_id") or ""),
+                    "name": name,
+                    "resolution": norm_res,
+                    "raw_format": fmt,
+                    "season": raw_item.get("season"),
+                    "episode": raw_item.get("episode"),
+                    "episodes": [raw_item["episode"]] if raw_item.get("episode") is not None else [],
+                    "size": str(raw_item.get("size") or ""),
+                    "has_magnet": bool(raw_item.get("has_magnet")),
+                    "has_ed2k": bool(raw_item.get("has_ed2k")),
+                    "has_watermark": False,
+                })
+            resolutions = sorted(
+                {it["resolution"] for it in items if it["resolution"]},
+                key=lambda r: (-res_rank.get(r, 0), r),
+            )
+            cat = str(res.get("category") or detail.get("category") or "")
+            seasons = list(res.get("seasons") or [])
+            return {
+                "source": "yysub",
+                "id": str(res.get("rid") or clean_id),
+                "title": str(res.get("title") or detail.get("title") or ""),
+                "original_title": str(detail.get("original_title") or ""),
+                "year": detail.get("year"),
+                "media_type": "movie" if "电影" in cat and not seasons else "tv",
+                "status_text": str(res.get("status_text") or ""),
+                "seasons": seasons,
+                "resolutions": resolutions,
+                "items": items,
+            }
+
+        raise ValueError("不支持的资源来源")
+
+    async def media_submit(
+        self,
+        source: str,
+        resource_id: str,
+        item_ids: list[str],
+        *,
+        save_dir_alias: str | None = None,
+        season: int | None = None,
+    ) -> dict[str, Any]:
+        """双源统一提交：解析选中条目的磁力/电驴并跳过审片直接进入 115 转存队列。"""
+        from ...plugins.web_sources import http_client as ws_http
+        from ...plugins.web_sources.adapters.btbtla import BtbtlaAdapter
+        from ...plugins.web_sources.models import FeedEntry
+
+        src = (source or "").strip().lower()
+        if src == "yysub":
+            return await self.yysub_submit(
+                resource_id,
+                item_ids,
+                save_dir_alias=save_dir_alias,
+                season=season,
+            )
+
+        if src != "btbtla":
+            raise ValueError("不支持的资源来源")
+
+        wanted = list(dict.fromkeys(str(v).strip() for v in (item_ids or []) if str(v).strip().isdigit()))
+        if not wanted:
+            raise ValueError("请至少选择一条资源")
+        if len(wanted) > 30:
+            raise ValueError("单次最多选择 30 条 BT影视 种子")
+
+        base_url, use_proxy, timeout = self._btbtla_options()
+        adapter = BtbtlaAdapter()
+        resolved_items = []
+        for idx, tid in enumerate(wanted):
+            if idx > 0:
+                await asyncio.sleep(0.25)
+            detail_url = f"{base_url}/tdown/{tid}.html"
+            entry = FeedEntry(site="btbtla", entry_id=tid, detail_url=detail_url, raw_title="")
+            try:
+                html_text = await asyncio.to_thread(
+                    ws_http.fetch_html, detail_url, timeout=timeout, use_proxy=use_proxy, cfg=self.pipeline.cfg
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise ValueError(f"读取 BT影视 下载页失败：{exc}") from None
+            parsed_item = adapter.parse_detail(html_text, entry, base_url)
+            if parsed_item and (parsed_item.magnet or parsed_item.ed2k):
+                resolved_items.append(parsed_item)
+
+        if not resolved_items:
+            raise ValueError("未能从选中的 BT影视 条目中提取到有效磁力或电驴链接")
+
+        first = resolved_items[0]
+        title = first.show_title or first.release_title
+        media_type = first.media_type
+        year = first.year
+        all_eps = sorted({ep for it in resolved_items for ep in (it.episodes or [])})
+        seasons = sorted({it.season for it in resolved_items if it.season is not None})
+        eff_season = season if season is not None else (seasons[0] if len(seasons) == 1 else first.season)
+
+        header = f"《{title}》"
+        if year:
+            header += f" ({year})"
+        if media_type == "movie":
+            header += " [电影]"
+        elif media_type == "tv":
+            header += " [剧集]"
+        if eff_season is not None and media_type != "movie":
+            header += f" 第{eff_season}季"
+
+        lines = [header, f"来源：BT影视 {base_url}/detail/{resource_id}.html"]
+        urls: list[str] = []
+        for it in resolved_items:
+            link = it.magnet or it.ed2k
+            if not link:
+                continue
+            size_part = f" ({it.size_text})" if it.size_text else ""
+            lines.append(f"- {it.release_title}{size_part}")
+            lines.append(link)
+            urls.append(link)
+
+        structured_media = {
+            "title": title,
+            "media_type": media_type,
+            "year": year,
+            "season": None if media_type == "movie" else eff_season,
+            "episodes": [] if media_type == "movie" else all_eps,
+            "resolution": first.resolution,
+            "size": first.size_text if len(resolved_items) == 1 else None,
+            "source_label": "BT影视",
+        }
+        return await self.submit_message(
+            "\n".join(lines),
+            urls=urls,
+            save_dir_alias=save_dir_alias,
+            source="btbtla",
+            extra={
+                "web_source": "btbtla",
+                "btbtla_work_id": str(resource_id),
+                "btbtla_item_ids": [it.entry_id for it in resolved_items],
+                "structured_media": structured_media,
+            },
+            auto_approve=True,
+        )

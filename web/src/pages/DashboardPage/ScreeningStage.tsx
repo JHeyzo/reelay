@@ -9,7 +9,7 @@ import { ToneBadge } from '@/components/app/StatusBadge';
 import { ConflictButtons } from '@/components/OrganizeConflict';
 import { Button } from '@/components/ui/button';
 import { confirmAbandon, type ConflictChoice } from '@/lib/conflict';
-import { compactEpisodes, episodeLabel, fullTime, mediaTypeLabel, relativeTime } from '@/lib/format';
+import { compactEpisodes, episodeLabel, fullTime, mediaTypeLabel, rawSourceTitle, relativeTime } from '@/lib/format';
 import { CONFIDENCE_CAP_LABELS, connectionMeta, modeLabels, workerStatus as workerStatusOf } from '@/lib/status';
 import { allows, type PostedAction } from '@/lib/taskActions';
 import type { IDashboard, IInboxItem, TaskActionName } from '@/lib/types';
@@ -264,6 +264,31 @@ export function ScreeningStage({
               </div>
             ) : null}
 
+            {/* 类型、主演与完整剧情简介 */}
+            {(item.overview || item.genres?.length || item.cast?.length) ? (
+              <div className="mt-3 space-y-2">
+                {(item.genres?.length || item.cast?.length) ? (
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                    {item.genres?.map((genre) => (
+                      <span key={genre} className="rounded-sm bg-secondary px-2 py-0.5 text-[11px] font-medium text-foreground/85">
+                        {genre}
+                      </span>
+                    ))}
+                    {item.cast?.length ? (
+                      <span className="truncate text-[11.5px] text-faint">
+                        主演：{item.cast.join(' / ')}
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
+                {item.overview ? (
+                  <p className="text-[13.5px] leading-6 text-foreground/90">
+                    {item.overview}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+
             {/* AI 判定或人工冲突说明块 */}
             <div className={cn('mt-3 rounded-md border-l-[3px] px-3.5 py-2.5 sm:mt-4 sm:px-4 sm:py-3', verdictTone)}>
               <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
@@ -293,10 +318,10 @@ export function ScreeningStage({
             {/* 追剧连续轨（仅匹配到现有订阅时展示） */}
             {subscription ? <SeasonFilmStrip item={item} subscription={subscription} /> : null}
 
-            {/* Telegram 原始消息节选 */}
+            {/* 来源原始信息节选 */}
             {item.preview ? (
               <div className="mt-3.5 rounded-md bg-muted/75 px-3.5 py-2.5">
-                <span className="mb-1 block text-[11.5px] text-faint">Telegram 原始消息节选</span>
+                <span className="mb-1 block text-[11.5px] text-faint">{rawSourceTitle(item.source, true)}</span>
                 <p className="line-clamp-3 whitespace-pre-line break-words font-mono text-xs leading-relaxed text-muted-foreground">
                   {item.preview}
                 </p>

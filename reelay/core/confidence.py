@@ -20,6 +20,34 @@ FALLBACK_CAP = 0.4
 NO_TITLE_CAP = 0.3
 
 
+def is_fallback_penalized(ctx: PipelineContext) -> bool:
+    """判断本次解析降级是否应按不可靠处理（封顶 40% 并提示 AI 识别降级）。
+
+    仅在真正发生 AI 异常，或未配置 AI 且 TMDB 尚未确认匹配时惩罚；
+    若只是未配置 AI Key（category=unavailable）但正则结果已完整通过 TMDB 核验，则不误报为 AI 降级。
+    """
+    parse_meta = ctx.meta.get("parse", {})
+    if not parse_meta.get("fallback"):
+        return False
+    p = ctx.parsed
+    if not p:
+        return True
+    tmdb = ctx.meta.get("tmdb", {})
+    tmdb_confirmed = (
+        bool(tmdb.get("matched"))
+        and not tmdb.get("note")
+        and not tmdb.get("error")
+    )
+    if (
+        parse_meta.get("category") == "unavailable"
+        and tmdb_confirmed
+        and bool(p.title and p.title.strip())
+        and p.media_type in ("movie", "tv", "anime")
+    ):
+        return False
+    return True
+
+
 def assess(ctx: PipelineContext) -> tuple[float, dict[str, Any]]:
     p = ctx.parsed
     if not p or not p.is_media or p.is_ad or not p.has_link():
@@ -39,7 +67,7 @@ def assess(ctx: PipelineContext) -> tuple[float, dict[str, Any]]:
         checks["tmdb"] = bool(tmdb["matched"])
         if not checks["tmdb"]:
             caps.append(("tmdb_unmatched", TMDB_UNMATCHED_CAP))
-    if ctx.meta.get("parse", {}).get("fallback"):
+    if is_fallback_penalized(ctx):
         caps.append(("parse_fallback", FALLBACK_CAP))
     if not checks["title"]:
         caps.append(("no_title", NO_TITLE_CAP))

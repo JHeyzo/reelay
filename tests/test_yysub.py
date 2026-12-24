@@ -311,7 +311,7 @@ class YysubPollerAndServiceTests(unittest.TestCase):
                 self.assertEqual(by_url["items"][0]["rid"], "43319")
 
                 task = asyncio.run(self.service.yysub_submit("43319", ["220238", "220396"], save_dir_alias="剧集"))
-                self.assertEqual(task["state"], TaskState.PENDING_APPROVAL.value)
+                self.assertEqual(task["state"], TaskState.QUEUED.value)
                 self.assertEqual(len(task["context"]["parsed"]["magnet"]), 2)
                 # 已同步记入 seen_items，防止后台重复推
                 seen = self.store.state_get("yysub", "seen_items", [])
@@ -370,7 +370,7 @@ class YysubWebApiTests(unittest.TestCase):
                             json={"rid": "43319", "item_ids": ["220238"], "season": 2},
                         )
                         self.assertEqual(sub.status_code, 200, sub.text)
-                        self.assertEqual(sub.json()["state"], TaskState.PENDING_APPROVAL.value)
+                        self.assertEqual(sub.json()["state"], TaskState.QUEUED.value)
 
 
 if __name__ == "__main__":

@@ -1,23 +1,14 @@
-import { Check, ChevronLeft, ChevronRight, FolderInput, Inbox, Loader2, MoreHorizontal, Sparkles, X } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, FolderInput, Inbox, Loader2, MoreHorizontal, Sparkles, Star, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { MediaCover } from '@/components/app/MediaCover';
 import { Sheet } from '@/components/app/Sheet';
-import { episodeLabel, mediaTypeLabel, relativeTime } from '@/lib/format';
+import { episodeLabel, friendlySourceName, mediaTypeLabel, relativeTime } from '@/lib/format';
 import { openSubmitDialog } from '@/lib/submitDialog';
 import { allows, type PostedAction } from '@/lib/taskActions';
 import type { IInboxItem } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import type { InboxTab } from '@/pages/InboxPage/inbox';
-
-function friendlySource(source: string): string {
-  if (!source) return '未知来源';
-  if (source.startsWith('web:btbtla') || source === 'btbtla') return 'BT影视';
-  if (source.startsWith('web:yysub') || source === 'yysub') return 'YYSUB';
-  if (source.startsWith('telegram:')) return 'Telegram';
-  if (source === 'web:manual') return '手动提交';
-  return source;
-}
 
 export function MobileSwipeDeck({
   tab,
@@ -127,10 +118,10 @@ export function MobileSwipeDeck({
           <div className="mt-6 flex items-center gap-2.5">
             <button
               type="button"
-              onClick={() => openSubmitDialog({ tab: 'paste' })}
+              onClick={() => openSubmitDialog({ tab: 'search' })}
               className="press inline-flex h-10 items-center gap-1.5 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground shadow-sm"
             >
-              粘贴链接 / 搜片
+              搜片 / 粘贴链接
             </button>
             <Link
               to="/library"
@@ -210,14 +201,14 @@ export function MobileSwipeDeck({
         onTouchEnd={onTouchEnd}
       >
         <div
-          className="flex flex-1 flex-col overflow-hidden rounded-2xl border border-border/90 bg-card shadow-raised transition-transform duration-150 ease-out"
+          className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border/90 bg-card shadow-raised transition-transform duration-150 ease-out"
           style={dragX ? { transform: `translateX(${dragX}px) rotate(${dragX * 0.02}deg)` } : undefined}
         >
-          {/* 海报主视觉区 */}
+          {/* 上半区：海报主视觉 + 片名与规格胶囊 */}
           <button
             type="button"
             onClick={() => onOpenDetail(item.task_id)}
-            className="relative flex min-h-[340px] flex-1 flex-col justify-end overflow-hidden bg-secondary text-left"
+            className="relative flex h-[230px] shrink-0 flex-col justify-end overflow-hidden bg-secondary text-left sm:h-[260px]"
           >
             {item.poster_path ? (
               <MediaCover
@@ -228,42 +219,50 @@ export function MobileSwipeDeck({
                 className="absolute inset-0 size-full object-cover"
               />
             ) : (
-              <div className="absolute inset-0 flex flex-col items-center justify-center bg-[radial-gradient(ellipse_at_top,_color-mix(in_srgb,var(--primary)_26%,transparent),_transparent_68%),linear-gradient(160deg,#2a1f3d_0%,#14161f_55%,#0d0e13_100%)] pb-24">
-                <div className="grid size-20 place-items-center rounded-3xl border border-white/10 bg-white/5 font-serif text-3xl font-bold text-white/75 shadow-inner backdrop-blur-sm">
+              <div className="absolute inset-0 flex flex-col items-center justify-center bg-[radial-gradient(ellipse_at_top,_color-mix(in_srgb,var(--primary)_26%,transparent),_transparent_68%),linear-gradient(160deg,#2a1f3d_0%,#14161f_55%,#0d0e13_100%)] pb-14">
+                <div className="grid size-16 place-items-center rounded-2xl border border-white/10 bg-white/5 font-serif text-2xl font-bold text-white/75 shadow-inner backdrop-blur-sm">
                   {(item.title || '影').slice(0, 1)}
                 </div>
               </div>
             )}
-            <div className="absolute inset-0 bg-gradient-to-t from-background via-background/55 to-background/10" />
+            <div className="absolute inset-0 bg-gradient-to-t from-card via-card/65 to-background/15" />
 
-            {/* 左上角置信度/人工角标 + 右上角时间 */}
-            <div className="absolute inset-x-3.5 top-3.5 flex items-center justify-between gap-2">
+            {/* 左上角置信度/人工角标 + 右上角 TMDB 评分与时间 */}
+            <div className="absolute inset-x-3 top-3 flex items-center justify-between gap-2">
               <span className={cn(
                 'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold backdrop-blur-md',
                 manual
                   ? 'bg-destructive/85 text-destructive-foreground'
-                  : 'bg-background/70 text-success-ink ring-1 ring-success/30',
+                  : 'bg-background/75 text-success-ink ring-1 ring-success/30',
               )}>
                 <Sparkles className="size-3" />
                 {manual ? '需人工处理' : `推荐度 ${Math.round(item.confidence * 100)}%`}
               </span>
-              <span className="rounded-full bg-background/65 px-2.5 py-1 font-mono text-[11px] text-foreground/85 backdrop-blur-md">
-                {relativeTime(item.created_at)}
-              </span>
+              <div className="flex items-center gap-1.5">
+                {item.rating ? (
+                  <span className="inline-flex items-center gap-0.5 rounded-full bg-black/75 px-2 py-1 font-mono text-[11px] font-bold text-[#e5a93c] backdrop-blur-md">
+                    <Star className="size-2.5 fill-current" />
+                    {item.rating.toFixed(1)}
+                  </span>
+                ) : null}
+                <span className="rounded-full bg-background/70 px-2.5 py-1 font-mono text-[11px] text-foreground/85 backdrop-blur-md">
+                  {relativeTime(item.created_at)}
+                </span>
+              </div>
             </div>
 
-            {/* 底部片名 + 标签信息 */}
-            <div className="relative z-10 px-4 pb-4 pt-10">
+            {/* 底部片名 + 规格胶囊 */}
+            <div className="relative z-10 px-4 pb-3 pt-8">
               <div className="flex items-baseline gap-2">
-                <h2 className="line-clamp-2 text-[22px] font-bold leading-tight text-foreground">
+                <h2 className="line-clamp-2 text-[20px] font-bold leading-tight text-foreground">
                   {item.title || '尚未识别片名'}
                 </h2>
                 {item.year ? (
-                  <span className="shrink-0 font-mono text-sm font-medium text-muted-foreground">({item.year})</span>
+                  <span className="shrink-0 font-mono text-xs font-medium text-muted-foreground">({item.year})</span>
                 ) : null}
               </div>
 
-              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 {item.resolution ? (
                   <span className="rounded-md bg-primary px-2 py-0.5 font-mono text-[11px] font-bold text-primary-foreground">
                     {item.resolution}
@@ -279,24 +278,61 @@ export function MobileSwipeDeck({
                   </span>
                 )}
                 {item.size ? (
-                  <span className="rounded-md bg-background/75 px-2 py-0.5 font-mono text-[11px] text-foreground/90 ring-1 ring-border/80">
+                  <span className="rounded-md bg-background/80 px-2 py-0.5 font-mono text-[11px] text-foreground/90 ring-1 ring-border/80">
                     {item.size}
                   </span>
                 ) : null}
-                <span className="rounded-md bg-background/75 px-2 py-0.5 text-[11px] text-muted-foreground ring-1 ring-border/80">
-                  {friendlySource(item.source ?? '')}
+                <span className="rounded-md bg-background/80 px-2 py-0.5 text-[11px] text-muted-foreground ring-1 ring-border/80">
+                  {friendlySourceName(item.source)}
                 </span>
               </div>
-
-              <p className={cn(
-                'mt-2.5 flex items-center justify-between gap-2 text-xs',
-                manual ? 'text-destructive-ink' : 'text-muted-foreground',
-              )}>
-                <span className="truncate">{summaryLine}</span>
-                <span className="shrink-0 font-medium text-primary-ink">详情 ›</span>
-              </p>
             </div>
           </button>
+
+          {/* 下半区：完整剧情概览阅读区（可上下轻滑，不截断、不挤走底部按钮） */}
+          <div className="flex min-h-0 flex-1 flex-col border-t border-border/60 bg-card">
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+              {(item.genres?.length || item.cast?.length) ? (
+                <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                  {item.genres?.map((genre) => (
+                    <span
+                      key={genre}
+                      className="rounded-md bg-secondary px-2 py-0.5 text-[11px] font-medium text-foreground/85"
+                    >
+                      {genre}
+                    </span>
+                  ))}
+                  {item.cast?.length ? (
+                    <span className="text-[11px] text-muted-foreground">
+                      主演：{item.cast.join(' / ')}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {item.overview ? (
+                <p className="text-[13px] leading-6 text-foreground/90">
+                  {item.overview}
+                </p>
+              ) : (
+                <p className="text-xs leading-5 text-muted-foreground">
+                  暂无 TMDB 剧情简介，可点右下角查看原始信息。
+                </p>
+              )}
+            </div>
+
+            {/* 状态摘要 + 详情入口 */}
+            <button
+              type="button"
+              onClick={() => onOpenDetail(item.task_id)}
+              className="flex shrink-0 items-center justify-between gap-2 border-t border-border/60 bg-secondary/35 px-4 py-2.5 text-left text-xs hover:bg-secondary/60"
+            >
+              <span className={cn('truncate', manual ? 'font-medium text-destructive-ink' : 'text-muted-foreground')}>
+                {summaryLine}
+              </span>
+              <span className="shrink-0 font-medium text-primary-ink">详情 / 纠错 ›</span>
+            </button>
+          </div>
         </div>
       </div>
 

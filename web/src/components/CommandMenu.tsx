@@ -37,8 +37,8 @@ export function CommandMenu({ open, onOpenChange, pages }: {
     const go = (path: string) => () => { navigate(path); close(); };
     const theme = (value: string) => () => { setTheme(value); close(); };
     return [
-      { id: 'action-yysub', label: 'YYSUB 搜剧入库', group: '快捷操作', icon: Tv,
-        keywords: 'yysub 人人影视 搜剧 磁力 下载', run: () => { close(); openSubmitDialog({ tab: 'yysub' }); } },
+      { id: 'action-search', label: '聚合搜片直存 115（BT影视 + YYSUB）', group: '快捷操作', icon: Tv,
+        keywords: 'btbtla bt影视 yysub 人人影视 搜片 搜剧 磁力 下载', run: () => { close(); openSubmitDialog({ tab: 'search', source: 'all' }); } },
       { id: 'action-submit', label: '粘贴磁力 / 115 分享链接', group: '快捷操作', icon: Link2,
         keywords: 'magnet ed2k 115 添加 提交 链接', run: () => { close(); openSubmitDialog({ tab: 'paste' }); } },
       ...pages.map((page) => ({ id: page.path, label: page.label, group: '页面', icon: page.icon,
@@ -59,15 +59,15 @@ export function CommandMenu({ open, onOpenChange, pages }: {
       ? entries.filter((e) => `${e.label} ${e.keywords ?? ''}`.toLowerCase().includes(query))
       : entries;
     if (!query) return matched;
-    // 有输入时总能按片名搜 YYSUB 或任务
+    // 有输入时总能按片名聚合搜片或搜本地任务
     return [
       ...matched,
       {
-        id: 'search-yysub', label: `在 YYSUB 搜索「${text.trim()}」`, group: 'YYSUB', icon: Tv,
-        run: () => { const q = text.trim(); close(); openSubmitDialog({ tab: 'yysub', query: q }); },
+        id: 'search-media', label: `聚合搜片「${text.trim()}」（BT影视 + YYSUB）`, group: '搜片直存 115', icon: Tv,
+        run: () => { const q = text.trim(); close(); openSubmitDialog({ tab: 'search', source: 'all', query: q }); },
       },
       {
-        id: 'search-tasks', label: `在任务里搜索「${text.trim()}」`, group: '任务', icon: Search,
+        id: 'search-tasks', label: `在本地任务里搜索「${text.trim()}」`, group: '任务', icon: Search,
         run: () => { navigate(`/tasks?q=${encodeURIComponent(text.trim())}`); close(); },
       },
     ];

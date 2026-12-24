@@ -7,10 +7,11 @@ import logging
 from typing import Any
 
 
-from .. import ai, inbox, link_text, messages, release, subscriptions, tmdb
+from .. import ai, confidence, inbox, link_text, messages, release, subscriptions, tmdb
 from ..config import find_source, source_bots
 from ..contracts import ParsedResource, PipelineContext, TaskState
 from ..media import multi_season
+from ..rules import GENRES
 from .base import ServiceBase
 
 log = logging.getLogger("reelay.service")
@@ -73,11 +74,18 @@ class ReviewMixin(ServiceBase):
                 if share else None,
                 "confidence": p.confidence,
                 "confidence_caps": meta.get("confidence", {}).get("caps", []),
-                "fallback": bool(meta.get("parse", {}).get("fallback")),
+                "fallback": confidence.is_fallback_penalized(ctx),
                 "tmdb_matched": meta.get("tmdb", {}).get("matched"),
                 "poster_path": p.raw_fields.get("poster_path"),
                 "backdrop_path": p.raw_fields.get("backdrop_path"),
                 "rating": p.raw_fields.get("rating"),
+                "overview": p.raw_fields.get("overview") or "",
+                "original_title": p.raw_fields.get("original_title") or "",
+                "genres": list(dict.fromkeys(
+                    [g for g in (p.genres or []) if isinstance(g, str) and g.strip()]
+                    + [GENRES[gid] for gid in (p.genre_ids or []) if gid in GENRES]
+                )),
+                "cast": list(p.raw_fields.get("cast") or [])[:4],
                 "save_dir_alias": ctx.save_dir_alias,
                 **self._auto_target(ctx if pending else None, paths=dir_paths),
                 "preview": "\n".join(preview_lines)[:400],

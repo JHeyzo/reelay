@@ -1,8 +1,18 @@
-import { AlertTriangle, ArrowLeft, CheckSquare, Link2, LoaderCircle, Plus, Search, Square, Tv } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle, ArrowLeft, CheckSquare, ExternalLink, Film, Link2, LoaderCircle, Plus, Search, Square, Tv,
+} from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
+import {
+  mediaSearchApi,
+  type ConcreteMediaSource,
+  type IMediaResource,
+  type IMediaSearchItem,
+  type IMediaSourceStatus,
+  type MediaSearchSource,
+} from '@/api/search';
 import { taskApi } from '@/api/tasks';
-import { yysubApi, type IYysubResource, type IYysubSummary } from '@/api/yysub';
 import { Field } from '@/components/app/Field';
 import { Select } from '@/components/app/Select';
 import { Button } from '@/components/ui/button';
@@ -12,184 +22,222 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { refreshDashboard } from '@/hooks/useDashboard';
 import type { ITaskDetail } from '@/lib/types';
-import { errorMessage } from '@/lib/utils';
+import { cn, errorMessage } from '@/lib/utils';
 
 const YYSUB_URL_RE = /yysub\.(?:cc|net)\/resource\/(?:list\/)?(\d+)/i;
+const BTBTLA_DETAIL_URL_RE = /btbtla\.com\/detail\/(\d+)\.html/i;
+const DIALOG_STATE_KEY = '__reelaySearchDialog';
+
+const SOURCE_OPTIONS: Array<{ value: MediaSearchSource; label: string }> = [
+  { value: 'all', label: '全部' },
+  { value: 'btbtla', label: 'BT影视' },
+  { value: 'yysub', label: 'YYSUB' },
+];
+
+function SourceTag({ source }: { source: ConcreteMediaSource }) {
+  return (
+    <span
+      className={cn(
+        'shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold',
+        source === 'yysub'
+          ? 'bg-primary/15 text-primary-ink ring-1 ring-primary/30'
+          : 'bg-secondary text-foreground/85 ring-1 ring-border',
+      )}
+    >
+      {source === 'yysub' ? 'YYSUB' : 'BT影视'}
+    </span>
+  );
+}
 
 interface SubmitLinkDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   saveDirs?: string[];
-  initialTab?: 'paste' | 'yysub';
+  initialTab?: 'search' | 'paste' | 'yysub';
+  initialSource?: MediaSearchSource;
   initialQuery?: string;
   onSubmitted?: (task: ITaskDetail) => void;
 }
 
-/** 网页端全局添加资源弹窗：支持粘贴磁力/电驴/115 分享链接（自动识别 YYSUB 链接跳转），也支持直接搜剧选季/画质一键入库。 */
+/** 网页端统一「聚合搜片 + 粘贴链接」弹窗：BT影视 / YYSUB 同构选版本直通 115 转存，无需审片。 */
 export function SubmitLinkDialog({
   open,
   onOpenChange,
   saveDirs = [],
-  initialTab = 'paste',
+  initialTab = 'search',
+  initialSource,
   initialQuery = '',
   onSubmitted,
 }: SubmitLinkDialogProps) {
-  const [tab, setTab] = useState<'paste' | 'yysub'>(initialTab);
+  const navigate = useNavigate();
+  const dialogId = useId();
+  const pushedRef = useRef(false);
+  const onOpenChangeRef = useRef(onOpenChange);
+  useEffect(() => {
+    onOpenChangeRef.current = onOpenChange;
+  }, [onOpenChange]);
+
+  const resolvedInitialTab: 'search' | 'paste' = initialTab === 'paste' ? 'paste' : 'search';
+  const resolvedInitialSource: MediaSearchSource = initialSource ?? (initialTab === 'yysub' ? 'yysub' : 'all');
+
+  const [tab, setTab] = useState<'search' | 'paste'>(resolvedInitialTab);
+  const [source, setSource] = useState<MediaSearchSource>(resolvedInitialSource);
   const [text, setText] = useState('');
   const [dir, setDir] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // YYSUB 搜剧状态
+  // 聚合搜片状态
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
-  const [results, setResults] = useState<IYysubSummary[] | null>(null);
+  const [results, setResults] = useState<IMediaSearchItem[] | null>(null);
+  const [sourceNotes, setSourceNotes] = useState<Record<string, IMediaSourceStatus>>({});
   const [loadingRes, setLoadingRes] = useState(false);
-  const [resource, setResource] = useState<IYysubResource | null>(null);
+  const [resource, setResource] = useState<IMediaResource | null>(null);
   const [season, setSeason] = useState<number | null>(null);
-  const [formatFilter, setFormatFilter] = useState<string>('');
+  const [resFilter, setResFilter] = useState<string>('');
   const [picked, setPicked] = useState<Set<string>>(new Set());
 
-  const openResource = async (rid: string) => {
+  // 同步手机侧滑手势返回：先关弹窗，绝不退回上一个路由页
+  useEffect(() => {
+    if (typeof window === 'undefined' || !open) return;
+
+    const currentState = (window.history.state && typeof window.history.state === 'object')
+      ? (window.history.state as Record<string, unknown>)
+      : {};
+    if (currentState[DIALOG_STATE_KEY] !== dialogId) {
+      try {
+        window.history.pushState({ ...currentState, [DIALOG_STATE_KEY]: dialogId }, '');
+        pushedRef.current = true;
+      } catch {
+        pushedRef.current = false;
+      }
+    } else {
+      pushedRef.current = true;
+    }
+
+    const onPopState = () => {
+      if (!pushedRef.current) return;
+      const state = window.history.state as Record<string, unknown> | null;
+      if (state?.[DIALOG_STATE_KEY] !== dialogId) {
+        pushedRef.current = false;
+        onOpenChangeRef.current(false);
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      if (pushedRef.current) {
+        pushedRef.current = false;
+        const state = window.history.state as Record<string, unknown> | null;
+        if (state?.[DIALOG_STATE_KEY] === dialogId) {
+          window.history.back();
+        }
+      }
+    };
+  }, [open, dialogId]);
+
+  const openResource = async (src: ConcreteMediaSource, id: string) => {
     setLoadingRes(true);
     setPicked(new Set());
     try {
-      const res = await yysubApi.resource(rid);
+      const res = await mediaSearchApi.resource(src, id);
       setResource(res);
-      const defaultSeason = res.seasons.length > 0 ? res.seasons[0] : null;
-      setSeason(defaultSeason);
-      // 默认聚焦到单个常用高清画质，减少把 720P / 1080P / 2160P 同一集混选的误操作
-      const preferredDefault =
-        res.formats.find((f) => f.toUpperCase() === 'WEB-1080P')
-        ?? res.formats.find((f) => f.toUpperCase() === 'WEB-2160P')
-        ?? (res.formats.length === 1 ? res.formats[0] : '');
-      setFormatFilter(preferredDefault);
+      setSeason(res.seasons.length > 0 ? res.seasons[0] : null);
+      // 默认聚焦到 1080p 或 2160p（仅有 1 种清晰度时不重复过滤）
+      const defaultRes = res.resolutions.length <= 1
+        ? ''
+        : (res.resolutions.find((r) => r === '1080p')
+          ?? res.resolutions.find((r) => r === '2160p')
+          ?? '');
+      setResFilter(defaultRes);
     } catch (err) {
-      toast.error(errorMessage(err, '读取 YYSUB 资源列表失败'));
+      toast.error(errorMessage(err, '读取资源列表失败'));
     } finally {
       setLoadingRes(false);
     }
   };
 
-  const runSearch = async (rawQuery: string) => {
+  const runSearch = async (rawQuery: string, targetSource: MediaSearchSource = source) => {
     const q = rawQuery.trim();
     if (!q || searching) return;
+
+    // 粘贴的是作品详情页 URL 时直接打开选版本页
+    const yyMatch = YYSUB_URL_RE.exec(q);
+    if (yyMatch) {
+      setTab('search');
+      setSource('yysub');
+      void openResource('yysub', yyMatch[1]);
+      return;
+    }
+    const btMatch = BTBTLA_DETAIL_URL_RE.exec(q);
+    if (btMatch) {
+      setTab('search');
+      setSource('btbtla');
+      void openResource('btbtla', btMatch[1]);
+      return;
+    }
+
     setSearching(true);
     setResource(null);
     setPicked(new Set());
     try {
-      const res = await yysubApi.search(q);
+      const res = await mediaSearchApi.search(q, targetSource);
       setResults(res.items);
-      if (res.items.length === 1 && (/^\d+$/.test(q) || YYSUB_URL_RE.test(q))) {
-        void openResource(res.items[0].rid);
-      }
+      setSourceNotes(res.sources ?? {});
     } catch (err) {
-      toast.error(errorMessage(err, '搜索 YYSUB 失败'));
+      toast.error(errorMessage(err, '搜片失败'));
     } finally {
       setSearching(false);
     }
   };
 
   const [syncKey, setSyncKey] = useState('');
-  const currentSyncKey = open ? `${initialTab}:${initialQuery.trim()}` : '';
+  const currentSyncKey = open ? `${resolvedInitialTab}:${resolvedInitialSource}:${initialQuery.trim()}` : '';
   if (open && currentSyncKey !== syncKey) {
     setSyncKey(currentSyncKey);
-    setTab(initialTab);
+    setTab(resolvedInitialTab);
+    setSource(resolvedInitialSource);
     setPicked(new Set());
-    if (initialTab === 'yysub' && initialQuery.trim()) {
+    if (resolvedInitialTab === 'search' && initialQuery.trim()) {
       setQuery(initialQuery.trim());
+      setResource(null);
+      setSearching(true);
     }
   } else if (!open && syncKey !== '') {
     setSyncKey('');
   }
 
   useEffect(() => {
-    const q = initialQuery.trim();
-    if (!open || initialTab !== 'yysub' || !q) return;
+    if (!open || resolvedInitialTab !== 'search') return;
+    const trimmed = initialQuery.trim();
+    if (!trimmed) return;
     let active = true;
-    yysubApi.search(q)
+    mediaSearchApi.search(trimmed, resolvedInitialSource)
       .then((res) => {
         if (!active) return;
         setResults(res.items);
-        if (res.items.length === 1 && (/^\d+$/.test(q) || YYSUB_URL_RE.test(q))) {
-          void openResource(res.items[0].rid);
-        }
+        setSourceNotes(res.sources ?? {});
       })
-      .catch((err: unknown) => {
-        if (active) toast.error(errorMessage(err, '搜索 YYSUB 失败'));
+      .catch((err) => {
+        if (active) toast.error(errorMessage(err, '搜片失败'));
+      })
+      .finally(() => {
+        if (active) setSearching(false);
       });
     return () => { active = false; };
-  }, [open, initialTab, initialQuery]);
-
-  const pastedYysubRid = useMemo(() => YYSUB_URL_RE.exec(text)?.[1] ?? null, [text]);
-
-  const switchToPastedYysub = (rid: string) => {
-    setTab('yysub');
-    setQuery(rid);
-    setText('');
-    setResults(null);
-    void openResource(rid);
-  };
-
-  const handleSubmitPaste = async () => {
-    const content = text.trim();
-    if (!content || busy) return;
-    // 用户把 yysub.cc/resource/43319 粘在「粘贴链接」里直接点提交时，自动无缝切换到 YYSUB 选集页
-    const ridMatch = YYSUB_URL_RE.exec(content);
-    if (ridMatch && !/(?:magnet:\?|ed2k:\/\/|115(?:cdn)?\.com|anxia\.com)/i.test(content)) {
-      switchToPastedYysub(ridMatch[1]);
-      return;
-    }
-    setBusy(true);
-    try {
-      const task = await taskApi.submit(content, dir || undefined);
-      const title = task.title || task.context?.parsed?.title || '新资源';
-      toast.success(`已识别并加入待确认列表「${title}」`);
-      setText('');
-      setDir('');
-      onOpenChange(false);
-      void refreshDashboard();
-      onSubmitted?.(task);
-    } catch (err) {
-      toast.error(errorMessage(err, '识别提交失败'));
-    } finally {
-      setBusy(false);
-    }
-  };
+  }, [open, resolvedInitialTab, resolvedInitialSource, initialQuery]);
 
   const visibleItems = useMemo(() => {
     if (!resource) return [];
     return resource.items.filter((item) => {
       if (season !== null && item.season !== season) return false;
-      if (formatFilter && item.format !== formatFilter) return false;
+      if (resFilter && item.resolution !== resFilter) return false;
       return true;
     });
-  }, [resource, season, formatFilter]);
+  }, [resource, season, resFilter]);
 
-  const groupedByFormat = useMemo(() => {
-    const map = new Map<string, typeof visibleItems>();
-    for (const item of visibleItems) {
-      const list = map.get(item.format) ?? [];
-      list.push(item);
-      map.set(item.format, list);
-    }
-    return Array.from(map.entries());
-  }, [visibleItems]);
-
-  // 检测是否跨画质/多版本勾选了同一集，提前提醒避免 115 选集冲突
-  const duplicateEpisodeCount = useMemo(() => {
-    if (!resource || picked.size < 2) return 0;
-    const seen = new Set<string>();
-    let dups = 0;
-    for (const item of resource.items) {
-      if (!picked.has(item.item_id) || item.episode === null) continue;
-      const key = `${item.season ?? 0}:${item.episode}`;
-      if (seen.has(key)) dups += 1;
-      else seen.add(key);
-    }
-    return dups;
-  }, [resource, picked]);
-
-  const toggleItem = (id: string) => {
+  const togglePick = (id: string) => {
     setPicked((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -198,334 +246,464 @@ export function SubmitLinkDialog({
     });
   };
 
-  const toggleGroup = (ids: string[]) => {
+  const togglePickAllVisible = () => {
+    const ids = visibleItems.map((it) => it.item_id);
+    if (!ids.length) return;
     setPicked((prev) => {
+      const allSelected = ids.every((id) => prev.has(id));
       const next = new Set(prev);
-      const allIn = ids.every((id) => next.has(id));
-      for (const id of ids) {
-        if (allIn) next.delete(id);
-        else next.add(id);
+      if (allSelected) {
+        ids.forEach((id) => next.delete(id));
+      } else {
+        ids.forEach((id) => next.add(id));
       }
       return next;
     });
   };
 
-  const handleSubmitYysub = async () => {
-    if (!resource || picked.size === 0 || busy) return;
+  const handleClose = (next: boolean) => {
+    if (!next && busy) return;
+    onOpenChange(next);
+  };
+
+  const submitPaste = async () => {
+    const trimmed = text.trim();
+    if (!trimmed || busy) return;
+
+    const yyMatch = YYSUB_URL_RE.exec(trimmed);
+    if (yyMatch) {
+      setTab('search');
+      setSource('yysub');
+      setQuery(trimmed);
+      void openResource('yysub', yyMatch[1]);
+      return;
+    }
+    const btMatch = BTBTLA_DETAIL_URL_RE.exec(trimmed);
+    if (btMatch) {
+      setTab('search');
+      setSource('btbtla');
+      setQuery(trimmed);
+      void openResource('btbtla', btMatch[1]);
+      return;
+    }
+
     setBusy(true);
     try {
-      const task = await yysubApi.submit(resource.rid, Array.from(picked), {
-        saveDirAlias: dir || undefined,
-        season,
-      });
-      const title = task.title || resource.title || '新资源';
-      toast.success(`已获取磁力并加入待确认列表「${title}」`);
-      setPicked(new Set());
+      const task = await taskApi.submit(trimmed, dir || undefined);
+      toast.success(
+        task.state === 'pending_approval'
+          ? `已提交「${task.context.parsed?.title || '链接'}」，请在审片页确认`
+          : `已提交「${task.context.parsed?.title || '链接'}」`,
+      );
+      setText('');
       setDir('');
-      onOpenChange(false);
       void refreshDashboard();
       onSubmitted?.(task);
+      onOpenChange(false);
     } catch (err) {
-      toast.error(errorMessage(err, '换取链接或提交失败'));
+      toast.error(errorMessage(err, '提交失败'));
     } finally {
       setBusy(false);
     }
   };
 
-  const anyBusy = busy || searching || loadingRes;
+  const submitDirectTo115 = async () => {
+    if (!resource || picked.size === 0 || busy) return;
+    setBusy(true);
+    try {
+      const itemIds = resource.items.filter((it) => picked.has(it.item_id)).map((it) => it.item_id);
+      const task = await mediaSearchApi.submit(resource.source, resource.id, itemIds, {
+        saveDirAlias: dir || undefined,
+        season,
+      });
+      toast.success(`已直接加入 115 转存队列「${task.context.parsed?.title || resource.title}」（共 ${itemIds.length} 条），无需审片`);
+      setPicked(new Set());
+      setDir('');
+      void refreshDashboard();
+      onSubmitted?.(task);
+      onOpenChange(false);
+    } catch (err) {
+      toast.error(errorMessage(err, '加入 115 失败'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const dirOptions = useMemo(
+    () => saveDirs.map((item) => ({ value: item, label: item })),
+    [saveDirs],
+  );
+  const allVisiblePicked = visibleItems.length > 0 && visibleItems.every((it) => picked.has(it.item_id));
+
+  const noteEntries = Object.entries(sourceNotes).filter(([, st]) => !st.ok && st.note);
 
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (!busy) onOpenChange(next); }}>
-      <DialogContent className="max-w-2xl max-h-[88vh] flex flex-col">
+    <Dialog open={open} onOpenChange={handleClose}>
+      <DialogContent className="flex max-h-[88vh] flex-col overflow-hidden sm:max-w-xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <Link2 className="size-4 text-primary-ink" />
-            添加资源到待确认
+            {tab === 'search' ? <Search className="size-4 text-primary-ink" /> : <Link2 className="size-4 text-primary-ink" />}
+            {tab === 'search' ? '聚合搜片 · 直存 115' : '粘贴资源链接'}
           </DialogTitle>
           <DialogDescription>
-            支持粘贴磁力 / 电驴 / 115 分享 / BT影视 / YYSUB 链接，或直接搜索 YYSUB 剧名选季与清晰度一键入库。
+            {tab === 'search'
+              ? '同时检索 BT影视 与 YYSUB，选好版本/集数后直接进入 115 转存队列，无需审片。'
+              : '支持磁力 / 电驴 / 115 分享 / BT影视 / YYSUB 链接，提交后自动识别。'}
           </DialogDescription>
         </DialogHeader>
 
-        <Tabs value={tab} onValueChange={(v) => setTab(v as 'paste' | 'yysub')} className="flex min-h-0 flex-1 flex-col gap-3">
+        <Tabs value={tab} onValueChange={(v) => setTab(v as 'search' | 'paste')} className="flex min-h-0 flex-1 flex-col">
           <TabsList className="grid w-full grid-cols-2">
-            <TabsTrigger value="paste" className="gap-1.5">
-              <Link2 className="size-3.5" /> 粘贴链接
+            <TabsTrigger value="search" className="gap-1.5">
+              <Search className="size-3.5" />
+              聚合搜片
             </TabsTrigger>
-            <TabsTrigger value="yysub" className="gap-1.5">
-              <Tv className="size-3.5" /> YYSUB 搜剧
+            <TabsTrigger value="paste" className="gap-1.5">
+              <Link2 className="size-3.5" />
+              粘贴链接
             </TabsTrigger>
           </TabsList>
 
-          <TabsContent value="paste" className="mt-0">
-            <form
-              className="space-y-4 pt-1"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleSubmitPaste();
-              }}
-            >
-              <Field label="链接或资源消息" hint="支持单条磁力、电驴、115 分享、完整资源帖，或直接粘贴 yysub.cc/resource/xxxx 链接。">
-                <Textarea
-                  className="min-h-36 bg-card text-[13px] leading-6"
-                  value={text}
-                  onChange={(e) => setText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                      e.preventDefault();
-                      void handleSubmitPaste();
-                    }
+          {/* Tab 1: 统一双源聚合搜片 */}
+          <TabsContent value="search" className="mt-3 flex min-h-0 flex-1 flex-col gap-3">
+            {!resource ? (
+              <>
+                <form
+                  className="flex gap-2"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void runSearch(query, source);
                   }}
-                  placeholder="magnet:?xt=urn:btih:... 或 https://115cdn.com/s/... 或 https://www.yysub.cc/resource/43319"
-                  autoFocus
-                />
-              </Field>
-              {pastedYysubRid ? (
-                <div className="flex items-center justify-between gap-2 rounded-md border border-primary/40 bg-primary/10 px-3 py-2 text-xs">
-                  <span className="text-foreground">检测到 YYSUB 资源链接（#{pastedYysubRid}），可直接拉取季集与磁力列表。</span>
-                  <Button type="button" size="sm" variant="outline" className="h-7 shrink-0 bg-card"
-                    onClick={() => switchToPastedYysub(pastedYysubRid)}>
-                    立即解析
-                  </Button>
-                </div>
-              ) : null}
-              {saveDirs.length > 1 ? (
-                <Field label="默认保存目录（可选）">
-                  <Select
-                    value={dir}
-                    onValueChange={setDir}
-                    placeholder="按分类自动存放"
-                    aria-label="保存目录"
-                    options={saveDirs.map((d) => ({ value: d, label: d }))}
+                >
+                  <Input
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="输入片名、剧名或资源站详情链接"
+                    autoFocus={open && tab === 'search'}
                   />
-                </Field>
-              ) : null}
-              <div className="flex items-center justify-end gap-2 pt-1">
-                <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
-                  取消
-                </Button>
-                <Button type="submit" disabled={busy || !text.trim()}>
-                  {busy ? <LoaderCircle className="size-4 animate-spin" /> : <Plus className="size-4" />}
-                  {busy ? '正在识别…' : pastedYysubRid ? '解析 YYSUB 资源' : '识别并加入待确认'}
-                </Button>
-              </div>
-            </form>
-          </TabsContent>
+                  <Button type="submit" disabled={searching || !query.trim()} className="shrink-0">
+                    {searching ? <LoaderCircle className="size-4 animate-spin" /> : <Search className="size-4" />}
+                    搜片
+                  </Button>
+                </form>
 
-          <TabsContent value="yysub" className="mt-0 flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
-            <form
-              className="flex gap-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void runSearch(query);
-              }}
-            >
-              <Input
-                className="bg-card"
-                placeholder="输入剧名 / 英文名（如 一杆入魂、Stick），或直接粘贴 yysub.cc/resource/43319"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-              <Button type="submit" variant="outline" disabled={anyBusy || !query.trim()}>
-                {searching ? <LoaderCircle className="size-4 animate-spin" /> : <Search className="size-4" />}
-                搜索
-              </Button>
-            </form>
-
-            <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-border/70 bg-card/50 p-3">
-              {loadingRes ? (
-                <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
-                  <LoaderCircle className="size-4 animate-spin" /> 正在拉取 YYSUB 资源列表…
+                {/* 统一来源切换胶囊 */}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap gap-1.5">
+                    {SOURCE_OPTIONS.map((opt) => {
+                      const active = source === opt.value;
+                      const st = opt.value !== 'all' ? sourceNotes[opt.value] : undefined;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => {
+                            setSource(opt.value);
+                            if (query.trim()) void runSearch(query, opt.value);
+                          }}
+                          className={cn(
+                            'press inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition-colors',
+                            active
+                              ? 'bg-primary text-primary-foreground shadow-sm'
+                              : 'bg-secondary/80 text-muted-foreground hover:bg-accent hover:text-foreground',
+                          )}
+                        >
+                          <span>{opt.label}</span>
+                          {st?.ok && results ? <span className="font-mono text-[10.5px] opacity-80">{st.count}</span> : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {query.trim() ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenChange(false);
+                        navigate(`/tasks?q=${encodeURIComponent(query.trim())}`);
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-muted-foreground hover:text-primary-ink"
+                    >
+                      <span>搜本地记录</span>
+                      <ExternalLink className="size-3" />
+                    </button>
+                  ) : null}
                 </div>
-              ) : resource ? (
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2">
+
+                {/* 统一搜索结果列表 */}
+                <div className="min-h-[240px] flex-1 overflow-y-auto rounded-xl border bg-background/40 p-2">
+                  {loadingRes ? (
+                    <div className="flex h-48 items-center justify-center gap-2 text-sm text-muted-foreground">
+                      <LoaderCircle className="size-4 animate-spin" />
+                      正在拉取可选版本与集数…
+                    </div>
+                  ) : results === null ? (
+                    <div className="flex h-48 flex-col items-center justify-center gap-2 px-6 text-center text-xs text-muted-foreground">
+                      <Search className="size-6 opacity-40" />
+                      <p>输入片名即可同时搜 BT影视（免登录）与 YYSUB，选中后直接收进 115。</p>
+                    </div>
+                  ) : results.length === 0 ? (
+                    <div className="flex h-48 flex-col items-center justify-center gap-1.5 px-6 text-center text-sm text-muted-foreground">
+                      <p>没有搜到匹配片源，换个关键词或原名试试</p>
+                      {noteEntries.map(([srcKey, st]) => (
+                        <p key={srcKey} className="text-xs text-warning-ink">{st.note}</p>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {results.map((item) => (
+                        <button
+                          key={`${item.source}:${item.id}`}
+                          type="button"
+                          onClick={() => void openResource(item.source, item.id)}
+                          className="press flex w-full items-start gap-3 rounded-xl border border-transparent bg-card/70 px-3 py-2.5 text-left transition-colors hover:border-border hover:bg-accent/70"
+                        >
+                          {item.poster ? (
+                            <img
+                              src={item.poster}
+                              alt=""
+                              loading="lazy"
+                              className="h-16 w-11 shrink-0 rounded-md object-cover ring-1 ring-border/70"
+                            />
+                          ) : (
+                            <div className="grid h-16 w-11 shrink-0 place-items-center rounded-md bg-secondary text-muted-foreground">
+                              {item.media_type === 'movie' ? <Film className="size-4" /> : <Tv className="size-4" />}
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <span className="font-medium text-foreground">{item.title}</span>
+                                {item.year ? (
+                                  <span className="ml-1.5 font-mono text-xs text-muted-foreground">({item.year})</span>
+                                ) : null}
+                              </div>
+                              <SourceTag source={item.source} />
+                            </div>
+                            {item.original_title ? (
+                              <p className="truncate text-xs text-muted-foreground">{item.original_title}</p>
+                            ) : null}
+                            {item.subtitle ? (
+                              <p className="truncate text-[11.5px] text-primary-ink/90">{item.subtitle}</p>
+                            ) : null}
+                            {item.overview ? (
+                              <p className="line-clamp-2 text-[11.5px] leading-4 text-muted-foreground">{item.overview}</p>
+                            ) : null}
+                          </div>
+                        </button>
+                      ))}
+                      {noteEntries.length > 0 ? (
+                        <div className="rounded-lg bg-secondary/50 px-3 py-2 text-[11.5px] text-muted-foreground">
+                          {noteEntries.map(([srcKey, st]) => (
+                            <div key={srcKey}>· {st.note}</div>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : (
+              /* 第二步：两家完全统一的选版本 / 选集页 */
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setResource(null);
+                        setPicked(new Set());
+                      }}
+                      className="h-8 px-2"
+                    >
+                      <ArrowLeft className="size-4" />
+                      返回
+                    </Button>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        {results && results.length > 1 ? (
-                          <Button type="button" size="sm" variant="ghost" className="h-7 px-1.5"
-                            onClick={() => { setResource(null); setPicked(new Set()); }}>
-                            <ArrowLeft className="size-3.5" /> 返回
-                          </Button>
+                        <span className="truncate font-semibold text-foreground">{resource.title}</span>
+                        {resource.year ? (
+                          <span className="shrink-0 font-mono text-xs text-muted-foreground">({resource.year})</span>
                         ) : null}
-                        <span className="font-medium text-sm truncate">
-                          {resource.title}
-                          {resource.detail?.original_title ? ` (${resource.detail.original_title})` : ''}
-                        </span>
-                        {resource.status_text ? (
-                          <span className="text-xs text-muted-foreground">{resource.status_text}</span>
-                        ) : null}
+                        <SourceTag source={resource.source} />
                       </div>
+                      {resource.status_text ? (
+                        <p className="truncate text-[11.5px] text-muted-foreground">{resource.status_text}</p>
+                      ) : null}
                     </div>
-                    <span className="text-xs text-muted-foreground">共 {resource.items.length} 条 · 已选 {picked.size} 条</span>
                   </div>
+                  <Button type="button" variant="outline" size="sm" onClick={togglePickAllVisible} disabled={!visibleItems.length}>
+                    {allVisiblePicked ? '取消全选' : `全选 (${visibleItems.length})`}
+                  </Button>
+                </div>
 
-                  {resource.seasons.length > 1 ? (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs text-muted-foreground mr-1">季：</span>
-                      {resource.seasons.map((s) => (
+                {/* 统一选季 + 画质筛选胶囊 */}
+                {(resource.seasons.length > 0 || resource.resolutions.length > 1) ? (
+                  <div className="space-y-1.5">
+                    {resource.seasons.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {resource.seasons.map((s) => (
+                          <button
+                            key={s}
+                            type="button"
+                            onClick={() => {
+                              setSeason(s);
+                              setPicked(new Set());
+                            }}
+                            className={cn(
+                              'press rounded-full px-2.5 py-1 text-xs font-medium transition-colors',
+                              season === s
+                                ? 'bg-primary text-primary-foreground'
+                                : 'bg-secondary text-muted-foreground hover:text-foreground',
+                            )}
+                          >
+                            {s === 0 ? '特别篇 / 电影' : `第 ${s} 季`}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                    {resource.resolutions.length > 1 ? (
+                      <div className="flex flex-wrap gap-1.5">
                         <button
-                          key={s}
                           type="button"
-                          onClick={() => { setSeason(s); setPicked(new Set()); }}
-                          className={`rounded-md border px-2.5 py-0.5 text-xs font-medium ${
-                            season === s
-                              ? 'border-primary bg-primary/15 text-primary-ink'
-                              : 'border-border bg-card text-muted-foreground hover:text-foreground'
-                          }`}
+                          onClick={() => setResFilter('')}
+                          className={cn(
+                            'press rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors',
+                            resFilter === '' ? 'bg-accent font-semibold text-foreground' : 'text-muted-foreground hover:bg-accent/60',
+                          )}
                         >
-                          第 {s} 季
+                          全部画质
                         </button>
-                      ))}
-                    </div>
-                  ) : null}
+                        {resource.resolutions.map((r) => (
+                          <button
+                            key={r}
+                            type="button"
+                            onClick={() => setResFilter(r)}
+                            className={cn(
+                              'press rounded-md px-2 py-0.5 font-mono text-[11px] font-medium transition-colors',
+                              resFilter === r ? 'bg-accent font-semibold text-foreground' : 'text-muted-foreground hover:bg-accent/60',
+                            )}
+                          >
+                            {r}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
 
-                  {resource.formats.length > 1 ? (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs text-muted-foreground mr-1">画质：</span>
-                      {resource.formats.map((fmt) => (
-                        <button
-                          key={fmt}
-                          type="button"
-                          onClick={() => setFormatFilter(fmt)}
-                          className={`rounded-md border px-2 py-0.5 text-xs ${
-                            formatFilter === fmt
-                              ? 'border-primary bg-primary/15 text-primary-ink'
-                              : 'border-border bg-card text-muted-foreground hover:text-foreground'
-                          }`}
-                        >
-                          {fmt}
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={() => setFormatFilter('')}
-                        className={`rounded-md border px-2 py-0.5 text-xs ${
-                          formatFilter === ''
-                            ? 'border-primary bg-primary/15 text-primary-ink'
-                            : 'border-border bg-card text-muted-foreground hover:text-foreground'
-                        }`}
-                      >
-                        全部
-                      </button>
+                {/* 统一可勾选资源列表 */}
+                <div className="min-h-[200px] flex-1 overflow-y-auto rounded-xl border bg-background/40 p-1.5">
+                  {visibleItems.length === 0 ? (
+                    <div className="flex h-40 items-center justify-center text-sm text-muted-foreground">
+                      当前筛选条件下没有可选版本
                     </div>
-                  ) : null}
-
-                  {resource.restricted ? (
-                    <p className="py-6 text-center text-xs text-destructive-ink">
-                      未能读取到下载列表（可能本片暂无资源，或 Cookie 等级不足 / 已失效，请先在「设置 → YYSUB」测试登录态）。
-                    </p>
-                  ) : groupedByFormat.length === 0 ? (
-                    <p className="py-6 text-center text-xs text-muted-foreground">当前筛选条件下没有可下载条目，可切换其他画质查看。</p>
                   ) : (
-                    <div className="space-y-3">
-                      {groupedByFormat.map(([fmt, items]) => {
-                        const groupIds = items.map((i) => i.item_id);
-                        const allChecked = groupIds.every((id) => picked.has(id));
+                    <div className="space-y-1">
+                      {visibleItems.map((item) => {
+                        const checked = picked.has(item.item_id);
                         return (
-                          <div key={fmt} className="space-y-1.5">
-                            <div className="flex items-center justify-between">
-                              <span className="text-xs font-semibold text-foreground">{fmt}（{items.length}）</span>
-                              <button
-                                type="button"
-                                onClick={() => toggleGroup(groupIds)}
-                                className="text-xs text-primary-ink hover:underline"
-                              >
-                                {allChecked ? '取消全选本组' : '全选本组'}
-                              </button>
+                          <button
+                            key={item.item_id}
+                            type="button"
+                            onClick={() => togglePick(item.item_id)}
+                            className={cn(
+                              'press flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors',
+                              checked ? 'bg-primary/12 ring-1 ring-primary/35' : 'hover:bg-accent/70',
+                            )}
+                          >
+                            {checked ? (
+                              <CheckSquare className="mt-0.5 size-4 shrink-0 text-primary-ink" />
+                            ) : (
+                              <Square className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                            )}
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className={cn('break-all font-medium leading-4', item.has_watermark ? 'text-muted-foreground' : 'text-foreground')}>
+                                {item.name}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+                                <span className="rounded bg-primary/15 px-1.5 py-0.5 font-semibold text-primary-ink">
+                                  {item.resolution}
+                                </span>
+                                {item.raw_format && item.raw_format !== item.resolution ? (
+                                  <span className="rounded bg-secondary px-1.5 py-0.5 text-[10.5px]">{item.raw_format}</span>
+                                ) : null}
+                                {item.episode != null ? <span>E{String(item.episode).padStart(2, '0')}</span> : null}
+                                {item.size ? <span>{item.size}</span> : null}
+                                {item.has_magnet ? <span className="text-success-ink">磁力</span> : null}
+                                {!item.has_magnet && item.has_ed2k ? <span className="text-info-ink">电驴</span> : null}
+                                {item.has_watermark ? (
+                                  <span className="inline-flex items-center gap-0.5 text-warning-ink">
+                                    <AlertTriangle className="size-3" />水印版
+                                  </span>
+                                ) : null}
+                              </div>
                             </div>
-                            <ul className="space-y-1">
-                              {items.map((item) => {
-                                const checked = picked.has(item.item_id);
-                                return (
-                                  <li key={item.item_id}>
-                                    <button
-                                      type="button"
-                                      onClick={() => toggleItem(item.item_id)}
-                                      className={`flex w-full items-start gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs transition-colors ${
-                                        checked
-                                          ? 'border-primary/60 bg-primary/10 text-foreground'
-                                          : 'border-border/60 bg-card/80 text-muted-foreground hover:text-foreground'
-                                      }`}
-                                    >
-                                      {checked
-                                        ? <CheckSquare className="mt-0.5 size-3.5 shrink-0 text-primary-ink" />
-                                        : <Square className="mt-0.5 size-3.5 shrink-0" />}
-                                      <span className="min-w-0 flex-1 break-all leading-5">{item.name}</span>
-                                      {item.size ? <span className="shrink-0 tabular-nums text-[11px] opacity-80">{item.size}</span> : null}
-                                    </button>
-                                  </li>
-                                );
-                              })}
-                            </ul>
-                          </div>
+                          </button>
                         );
                       })}
                     </div>
                   )}
                 </div>
-              ) : results === null ? (
-                <p className="py-10 text-center text-xs text-muted-foreground">
-                  先在「设置 → YYSUB」保存登录 Cookie，然后在此输入片名搜索即可直接选季、选画质一键换取磁力入库。
-                </p>
-              ) : results.length === 0 ? (
-                <p className="py-10 text-center text-xs text-muted-foreground">没有找到匹配的影视资源，换个关键词或英文原名试试。</p>
-              ) : (
-                <ul className="divide-y divide-border/60">
-                  {results.map((item) => (
-                    <li key={item.rid} className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5 text-sm font-medium text-foreground">
-                          <span className="truncate">{item.title}</span>
-                          {item.original_title ? <span className="text-xs font-normal text-muted-foreground">({item.original_title})</span> : null}
-                          {item.year ? <span className="text-xs font-normal text-muted-foreground tabular-nums">{item.year}</span> : null}
-                          {item.category ? <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">{item.category}</span> : null}
-                        </div>
-                        <div className="text-[11px] text-muted-foreground">编号 #{item.rid}</div>
-                      </div>
-                      <Button type="button" size="sm" variant="outline" disabled={loadingRes}
-                        onClick={() => void openResource(item.rid)}>
-                        查看资源
-                      </Button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
 
-            {duplicateEpisodeCount > 0 ? (
-              <div className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs text-warning-ink">
-                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-                <span>当前有 {duplicateEpisodeCount} 处同一集勾选了多个版本，建议同集只保留一个清晰度/版本，避免 115 转存时冲突。</span>
-              </div>
-            ) : null}
+                {/* 统一底部：115 保存目录 + 直接收进 115 按钮 */}
+                <div className="flex flex-col gap-2.5 border-t pt-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0 sm:w-52">
+                    {dirOptions.length > 0 ? (
+                      <Select
+                        value={dir}
+                        onValueChange={setDir}
+                        options={dirOptions}
+                        placeholder="按分类自动落盘"
+                      />
+                    ) : (
+                      <span className="text-xs text-muted-foreground">默认按分类自动落盘</span>
+                    )}
+                  </div>
+                  <Button
+                    type="button"
+                    disabled={busy || picked.size === 0}
+                    onClick={() => void submitDirectTo115()}
+                    className="w-full sm:w-auto"
+                  >
+                    {busy ? <LoaderCircle className="size-4 animate-spin" /> : <Plus className="size-4" />}
+                    {busy ? '正在解析并转存…' : `直接收进 115（已选 ${picked.size} 条）`}
+                  </Button>
+                </div>
+              </>
+            )}
+          </TabsContent>
 
-            {resource && saveDirs.length > 1 ? (
-              <Field label="默认保存目录（可选）">
+          {/* Tab 2: 粘贴链接入库 */}
+          <TabsContent value="paste" className="mt-3 space-y-4">
+            <Field label="资源内容或链接">
+              <Textarea
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder={'粘贴磁力链接、电驴链接、115 分享链接，或 BT影视 / YYSUB 作品网址\n例如：magnet:?xt=urn:btih:...'}
+                className="min-h-32 font-mono text-xs leading-6"
+                autoFocus={open && tab === 'paste'}
+              />
+            </Field>
+            {dirOptions.length > 0 ? (
+              <Field label="115 保存目录（可选）" hint="不选则按分类自动落盘">
                 <Select
                   value={dir}
                   onValueChange={setDir}
-                  placeholder="按分类自动存放"
-                  aria-label="保存目录"
-                  options={saveDirs.map((d) => ({ value: d, label: d }))}
+                  options={dirOptions}
+                  placeholder="按分类自动落盘"
                 />
               </Field>
             ) : null}
-
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <span className="text-xs text-muted-foreground">
-                {resource && picked.size > 0 ? `将依次换取 ${picked.size} 条链接并自动补全文件名` : '勾选单集或点「全选本组」后提交'}
-              </span>
-              <div className="flex items-center gap-2 ml-auto">
-                <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
-                  取消
-                </Button>
-                <Button type="button" disabled={busy || !resource || picked.size === 0}
-                  onClick={() => void handleSubmitYysub()}>
-                  {busy ? <LoaderCircle className="size-4 animate-spin" /> : <Plus className="size-4" />}
-                  {busy ? '正在换链并识别…' : `获取磁力并加入待确认${picked.size > 0 ? ` (${picked.size})` : ''}`}
-                </Button>
-              </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <Button type="button" variant="outline" onClick={() => handleClose(false)} disabled={busy}>
+                取消
+              </Button>
+              <Button type="button" onClick={() => void submitPaste()} disabled={busy || !text.trim()}>
+                {busy ? <LoaderCircle className="size-4 animate-spin" /> : <Plus className="size-4" />}
+                {busy ? '识别中…' : '提交识别'}
+              </Button>
             </div>
           </TabsContent>
         </Tabs>

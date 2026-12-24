@@ -114,6 +114,6 @@ class _IngestMixin(_DeliveryMixin):
         decider = self.reg.get_provider("decision", ctx.source_rule.get("decision", self.cfg["defaults"]["decision"]))
         with self.scope(ctx):
             decision = await decider.decide(ctx)
-        if decision == Decision.SAVE and ctx.meta.get("parse", {}).get("fallback"):
+        if decision == Decision.SAVE and confidence.is_fallback_penalized(ctx):
             return Decision.ASK
         return decision

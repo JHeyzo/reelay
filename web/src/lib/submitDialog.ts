@@ -1,6 +1,9 @@
-/** 全局「添加资源 / YYSUB 搜剧」弹窗事件总线，让顶栏、设置页、命令面板与空状态共用同一份弹窗实例。 */
+import type { MediaSearchSource } from '@/api/search';
+
+/** 全局「聚合搜片 / 粘贴链接」弹窗事件总线，让顶栏、设置页、命令面板与空状态共用同一份弹窗实例。 */
 export interface SubmitDialogRequest {
-  tab?: 'paste' | 'yysub';
+  tab?: 'search' | 'paste' | 'yysub';
+  source?: MediaSearchSource;
   query?: string;
 }
 
