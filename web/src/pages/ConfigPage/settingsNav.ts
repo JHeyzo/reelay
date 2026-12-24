@@ -84,9 +84,9 @@ export const SETTINGS_GROUPS: SettingsNavGroup[] = [
       {
         id: 'advanced_system',
         label: '高级与系统',
-        subtitle: 'AI / TMDB、网络代理、外观主题、日志更新与专家微调',
+        subtitle: 'Jellyfin 观看记录、AI / TMDB、代理、外观与日志更新',
         icon: SlidersHorizontal,
-        dirtyPaths: ['llm', 'tmdb', 'proxy', 'defaults', 'approval', 'ai', 'release', 'forward', 'runtime', 'plugins'],
+        dirtyPaths: ['media_server', 'llm', 'tmdb', 'proxy', 'defaults', 'approval', 'ai', 'release', 'forward', 'runtime', 'plugins'],
       },
     ],
   },

@@ -103,6 +103,7 @@ class Worker:
         self._dir_paths_revision: str | None = None  # 已记录目录路径的配置版本
         self._next_dir_paths = 0.0
         self._next_recheck = 0.0
+        self._next_watch_sync = 0.0
         # 监控循环最近一次推进完一轮的 monotonic 时刻；None 表示尚未开始。只在内存里，不放进心跳时间戳。
         self._monitor_at: float | None = None
         self._last_start: float | None = None  # 上一个任务开始转存/整理的时刻（monotonic），供任务间隔使用
@@ -449,7 +450,31 @@ class Worker:
             await self.pipeline.emit_daily()
         except Exception as exc:  # noqa: BLE001 - 日报失败不影响主链路
             log.warning("每日系统事件发送失败：%s", exc)
+        await self._maybe_sync_watched()
         self.start_periodic_extensions()
+
+    async def _maybe_sync_watched(self) -> None:
+        ms = self.pipeline.cfg.get("media_server") or {}
+        if not ms.get("enabled") or not ms.get("base_url"):
+            return
+        now = time.time()
+        if now < self._next_watch_sync:
+            return
+        interval = max(5, int(ms.get("poll_interval_min", 30))) * 60
+        self._next_watch_sync = now + interval
+        from . import media_server, secret_store
+        if not secret_store.get("media_server_api_key"):
+            return
+        try:
+            res = await asyncio.wait_for(
+                media_server.sync_watched_with_store(self.pipeline.cfg, self.store, self.pipeline),
+                timeout=MONITOR_STEP_TIMEOUT_SEC,
+            )
+            if res.get("newly_watched"):
+                titles = "、".join(f"《{x['title']}》S{x['season']:02d}" for x in res["newly_watched"])
+                log.info("观看记录检测完成：已自动结束并标注已看完 %d 部（%s）", len(res["newly_watched"]), titles)
+        except Exception as exc:  # noqa: BLE001 - 媒体服务器离线不影响主链路
+            log.warning("同步 Jellyfin/Emby 观看记录失败（已忽略）：%s", exc)
 
     def start_periodic_extensions(self) -> None:
         """触发声明了 ``periodic_tick`` 能力的已启用扩展。

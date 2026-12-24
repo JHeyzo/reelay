@@ -1,6 +1,15 @@
 // 追剧订阅与「不再接收」的作品（存在数据库里，不属于配置文件）
 import { get, post } from './request';
 
+export interface IWatchedRecord {
+  date: string;
+  episode: number | null;
+  percent: number | null;
+  remaining_sec: number | null;
+  reason?: string;
+  source?: string;
+}
+
 export interface ISubscription {
   /** 数据库里的 ID：取消、继续订阅时按它定位。 */
   id: number;
@@ -17,6 +26,8 @@ export interface ISubscription {
   category: string;
   /** 播完且全部入库后由每日巡检标记：不再自动转存与巡检缺集。 */
   finished: { date: string; episodes: number } | null;
+  /** 最后一集已看完的记录（由 Jellyfin/Emby 检测或手动标记），用于在已完结分组中标注待清理。 */
+  watched?: IWatchedRecord | null;
   /** 识别这部剧时从 TMDB 补全的海报与剧照；还没识别过时为 null。 */
   poster_path: string | null;
   backdrop_path: string | null;
@@ -49,6 +60,30 @@ export interface ISubscriptionsResp {
   suggestions: ISubscriptionSuggestion[];
   /** 放行方式不支持订阅放行的规则（「默认规则」或来源名）。 */
   inactive: string[];
+  /** 是否已配置并开启 Jellyfin / Emby 观看记录检测。 */
+  media_server_ready?: boolean;
+}
+
+export interface ISyncWatchedResp {
+  checked: number;
+  newly_watched: Array<{
+    id: number;
+    title: string;
+    season: number;
+    episode: number;
+    percent: number | null;
+    remaining_sec: number | null;
+    reason: string;
+  }>;
+  skipped_incomplete: number;
+}
+
+export interface IMediaServerTestResp {
+  ok: boolean;
+  server_name: string;
+  product: string;
+  version: string;
+  users: Array<{ id: string; name: string; is_admin: boolean }>;
 }
 
 export interface IShowCandidate {
@@ -85,6 +120,11 @@ export const subscriptionApi = {
   addFromTask: (taskId: string) => post<IAddSubscriptionResp>(`subscriptions/from-task/${taskId}`),
   remove: (item: ShowKey) => post<{ ok: boolean }>('subscriptions/remove', item),
   reopen: (item: ShowKey) => post<{ ok: boolean }>('subscriptions/reopen', item),
+  markWatched: (item: ShowKey, watched: boolean) =>
+    post<{ ok: boolean; watched: IWatchedRecord | null }>('subscriptions/watched', { ...item, watched }),
+  syncWatched: () => post<ISyncWatchedResp>('subscriptions/sync-watched', {}),
+  testMediaServer: (body: { base_url?: string; api_key?: string; use_proxy?: boolean }) =>
+    post<IMediaServerTestResp>('media-server/test', body),
   /** 订阅建议「不用了」：这部剧这一季不再出现在建议里（Telegram 上同样不再提示）。 */
   dismissSuggestion: (item: ShowKey) => post<{ ok: boolean }>('subscriptions/suggestions/dismiss', item),
   ignoredWorks: () => get<{ items: IIgnoredWork[] }>('ignored-works'),

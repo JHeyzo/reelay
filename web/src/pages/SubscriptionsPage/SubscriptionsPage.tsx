@@ -1,5 +1,5 @@
 import {
-  Ban, BellPlus, BellRing, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Flag, Lightbulb, Loader2, Search, Trash2, Undo2, X,
+  Ban, BellPlus, BellRing, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Eye, Flag, Lightbulb, Loader2, RefreshCw, Search, Trash2, Undo2, X,
 } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
@@ -73,19 +73,37 @@ function CandidateRow({ candidate, wanted, onSubscribe, busy }: {
   );
 }
 
+function formatWatchedDetail(item: ISubscription): string | null {
+  const w = item.watched;
+  if (!w) return null;
+  const epText = w.episode ? `第 ${w.episode} 集` : '最后一集';
+  if (w.source === 'manual') return `已看完 · 手动标注 · ${w.date} · 方便清理`;
+  const sourceLabel = w.source === 'emby' ? 'Emby' : 'Jellyfin';
+  if (w.reason === 'remaining' && typeof w.remaining_sec === 'number') {
+    const mins = Math.max(1, Math.round(w.remaining_sec / 60));
+    return `已看完 · ${epText}剩片尾约 ${mins} 分钟 · ${w.date}（${sourceLabel}）· 方便清理`;
+  }
+  if (typeof w.percent === 'number' && w.percent < 100) {
+    return `已看完 · ${epText}播至 ${Math.round(w.percent)}% · ${w.date}（${sourceLabel}）· 方便清理`;
+  }
+  return `已看完 · ${epText}已播完 · ${w.date}（${sourceLabel}）· 方便清理`;
+}
+
 /** 单部追剧胶片目录行：左侧 3px 状态条 + 52px 海报 + 衬线片名与 35mm 季集收录连续轨。 */
-function SubscriptionRow({ item, busy, onRemove, onReopen }: {
-  item: ISubscription; busy: boolean; onRemove: () => void; onReopen: () => void;
+function SubscriptionRow({ item, busy, onRemove, onReopen, onToggleWatched }: {
+  item: ISubscription; busy: boolean; onRemove: () => void; onReopen: () => void; onToggleWatched?: () => void;
 }) {
   const finished = item.finished;
+  const watched = item.watched;
   const tone = usePosterTone(item.poster_path);
   const total = item.total ?? item.aired;
   const hasMissing = !finished && item.missing.length > 0;
   const railColor = finished
-    ? 'before:bg-muted-foreground/30'
+    ? (watched ? 'before:bg-primary' : 'before:bg-muted-foreground/30')
     : hasMissing
       ? 'before:bg-destructive'
       : 'before:bg-success';
+  const watchedLine = formatWatchedDetail(item);
 
   return (
     <div
@@ -102,7 +120,7 @@ function SubscriptionRow({ item, busy, onRemove, onReopen }: {
         posterPath={item.poster_path}
         mediaType="tv"
         quality="w185"
-        className={cn('w-12 shrink-0 rounded-sm shadow-card sm:w-[52px]', finished && 'opacity-60 grayscale')}
+        className={cn('w-12 shrink-0 rounded-sm shadow-card sm:w-[52px]', finished && !watched && 'opacity-60 grayscale')}
       />
       <div className="min-w-0 flex-1">
         <div className="flex items-start justify-between gap-2">
@@ -123,10 +141,27 @@ function SubscriptionRow({ item, busy, onRemove, onReopen }: {
             ) : (
               <ToneBadge tone="neutral">只提醒缺集</ToneBadge>
             )}
+            {watched ? (
+              <span className="inline-flex items-center gap-1 rounded-sm bg-primary/18 px-1.5 py-0.5 text-[11px] font-semibold leading-4 text-primary-ink">
+                <CheckCircle2 className="size-3" />已看完
+              </span>
+            ) : null}
             {!item.tmdbid ? <ToneBadge tone="warning" className="max-sm:hidden">按片名匹配</ToneBadge> : null}
           </div>
 
           <div className="-mr-1.5 -mt-1 flex shrink-0 items-center gap-1">
+            {finished && onToggleWatched ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={onToggleWatched}
+                title={watched ? '取消「已看完」标注' : '手动标注为「已看完」方便清理'}
+              >
+                <Eye className="size-3.5" />
+                <span className="max-sm:hidden">{watched ? '取消已看' : '标为已看'}</span>
+              </Button>
+            ) : null}
             {finished ? (
               <Button variant="outline" size="sm" disabled={busy} onClick={onReopen} title="恢复自动转存与缺集巡检（如出了特别篇）">
                 <Undo2 /><span className="max-sm:hidden">继续订阅</span>
@@ -147,9 +182,16 @@ function SubscriptionRow({ item, busy, onRemove, onReopen }: {
         </div>
 
         {finished ? (
-          <p className="mt-1.5 font-mono text-xs text-muted-foreground">
-            {finished.episodes} 集全部入库 · {finished.date} 自动结束订阅
-          </p>
+          <div className="mt-1.5 space-y-1 font-mono text-xs">
+            <p className="text-muted-foreground">
+              {finished.episodes} 集全部入库 · {finished.date} 自动结束订阅
+            </p>
+            {watchedLine ? (
+              <p className="font-sans text-xs font-medium text-primary-ink">
+                {watchedLine}
+              </p>
+            ) : null}
+          </div>
         ) : (
           <>
             <EpisodeProgress
@@ -184,10 +226,12 @@ function SubscriptionRow({ item, busy, onRemove, onReopen }: {
   );
 }
 
-/** 已完结归档折叠区：默认收起，避免历史完结剧目拉长主列表。 */
-export function FinishedArchiveSection({ count, defaultOpen = false, children }: {
+/** 已完结归档折叠区：默认收起，避免历史完结剧目拉长主列表；支持显示已看完计数与筛选工具栏。 */
+export function FinishedArchiveSection({ count, watchedCount = 0, defaultOpen = false, toolbar, children }: {
   count: number;
+  watchedCount?: number;
   defaultOpen?: boolean;
+  toolbar?: ReactNode;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
@@ -203,10 +247,15 @@ export function FinishedArchiveSection({ count, defaultOpen = false, children }:
           onClick={() => setOpen((v) => !v)}
           className="group flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 sm:px-5"
         >
-          <span className="flex min-w-0 items-center gap-2">
+          <span className="flex min-w-0 flex-wrap items-center gap-2">
             <Flag className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
             <span className="text-[13px] font-semibold text-muted-foreground transition-colors group-hover:text-foreground">已完结归档</span>
             <span className="font-mono text-[11.5px] font-normal text-faint tabular-nums">{count} 部</span>
+            {watchedCount > 0 ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-primary/16 px-2 py-0.5 text-[11px] font-semibold text-primary-ink">
+                <CheckCircle2 className="size-3" />已看完 {watchedCount} 部
+              </span>
+            ) : null}
           </span>
           <span className="flex shrink-0 items-center gap-2.5 text-xs font-normal text-faint">
             <span className="hidden font-mono text-[11.5px] sm:inline">播完且全部入库后自动结束</span>
@@ -220,11 +269,15 @@ export function FinishedArchiveSection({ count, defaultOpen = false, children }:
         </button>
       </h2>
       {open ? (
-        <div
-          id={contentId}
-          className="divide-y divide-border/70 border-t border-border/75"
-        >
-          {children}
+        <div id={contentId} className="border-t border-border/75">
+          {toolbar ? (
+            <div className="border-b border-border/70 bg-secondary/30 px-4 py-2.5 sm:px-5">
+              {toolbar}
+            </div>
+          ) : null}
+          <div className="divide-y divide-border/70">
+            {children}
+          </div>
         </div>
       ) : null}
     </section>
@@ -244,6 +297,8 @@ export default function SubscriptionsPage() {
   // 按动作对象加锁：只禁用正在操作的那一行，不锁整页所有订阅/建议。
   const [busyKeys, setBusyKeys] = useState<Set<string>>(new Set());
   const [category, setCategory] = useState('');
+  const [watchedFilter, setWatchedFilter] = useState<'all' | 'watched' | 'unwatched'>('all');
+  const [syncingWatched, setSyncingWatched] = useState(false);
   const [page, setPage] = useState(0);
   const ignoredPages = Math.max(1, Math.ceil((ignored?.length ?? 0) / IGNORED_PAGE));
   const ignoredPage = Math.min(page, ignoredPages - 1);
@@ -310,6 +365,32 @@ export default function SubscriptionsPage() {
     () => subscriptionApi.reopen({ title: item.title, season: item.season, tmdbid: item.tmdbid }),
     `已继续订阅《${item.title}》第 ${item.season} 季`, '操作失败',
   );
+  const toggleWatched = (item: ISubscription) => {
+    const next = !item.watched;
+    return run(
+      subKey(item),
+      () => subscriptionApi.markWatched({ id: item.id, title: item.title, season: item.season, tmdbid: item.tmdbid }, next),
+      next ? `已将《${item.title}》标为「已看完」` : `已取消《${item.title}》的「已看完」标注`,
+      '操作失败',
+    );
+  };
+  const syncWatched = async () => {
+    setSyncingWatched(true);
+    try {
+      const res = await subscriptionApi.syncWatched();
+      if (res.newly_watched.length > 0) {
+        const names = res.newly_watched.map((x) => `《${x.title}》`).join('、');
+        toast.success(`检测到已看完并自动结束订阅：${names}`);
+      } else {
+        toast.info(`已检测 ${res.checked} 部完结全集剧，暂无新看完记录`);
+      }
+      load();
+    } catch (e) {
+      toast.error(errorMessage(e, '检测观看记录失败'));
+    } finally {
+      setSyncingWatched(false);
+    }
+  };
   const restore = (item: IIgnoredWork) => run(
     ignoredKey(item), () => subscriptionApi.unignoreWork(item), `已恢复接收《${item.title}》`, '恢复失败',
   );
@@ -318,10 +399,20 @@ export default function SubscriptionsPage() {
   const categories = [...new Set(allItems.map((i) => i.category))];
   const shown = allItems.filter((i) => !category || i.category === category);
   const active = shown.filter((i) => !i.finished);
-  const finished = shown.filter((i) => i.finished);
+  // 已完结中把「已看完」排在前面，方便集中清理
+  const finished = shown
+    .filter((i) => i.finished)
+    .sort((a, b) => Number(Boolean(b.watched)) - Number(Boolean(a.watched)));
+  const finishedWatchedCount = finished.filter((i) => i.watched).length;
+  const visibleFinished = finished.filter((i) => {
+    if (watchedFilter === 'watched') return Boolean(i.watched);
+    if (watchedFilter === 'unwatched') return !i.watched;
+    return true;
+  });
   const totalActive = allItems.filter((i) => !i.finished).length;
   const totalMissing = allItems.reduce((sum, i) => sum + (i.finished ? 0 : i.missing.length), 0);
   const totalFinished = allItems.filter((i) => i.finished).length;
+  const totalWatched = allItems.filter((i) => i.finished && i.watched).length;
 
   const renderRow = (item: ISubscription) => (
     <SubscriptionRow
@@ -330,6 +421,7 @@ export default function SubscriptionsPage() {
       busy={isBusy(subKey(item))}
       onRemove={() => void remove(item)}
       onReopen={() => void reopen(item)}
+      onToggleWatched={() => void toggleWatched(item)}
     />
   );
 
@@ -349,6 +441,12 @@ export default function SubscriptionsPage() {
             <>
               <span className="text-faint">/</span>
               <span>已完结 <b className="font-semibold text-foreground">{totalFinished}</b> 部</span>
+            </>
+          ) : null}
+          {totalWatched > 0 ? (
+            <>
+              <span className="text-faint">/</span>
+              <span className="text-primary-ink">已看完 <b className="font-semibold">{totalWatched}</b> 部</span>
             </>
           ) : null}
         </div>
@@ -507,8 +605,63 @@ export default function SubscriptionsPage() {
           )}
 
           {finished.length ? (
-            <FinishedArchiveSection count={finished.length}>
-              {finished.map(renderRow)}
+            <FinishedArchiveSection
+              count={finished.length}
+              watchedCount={finishedWatchedCount}
+              toolbar={(
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    {([
+                      { key: 'all', label: `全部 (${finished.length})` },
+                      { key: 'watched', label: `已看完 · 待清理 (${finishedWatchedCount})` },
+                      { key: 'unwatched', label: `未看完 (${finished.length - finishedWatchedCount})` },
+                    ] as const).map((opt) => (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => setWatchedFilter(opt.key)}
+                        className={cn(
+                          'press rounded-full px-2.5 py-1 font-medium transition-colors',
+                          watchedFilter === opt.key
+                            ? 'bg-primary text-primary-foreground shadow-sm'
+                            : 'bg-card text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  {data?.media_server_ready ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={syncingWatched}
+                      onClick={() => void syncWatched()}
+                    >
+                      {syncingWatched ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+                      检测观看记录
+                    </Button>
+                  ) : (
+                    <Link
+                      to="/config?section=advanced_system"
+                      className="text-xs font-medium text-primary-ink hover:underline"
+                    >
+                      连接 Jellyfin 自动检测 →
+                    </Link>
+                  )}
+                </div>
+              )}
+            >
+              {visibleFinished.length ? (
+                visibleFinished.map(renderRow)
+              ) : (
+                <div className="px-5 py-6 text-center text-xs text-muted-foreground">
+                  {watchedFilter === 'watched'
+                    ? '还没有已看完的完结剧；看完最后一集后点击「检测观看记录」或手动点「标为已看」。'
+                    : '这一筛选下暂无剧集。'}
+                </div>
+              )}
             </FinishedArchiveSection>
           ) : null}
         </div>

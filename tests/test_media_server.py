@@ -1,0 +1,227 @@
+"""Jellyfin / Emby 观看记录检测、片尾容错判定与已完结已看完标注测试。"""
+from __future__ import annotations
+
+import asyncio
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from reelay.core import config, media_server, subscriptions
+from reelay.core.bootstrap import open_service
+from reelay.core.contracts import Decision, ParsedResource, PipelineContext, RawMessage, TaskState
+
+
+def _ticks(minutes: float) -> int:
+    return int(minutes * 60 * media_server.TICKS_PER_SEC)
+
+
+def test_evaluate_episode_watched_rules():
+    # 1. 原生 Played=True 直接判定已看完
+    r1 = media_server.evaluate_episode_watched({"UserData": {"Played": True, "LastPlayedDate": "2026-12-24T01:00:00Z"}})
+    assert r1.watched is True
+    assert r1.reason == "played"
+    assert r1.last_played_date == "2026-12-24"
+
+    # 2. 未触发 Played，但进度 >= 85%（常规跳过片尾）
+    r2 = media_server.evaluate_episode_watched(
+        {"RunTimeTicks": _ticks(45), "UserData": {"Played": False, "PlaybackPositionTicks": _ticks(39)}},
+        watched_percent=85,
+        remaining_minutes=5,
+    )
+    assert r2.watched is True
+    assert r2.reason == "percent"
+    assert r2.percent == pytest.approx(86.7, abs=0.2)
+
+    # 3. 即使百分比阈值设得很严（95%），但 60 分钟剧集只剩 4 分钟片尾（<= 5 分钟且已播过半）依然判看完
+    r3 = media_server.evaluate_episode_watched(
+        {"RunTimeTicks": _ticks(60), "UserData": {"Played": False, "PlaybackPositionTicks": _ticks(56)}},
+        watched_percent=95,
+        remaining_minutes=5,
+    )
+    assert r3.watched is True
+    assert r3.reason == "remaining"
+    assert r3.remaining_sec == 240
+
+    # 4. 超短片（3 分钟）只看了 30 秒（< 50%），尽管剩余 2.5 分钟 <= 5 分钟，不应误判已看完
+    r4 = media_server.evaluate_episode_watched(
+        {"RunTimeTicks": _ticks(3), "UserData": {"Played": False, "PlaybackPositionTicks": _ticks(0.5)}},
+        watched_percent=85,
+        remaining_minutes=5,
+    )
+    assert r4.watched is False
+
+    # 5. 普通未看完（45 分钟看了 25 分钟）
+    r5 = media_server.evaluate_episode_watched(
+        {"RunTimeTicks": _ticks(45), "UserData": {"Played": False, "PlaybackPositionTicks": _ticks(25)}},
+        watched_percent=85,
+        remaining_minutes=5,
+    )
+    assert r5.watched is False
+    assert r5.reason == "unwatched"
+
+
+def test_season_last_episode_requires_complete_season():
+    # 已完结标记直接取完结集数
+    assert media_server.season_last_episode(
+        {"finished": {"date": "2026-12-20", "episodes": 10}, "total": 10},
+        have=list(range(1, 11)),
+        missing=[],
+    ) == 10
+
+    # 未标 finished，但 total=8 且 1..8 全部入库无缺集 -> 可检测第 8 集
+    assert media_server.season_last_episode(
+        {"finished": None, "total": 8},
+        have=list(range(1, 9)),
+        missing=[],
+    ) == 8
+
+    # 尚缺第 8 集 -> 返回 None，不提前结束订阅
+    assert media_server.season_last_episode(
+        {"finished": None, "total": 8},
+        have=list(range(1, 8)),
+        missing=[8],
+    ) is None
+
+
+def test_media_server_config_validation():
+    cfg = config.normalize_config({
+        "media_server": {
+            "enabled": True,
+            "type": "Jellyfin",
+            "base_url": "http://192.168.1.10:8096/",
+            "user_id": "abc123",
+            "poll_interval_min": 15,
+            "watched_percent": 88,
+            "remaining_minutes": 4,
+            "use_proxy": False,
+        },
+    })
+    assert cfg["media_server"]["type"] == "jellyfin"
+    assert cfg["media_server"]["base_url"] == "http://192.168.1.10:8096"
+    assert cfg["media_server"]["watched_percent"] == 88
+
+    with pytest.raises(ValueError, match="media_server.base_url"):
+        config.normalize_config({"media_server": {"base_url": "ftp://bad"}})
+
+    with pytest.raises(ValueError, match="media_server.watched_percent"):
+        config.normalize_config({"media_server": {"watched_percent": 20}})
+
+
+def test_sync_watched_ends_complete_subscription_and_marks_watched(monkeypatch):
+    with tempfile.TemporaryDirectory() as tmp:
+        data_dir = Path(tmp)
+        (data_dir / "config.yaml").write_text(
+            "system:\n"
+            "  save_dirs: {默认: '1001'}\n"
+            "  media_server:\n"
+            "    enabled: true\n"
+            "    type: jellyfin\n"
+            "    base_url: http://127.0.0.1:8096\n"
+            "    watched_percent: 85\n"
+            "    remaining_minutes: 5\n",
+            encoding="utf-8",
+        )
+        service = open_service(data_dir)
+        store = service.store
+        try:
+            # 1) 订阅 A：共 2 集且 2 集全部入库（尚未置 finished）
+            sub_a = store.add_subscription(
+                subscriptions.key({"title": "测试美剧", "season": 1, "tmdbid": 12345}),
+                {"title": "测试美剧", "season": 1, "total": 2, "tmdbid": 12345, "auto": True},
+            )
+            # 2) 订阅 B：共 4 集，只存了 2 集（未全集入库）
+            sub_b = store.add_subscription(
+                subscriptions.key({"title": "连载新剧", "season": 1, "tmdbid": 67890}),
+                {"title": "连载新剧", "season": 1, "total": 4, "tmdbid": 67890, "auto": True},
+            )
+            assert sub_a and sub_b
+
+            # 写入入库记录：测试美剧 S01E01-E02，连载新剧 S01E01-E02
+            for tid, title, tmdbid, eps in (
+                ("t-a", "测试美剧", 12345, [1, 2]),
+                ("t-b", "连载新剧", 67890, [1, 2]),
+            ):
+                ctx = PipelineContext(
+                    task_id=tid,
+                    raw=RawMessage(source="telegram:@bot", msg_id=tid, text=title),
+                    state=TaskState.DONE,
+                    parsed=ParsedResource(is_media=True, media_type="tv", title=title, season=1, episodes=eps),
+                    decision=Decision.SAVE,
+                    save_dir_alias="默认",
+                    save_dir_cid="1001",
+                    result={"ok": True, "provider": "p115", "storage_verified": True},
+                    meta={
+                        "tmdb": {"matched": True, "tmdbid": tmdbid, "title": title, "kind": "tv"},
+                        "storage": {
+                            "provider": "p115",
+                            "identity": {
+                                "provider": "p115",
+                                "cid": "1001",
+                                "share_code": tid,
+                                "title": title,
+                                "work": {"title": title, "year": None, "tmdbid": tmdbid, "kind": "tv"},
+                                "season": 1,
+                                "episodes": eps,
+                            },
+                        },
+                    },
+                )
+                store.finish_transfer(ctx)
+
+            # 模拟 Jellyfin 返回订阅 A 第 2 集播至 90%（剩片尾）
+            async def fake_fetch(cfg, candidates, *, api_key=None):
+                assert len(candidates) == 1
+                assert candidates[0][0]["id"] == sub_a["id"]
+                assert candidates[0][1] == 2
+                return {
+                    sub_a["id"]: (
+                        2,
+                        media_server.WatchCheckResult(
+                            watched=True,
+                            percent=90.0,
+                            remaining_sec=240,
+                            reason="percent",
+                            last_played_date="2026-12-24",
+                        ),
+                    )
+                }
+
+            monkeypatch.setattr(media_server, "fetch_watched_matches", fake_fetch)
+
+            res = asyncio.run(
+                media_server.sync_watched_with_store(
+                    service.get_config(), store, service.pipeline, api_key="dummy-key"
+                )
+            )
+            assert res["checked"] == 1
+            assert res["skipped_incomplete"] == 1
+            assert len(res["newly_watched"]) == 1
+            assert res["newly_watched"][0]["title"] == "测试美剧"
+
+            # 验证：订阅 A 已自动结束（finished 置位）且 list_subscriptions 返回 watched 标注
+            listed = service.list_subscriptions()["items"]
+            item_a = next(i for i in listed if i["id"] == sub_a["id"])
+            item_b = next(i for i in listed if i["id"] == sub_b["id"])
+            assert item_a["finished"] is not None
+            assert item_a["finished"]["episodes"] == 2
+            assert item_a["watched"] is not None
+            assert item_a["watched"]["episode"] == 2
+            assert item_a["watched"]["percent"] == 90.0
+            assert item_b["finished"] is None
+            assert item_b["watched"] is None
+
+            # 手动取消已看完标注 -> 保留已完结但清空 watched
+            service.set_subscription_watched({"id": sub_a["id"]}, False)
+            item_a2 = next(i for i in service.list_subscriptions()["items"] if i["id"] == sub_a["id"])
+            assert item_a2["finished"] is not None
+            assert item_a2["watched"] is None
+
+            # 手动重新标注已看完，然后继续订阅 -> 清除 finished 与 watched
+            service.set_subscription_watched({"id": sub_a["id"]}, True)
+            service.reopen_subscription({"id": sub_a["id"]})
+            item_a3 = next(i for i in service.list_subscriptions()["items"] if i["id"] == sub_a["id"])
+            assert item_a3["finished"] is None
+            assert item_a3["watched"] is None
+        finally:
+            store.close()

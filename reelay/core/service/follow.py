@@ -10,7 +10,7 @@ import logging
 import time
 from typing import Any
 
-from .. import ai, ignored, messages, subscriptions, tmdb, works
+from .. import ai, ignored, media_server, messages, secret_store, subscriptions, tmdb, works
 from ..config import source_bots
 from ..contracts import PipelineContext, TaskState
 from ..media import format_episodes
@@ -44,7 +44,7 @@ class FollowMixin(ServiceBase):
     # 剧集订阅
     # ------------------------------------------------------------------ #
     def list_subscriptions(self) -> dict[str, Any]:
-        """订阅列表：已入库与缺的集、类型（电视剧 / 动漫 / 综艺……）与是否已完结；附订阅建议，以及放行方式
+        """订阅列表：已入库与缺的集、类型（电视剧 / 动漫 / 综艺……）、是否已完结与已看完标记；附订阅建议，以及放行方式
         不会按订阅自动放行的来源。"""
         cfg = self.get_config()
         subs = self.store.subscriptions()
@@ -55,6 +55,7 @@ class FollowMixin(ServiceBase):
             [item["title"] for item in subs if not item["tmdbid"]],
         )
         remembered_genres = self.store.state_get(*GENRES, {}) or {}
+        watched_map = self.store.state_get(*subscriptions.WATCHED, {}) or {}
         items = []
         for item in subs:
             tmdb_info = meta["by_tmdbid"].get(int(item["tmdbid"])) if item["tmdbid"] else None
@@ -70,12 +71,20 @@ class FollowMixin(ServiceBase):
                 remembered = remembered_genres.get(str(item["tmdbid"]))
                 found_genres = (remembered, "tv") if remembered is not None else None
             items.append({**item, "have": have, "missing": aired_gaps(have, aired), "aired": aired,
+                          "watched": watched_map.get(subscriptions.key(item)),
                           "category": tv_category(*(found_genres or ([], None))), **artwork})
         # 放行方式按来源设置，defaults 只是兜底，只报告实际在监听的来源
         deciders = self.pipeline.reg.providers.get("decision", {})
         inactive = ["、".join(source_bots(s)) for s in cfg["sources"]
                     if not getattr(deciders.get({**cfg["defaults"], **s}.get("decision")), "releases_subscriptions", False)]
-        return {"items": items, "suggestions": self.subscription_suggestions(subs), "inactive": inactive}
+        ms = cfg.get("media_server") or {}
+        media_server_ready = bool(ms.get("enabled") and ms.get("base_url") and secret_store.get("media_server_api_key"))
+        return {
+            "items": items,
+            "suggestions": self.subscription_suggestions(subs),
+            "inactive": inactive,
+            "media_server_ready": media_server_ready,
+        }
 
     def find_subscription(self, item: dict[str, Any]) -> dict[str, Any]:
         """按 id，或片名、季与 tmdbid 找到一条订阅；没有时抛 NotFoundError。"""
@@ -256,14 +265,65 @@ class FollowMixin(ServiceBase):
         return await self.add_subscription(item)
 
     def reopen_subscription(self, item: dict[str, Any]) -> None:
-        """已完结的订阅继续订阅：恢复自动放行与缺集巡检（如出了特别篇、补了集）。"""
+        """已完结的订阅继续订阅：恢复自动放行与缺集巡检（如出了特别篇、补了集），同时清除已看完标记。"""
         found = self.find_subscription(item)
         if not self.store.set_subscription_finished(found["id"], None):
             raise NotFoundError("这条订阅没有标为已完结")
+        self._drop_watched(found)
 
     async def remove_subscription(self, item: dict[str, Any]) -> None:
         found = self.find_subscription(item)
         self.store.remove_subscription(found["id"])
+        self._drop_watched(found)
+
+    def _drop_watched(self, sub: dict[str, Any]) -> None:
+        watched_map = dict(self.store.state_get(*subscriptions.WATCHED, {}) or {})
+        if watched_map.pop(subscriptions.key(sub), None) is not None:
+            self.store.state_set(*subscriptions.WATCHED, watched_map)
+
+    def set_subscription_watched(self, item: dict[str, Any], watched: bool) -> dict[str, Any]:
+        """手动标记或取消订阅的「已看完」状态；标记已看完时若尚未完结，自动结束订阅归入已完结分组。"""
+        found = self.find_subscription(item)
+        watched_map = dict(self.store.state_get(*subscriptions.WATCHED, {}) or {})
+        sub_key = subscriptions.key(found)
+        if watched:
+            stored = self.pipeline.known_series()
+            have = sorted(works.episodes(stored, works.identity(found["title"], tmdbid=found["tmdbid"]), found["season"]))
+            last_ep = found.get("total") or (max(have) if have else None)
+            today = media_server.today_str()
+            if not found.get("finished"):
+                self.store.set_subscription_finished(found["id"], {"date": today, "episodes": last_ep or len(have)})
+            record = {
+                "date": today,
+                "episode": last_ep,
+                "percent": 100.0,
+                "remaining_sec": 0,
+                "reason": "manual",
+                "source": "manual",
+            }
+            watched_map[sub_key] = record
+            self.store.state_set(*subscriptions.WATCHED, watched_map)
+            return {"ok": True, "watched": record}
+        watched_map.pop(sub_key, None)
+        self.store.state_set(*subscriptions.WATCHED, watched_map)
+        return {"ok": True, "watched": None}
+
+    async def test_media_server(
+        self,
+        *,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        use_proxy: bool | None = None,
+    ) -> dict[str, Any]:
+        cfg = self.get_config()
+        ms = cfg.get("media_server") or {}
+        url = (base_url if base_url is not None else str(ms.get("base_url") or "")).strip()
+        token = (api_key.strip() if api_key and api_key.strip() else (secret_store.get("media_server_api_key") or ""))
+        return await media_server.test_connection(base_url=url, api_key=token, cfg=cfg, use_proxy=use_proxy)
+
+    async def sync_watched_subscriptions(self) -> dict[str, Any]:
+        cfg = self.get_config()
+        return await media_server.sync_watched_with_store(cfg, self.store, self.pipeline)
 
     async def _remember_genres(self, item: dict[str, Any]) -> None:
         """还没有这部剧的入库任务时，从 TMDB 记下它的题材，订阅列表据此显示类型（动漫、综艺……）。"""

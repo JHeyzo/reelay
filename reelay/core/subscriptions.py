@@ -25,6 +25,8 @@ from .media import CN_NUMBER, cn_number, planned_pairs
 # 订阅建议：点过「不用了」的（不再建议）与已经在 Telegram 上问过的（不再推送），都是扩展状态 {订阅键: 日期}
 DISMISSED = ("subscriptions", "dismissed")
 SUGGESTED = ("subscriptions", "suggested")
+# 已看完标记（{订阅键: {"date", "episode", "percent", "remaining_sec", "source"}}），用于已完结分组标注待清理
+WATCHED = ("subscriptions", "watched")
 
 
 def normalize(item: Any) -> dict[str, Any]:

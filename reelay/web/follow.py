@@ -25,6 +25,20 @@ class IgnoredWorkPayload(BaseModel):
     kind: str | None = None
 
 
+class WatchedPayload(BaseModel):
+    id: int | None = None
+    title: str = ""
+    season: int | None = None
+    tmdbid: int | None = None
+    watched: bool = True
+
+
+class MediaServerTestPayload(BaseModel):
+    base_url: str | None = None
+    api_key: str | None = None
+    use_proxy: bool | None = None
+
+
 def router(service) -> APIRouter:
     api = APIRouter()
 
@@ -52,6 +66,22 @@ def router(service) -> APIRouter:
     async def reopen(payload: SubscriptionPayload):
         service.reopen_subscription(item(payload))
         return {"ok": True}
+
+    @api.post("/api/subscriptions/watched")
+    async def mark_watched(payload: WatchedPayload):
+        return service.set_subscription_watched(item(payload), payload.watched)
+
+    @api.post("/api/subscriptions/sync-watched")
+    async def sync_watched():
+        return await service.sync_watched_subscriptions()
+
+    @api.post("/api/media-server/test")
+    async def test_media_server(payload: MediaServerTestPayload):
+        return await service.test_media_server(
+            base_url=payload.base_url,
+            api_key=payload.api_key,
+            use_proxy=payload.use_proxy,
+        )
 
     @api.post("/api/subscriptions/remove")
     async def remove(payload: SubscriptionPayload):

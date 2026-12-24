@@ -159,6 +159,23 @@ class OverviewMixin(ServiceBase):
             if ws_obs.get("error"):
                 ws_entry["error"] = ws_obs["error"]
             connections["web_sources"] = ws_entry
+        ms_cfg = self.pipeline.cfg.get("media_server") or {}
+        ms_key = bool(secret_store.get("media_server_api_key"))
+        ms_configured = bool(ms_cfg.get("base_url") and ms_key)
+        if ms_cfg.get("enabled") or ms_configured:
+            ms_obs = health.get("media_server") or {}
+            ms_status = str(ms_obs.get("status") or "")
+            ms_label = "Emby 观看记录" if ms_cfg.get("type") == "emby" else "Jellyfin 观看记录"
+            ms_entry: dict[str, Any] = {
+                "configured": ms_configured,
+                "label": ms_label,
+                "status": ms_status or ("unverified" if ms_configured else "not_configured"),
+            }
+            if ms_obs.get("updated_at"):
+                ms_entry["observed_at"] = ms_obs["updated_at"]
+            if ms_obs.get("error"):
+                ms_entry["error"] = ms_obs["error"]
+            connections["media_server"] = ms_entry
         observed_as = {"telegram": "source"}
         if storage_health_key:
             observed_as[storage_key] = storage_health_key

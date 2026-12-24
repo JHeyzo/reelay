@@ -18,7 +18,8 @@ log = logging.getLogger("reelay.service")
 
 # 地址（配置块, 字段）→ 发往这个地址的密钥：地址改了，密钥要重新填写
 _KEY_FOR_URL = (("llm", "base_url", "llm_api_key"), ("tmdb", "base_url", "tmdb_api_key"),
-                ("proxy", "url", "proxy_password"), ("yysub", "base_url", "yysub_cookie"))
+                ("proxy", "url", "proxy_password"), ("yysub", "base_url", "yysub_cookie"),
+                ("media_server", "base_url", "media_server_api_key"))
 MIN_PASSWORD_LENGTH = 8  # Web 登录密码的最短长度（首次设置可以在局域网里的任何设备上进行）
 
 

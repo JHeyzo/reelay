@@ -18,6 +18,7 @@ import { BasicTab } from './BasicTab';
 import { ChannelQuickRuleCard } from './ChannelQuickRuleCard';
 import { ConfigFrame } from './ConfigFrame';
 import { ConnectionsTab } from './ConnectionsTab';
+import { MediaServerCard } from './MediaServerCard';
 import {
   BtbtlaSettingsSection,
   LocalLibrarySettingsSection,
@@ -421,7 +422,7 @@ export default function SettingsPage() {
               value={advancedSub}
               onChange={setAdvancedSub}
               options={[
-                { value: 'ai_proxy', label: 'AI / TMDB 与代理' },
+                { value: 'ai_proxy', label: '观看记录 / AI 与代理' },
                 { value: 'appearance_ops', label: '外观、日志与安全' },
                 { value: 'expert', label: '专家规则微调' },
               ]}
@@ -429,6 +430,14 @@ export default function SettingsPage() {
 
             {advancedSub === 'ai_proxy' ? (
               <div className="space-y-5">
+                <MediaServerCard
+                  config={config}
+                  saved={data.config}
+                  setField={setField}
+                  {...secretProps}
+                  pendingSecrets={draft.pendingSecrets}
+                  setPendingSecret={draft.setPendingSecret}
+                />
                 <ServicesTab
                   config={config}
                   saved={data.config}
@@ -669,7 +678,7 @@ export default function SettingsPage() {
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="text-[13.5px] font-medium text-foreground">高级与系统</div>
-                        <div className="mt-0.5 truncate text-xs text-muted-foreground">AI / 代理、外观主题、日志更新与专家微调</div>
+                        <div className="mt-0.5 truncate text-xs text-muted-foreground">Jellyfin 观看记录、AI / 代理、外观与日志更新</div>
                       </div>
                       <ChevronRight className="size-4 shrink-0 text-faint" />
                     </button>

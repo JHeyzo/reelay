@@ -70,6 +70,17 @@ _DEFAULT_CONFIG: dict[str, Any] = {
         "source_name": "yysub",
         "use_proxy": False,
     },
+    # 媒体服务器观看记录（Jellyfin / Emby）：检测完结全集订阅的最后一集是否已播完（含片尾阈值），自动结束订阅并标注已看完
+    "media_server": {
+        "enabled": False,
+        "type": "jellyfin",
+        "base_url": "",
+        "user_id": "",
+        "poll_interval_min": 30,
+        "watched_percent": 85,
+        "remaining_minutes": 5,
+        "use_proxy": False,
+    },
     "plugins": {},
 }
 # 内核自己的系统配置键；Provider 还可以声明自己的系统配置段（如 115 存储的 p115），见 system_keys
@@ -211,7 +222,7 @@ def normalize_config(data: Any) -> dict[str, Any]:
     if "save_dirs" in data:
         cfg["save_dirs"] = copy.deepcopy(data["save_dirs"])
     for key in ("save_dirs", "defaults", "forward", "providers", "plugins", "approval", "schedule", "ai", "release",
-                "llm", "tmdb", "telegram", "runtime", "proxy", "yysub", *sections):
+                "llm", "tmdb", "telegram", "runtime", "proxy", "yysub", "media_server", *sections):
         if not isinstance(cfg[key], dict):
             raise ValueError(f"{key} 必须是对象")
     dirs = cfg["save_dirs"]
@@ -350,6 +361,31 @@ def _validate_services(cfg: dict) -> None:
     from .proxy import validate as validate_proxy
     validate_proxy(cfg["proxy"])
     _validate_yysub(cfg["yysub"])
+    _validate_media_server(cfg["media_server"])
+
+
+def _validate_media_server(section: dict) -> None:
+    for key in ("enabled", "use_proxy"):
+        if type(section.get(key)) is not bool:
+            raise ValueError(f"media_server.{key} 必须是 true 或 false")
+    server_type = section.get("type")
+    if type(server_type) is not str or server_type.strip().lower() not in {"jellyfin", "emby"}:
+        raise ValueError("media_server.type 只能是 jellyfin 或 emby")
+    section["type"] = server_type.strip().lower()
+    base_url = section.get("base_url")
+    if type(base_url) is not str:
+        raise ValueError("media_server.base_url 必须是字符串")
+    base_url = base_url.strip()
+    if base_url and not re.match(r"https?://[^/\s]+", base_url):
+        raise ValueError("media_server.base_url 必须是 http(s):// 开头的地址（如 http://192.168.1.10:8096）")
+    section["base_url"] = base_url.rstrip("/")
+    user_id = section.get("user_id")
+    if type(user_id) is not str or len(user_id.strip()) > 128:
+        raise ValueError("media_server.user_id 必须是字符串（留空自动选择第一个用户）")
+    section["user_id"] = user_id.strip()
+    _number(section, "poll_interval_min", "media_server", 5, 1440, integer=True)
+    _number(section, "watched_percent", "media_server", 50, 100, integer=True)
+    _number(section, "remaining_minutes", "media_server", 0, 30, integer=True)
 
 
 def _validate_yysub(section: dict) -> None:
