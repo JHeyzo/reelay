@@ -17,6 +17,12 @@ def _ticks(minutes: float) -> int:
 
 
 class MediaServerWatchTests(unittest.TestCase):
+    def test_headers_include_jellyfin_12_and_emby_auth(self) -> None:
+        headers = media_server._headers("  test-token-123  ")
+        self.assertEqual(headers["X-Emby-Token"], "test-token-123")
+        self.assertEqual(headers["Authorization"], 'MediaBrowser Token="test-token-123"')
+        self.assertEqual(headers["Accept"], "application/json")
+
     def test_evaluate_episode_watched_rules(self) -> None:
         # 1. 原生 Played=True 直接判定已看完
         r1 = media_server.evaluate_episode_watched(

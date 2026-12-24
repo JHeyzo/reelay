@@ -130,8 +130,11 @@ def season_last_episode(
 
 
 def _headers(api_key: str) -> dict[str, str]:
+    token = api_key.strip()
+    escaped = token.replace("\\", "\\\\").replace('"', '\\"')
     return {
-        "X-Emby-Token": api_key,
+        "X-Emby-Token": token,
+        "Authorization": f'MediaBrowser Token="{escaped}"',
         "Accept": "application/json",
     }
 
