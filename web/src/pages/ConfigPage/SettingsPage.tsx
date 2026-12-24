@@ -9,6 +9,7 @@ import { toast } from 'sonner';
 import { authApi } from '@/api/auth';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
+import { useDashboard } from '@/hooks/useDashboard';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { cn, errorMessage } from '@/lib/utils';
 import { obj, type Obj } from '@/lib/values';
@@ -38,6 +39,7 @@ import {
   ALL_SETTINGS_ITEMS,
   DEFAULT_DESKTOP_SECTION,
   getSectionStatus,
+  resolveP115Status,
   resolveRequestedSection,
   SETTINGS_GROUPS,
   type SettingsSectionId,
@@ -194,6 +196,7 @@ function SystemShortcutsCard({ authRequired, onLogout }: { authRequired: boolean
 
 export default function SettingsPage() {
   const draft = useConfigDraft(SETTINGS_KEYS);
+  const { dashboard } = useDashboard();
   const { data, config, update, setField, changed, busy, dirty } = draft;
   const [searchParams, setSearchParams] = useSearchParams();
   const isDesktop = useMediaQuery('(min-width: 1024px)');
@@ -223,8 +226,8 @@ export default function SettingsPage() {
   };
 
   const dirtyLabels = CONFIG_SECTIONS.filter((s) => s.paths.some(changed)).map((s) => s.label);
-  const p115Status = data?.connections?.p115?.status;
-  const p115Connected = p115Status === 'connected' || p115Status === 'ok';
+  const p115Conn = dashboard?.connections?.p115 ?? data?.connections?.p115;
+  const p115Badge = resolveP115Status(p115Conn);
   const catalog = data?.extensions ?? null;
 
   /** 即时切换运行模式预设（自动保存并生效）。 */
@@ -623,8 +626,8 @@ export default function SettingsPage() {
                         <div className="mt-0.5 truncate text-xs text-muted-foreground">扫码登录、保存目录与限速</div>
                       </div>
                       <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-                        <StatusDot tone={p115Connected ? 'ok' : 'warn'} />
-                        <span>{p115Connected ? '已连接' : '待登录'}</span>
+                        <StatusDot tone={p115Badge.tone} />
+                        <span>{p115Badge.label}</span>
                         <ChevronRight className="size-4 text-faint" />
                       </span>
                     </button>
@@ -694,7 +697,7 @@ export default function SettingsPage() {
                         <div className="space-y-0.5">
                           {group.items.map((item) => {
                             const Icon = item.icon;
-                            const status = getSectionStatus(item.id, config, data.secrets, p115Connected);
+                            const status = getSectionStatus(item.id, config, data.secrets, p115Conn);
                             const isDirty = item.dirtyPaths.some(changed);
                             const active = activeSection === item.id;
                             return (

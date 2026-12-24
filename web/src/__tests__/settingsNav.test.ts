@@ -7,7 +7,7 @@ import {
   isWebChannelOnlyRule,
   upsertChannelRule,
 } from '@/pages/ConfigPage/presets';
-import { getSectionStatus, resolveRequestedSection } from '@/pages/ConfigPage/settingsNav';
+import { getSectionStatus, resolveP115Status, resolveRequestedSection } from '@/pages/ConfigPage/settingsNav';
 
 describe('settingsNav 路由兼容与状态计算', () => {
   it('无参数时返回 null（移动端显示极简总控首页，桌面端回落默认分组）', () => {
@@ -32,6 +32,14 @@ describe('settingsNav 路由兼容与状态计算', () => {
     expect(resolveRequestedSection(new URLSearchParams('section=channel_bt'))).toBe('channel_bt');
   });
 
+  it('正确识别 115 后端 AuthState.ACTIVE(active) 等各类连接状态', () => {
+    expect(resolveP115Status({ status: 'active', configured: true })).toEqual({ label: '已连接', tone: 'ok' });
+    expect(resolveP115Status({ status: 'connected', configured: true })).toEqual({ label: '已连接', tone: 'ok' });
+    expect(resolveP115Status({ status: 'unverified', configured: true })).toEqual({ label: '已登录', tone: 'ok' });
+    expect(resolveP115Status({ status: 'expired', configured: true })).toEqual({ label: '凭证已失效', tone: 'warn' });
+    expect(resolveP115Status({ status: 'not_configured', configured: false })).toEqual({ label: '待登录', tone: 'warn' });
+  });
+
   it('正确计算资源渠道与网盘状态徽章', () => {
     const cfg = {
       sources: [{ bot: '@movie_bot' }, { bot: 'btbtla', save_to: '电影' }],
@@ -49,11 +57,12 @@ describe('settingsNav 路由兼容与状态计算', () => {
       tg_api_hash: { set: true, label: 'API Hash' },
       yysub_cookie: { set: true, label: 'YYSUB Cookie' },
     };
-    expect(getSectionStatus('channel_tg', cfg, secrets, true)).toEqual({ label: '1 个频道', tone: 'ok' });
-    expect(getSectionStatus('channel_bt', cfg, secrets, true)).toEqual({ label: '每 30 分钟', tone: 'ok' });
-    expect(getSectionStatus('channel_yysub', cfg, secrets, true)).toEqual({ label: '已开启', tone: 'ok' });
-    expect(getSectionStatus('storage_115', cfg, secrets, true)).toEqual({ label: '已连接 · 1 目录', tone: 'ok' });
-    expect(getSectionStatus('organizer', cfg, secrets, true)).toEqual({ label: '整理 + 去重', tone: 'ok' });
+    const p115Active = { status: 'active', configured: true };
+    expect(getSectionStatus('channel_tg', cfg, secrets, p115Active)).toEqual({ label: '1 个频道', tone: 'ok' });
+    expect(getSectionStatus('channel_bt', cfg, secrets, p115Active)).toEqual({ label: '每 30 分钟', tone: 'ok' });
+    expect(getSectionStatus('channel_yysub', cfg, secrets, p115Active)).toEqual({ label: '已开启', tone: 'ok' });
+    expect(getSectionStatus('storage_115', cfg, secrets, p115Active)).toEqual({ label: '已连接 · 1 目录', tone: 'ok' });
+    expect(getSectionStatus('organizer', cfg, secrets, p115Active)).toEqual({ label: '整理 + 去重', tone: 'ok' });
   });
 });
 

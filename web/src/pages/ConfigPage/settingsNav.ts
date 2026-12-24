@@ -133,12 +133,30 @@ export interface SectionStatus {
   tone: 'ok' | 'warn' | 'off';
 }
 
+/** 统一解析 115 网盘连接状态（后端 AuthState.ACTIVE 上报为 active）。 */
+export function resolveP115Status(conn?: { status?: string; configured?: boolean } | null): SectionStatus {
+  const status = conn?.status ?? '';
+  if (status === 'active' || status === 'connected' || status === 'ok' || status === 'running') {
+    return { label: '已连接', tone: 'ok' };
+  }
+  if (status === 'expired') {
+    return { label: '凭证已失效', tone: 'warn' };
+  }
+  if (status === 'error' || status === 'failed' || status === 'disconnected') {
+    return { label: '连接异常', tone: 'warn' };
+  }
+  if (conn?.configured) {
+    return { label: '已登录', tone: 'ok' };
+  }
+  return { label: '待登录', tone: 'warn' };
+}
+
 /** 计算每个设置项的紧凑状态文案。 */
 export function getSectionStatus(
   id: SettingsSectionId,
   config: Obj,
   secrets: ISecretStatus,
-  p115Connected: boolean,
+  p115Conn?: { status?: string; configured?: boolean } | null,
 ): SectionStatus | null {
   const plugins = obj(config.plugins);
   switch (id) {
@@ -165,9 +183,10 @@ export function getSectionStatus(
         : { label: '待填 Cookie', tone: 'warn' };
     }
     case 'storage_115': {
+      const p115 = resolveP115Status(p115Conn);
       const dirCount = Object.values(obj(config.save_dirs)).filter((v) => typeof v === 'string' && v.trim() && v.trim() !== '0').length;
-      if (p115Connected) return { label: dirCount > 0 ? `已连接 · ${dirCount} 目录` : '已连接', tone: 'ok' };
-      return { label: '待登录', tone: 'warn' };
+      if (p115.tone === 'ok') return { label: dirCount > 0 ? `${p115.label} · ${dirCount} 目录` : p115.label, tone: 'ok' };
+      return p115;
     }
     case 'organizer': {
       const orgOn = obj(plugins.organizer).enabled !== false;
