@@ -202,30 +202,38 @@ export function MobileSwipeDeck({
         </div>
       </div>
 
-      {/* 中央大海报单卡（支持触摸左右滑动） */}
+      {/* 中央大海报单卡（撑满可用视口，支持触摸左右滑动） */}
       <div
-        className="relative flex-1 touch-pan-y select-none"
+        className="relative flex min-h-0 flex-1 flex-col touch-pan-y select-none"
         onTouchStart={onTouchStart}
         onTouchMove={onTouchMove}
         onTouchEnd={onTouchEnd}
       >
         <div
-          className="flex h-full flex-col overflow-hidden rounded-2xl border border-border/90 bg-card shadow-raised transition-transform duration-150 ease-out"
+          className="flex flex-1 flex-col overflow-hidden rounded-2xl border border-border/90 bg-card shadow-raised transition-transform duration-150 ease-out"
           style={dragX ? { transform: `translateX(${dragX}px) rotate(${dragX * 0.02}deg)` } : undefined}
         >
           {/* 海报主视觉区 */}
           <button
             type="button"
             onClick={() => onOpenDetail(item.task_id)}
-            className="relative flex min-h-[260px] flex-1 flex-col justify-end overflow-hidden bg-secondary text-left"
+            className="relative flex min-h-[340px] flex-1 flex-col justify-end overflow-hidden bg-secondary text-left"
           >
-            <MediaCover
-              title={item.title}
-              posterPath={item.poster_path}
-              mediaType={item.media_type}
-              quality="w500"
-              className="absolute inset-0 size-full object-cover"
-            />
+            {item.poster_path ? (
+              <MediaCover
+                title={item.title}
+                posterPath={item.poster_path}
+                mediaType={item.media_type}
+                quality="w500"
+                className="absolute inset-0 size-full object-cover"
+              />
+            ) : (
+              <div className="absolute inset-0 flex flex-col items-center justify-center bg-[radial-gradient(ellipse_at_top,_color-mix(in_srgb,var(--primary)_26%,transparent),_transparent_68%),linear-gradient(160deg,#2a1f3d_0%,#14161f_55%,#0d0e13_100%)] pb-24">
+                <div className="grid size-20 place-items-center rounded-3xl border border-white/10 bg-white/5 font-serif text-3xl font-bold text-white/75 shadow-inner backdrop-blur-sm">
+                  {(item.title || '影').slice(0, 1)}
+                </div>
+              </div>
+            )}
             <div className="absolute inset-0 bg-gradient-to-t from-background via-background/55 to-background/10" />
 
             {/* 左上角置信度/人工角标 + 右上角时间 */}
