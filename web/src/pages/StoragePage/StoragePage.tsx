@@ -1,16 +1,31 @@
-import { ArrowRight, Check, ChevronDown, ChevronRight, CircleAlert, Copy, Folder, FolderOpen, Hash, House, RefreshCw } from 'lucide-react';
+import {
+  ArrowRight, Check, ChevronDown, ChevronRight, CircleAlert, Copy, File, FileVideo, Folder, FolderOpen, Hash, House, Loader2, Pencil, RefreshCw, Trash2,
+} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
+import { storageApi } from '@/api/storage';
 import { EmptyState } from '@/components/app/EmptyState';
 import { MediaHubTabs } from '@/components/app/MediaHubTabs';
 import { Page } from '@/components/app/Page';
 import { Panel } from '@/components/app/Panel';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useDirListing } from '@/hooks/useDirListing';
-import { cn, copyText } from '@/lib/utils';
+import { confirmDialog } from '@/lib/confirm';
+import { cn, copyText, errorMessage } from '@/lib/utils';
+
+const VIDEO_EXT_RE = /\.(mkv|mp4|avi|ts|m2ts|mov|wmv|flv|webm|iso|rmvb)$/i;
+
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '—';
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${bytes} B`;
+}
 
 function useCopy() {
   const [copied, setCopied] = useState<string | null>(null);
@@ -19,7 +34,7 @@ function useCopy() {
   const copy = (id: string) => {
     copyText(id).then(() => {
       setCopied(id);
-      toast.success(`目录编号 ${id} 已复制`);
+      toast.success(`编号 ${id} 已复制`);
       window.clearTimeout(timer.current);
       timer.current = window.setTimeout(() => setCopied(null), 1600);
     }).catch(() => toast.error('无法访问剪贴板，请手动复制'));
@@ -28,12 +43,15 @@ function useCopy() {
 }
 
 export default function StoragePage() {
-  const dir = useDirListing();
+  const dir = useDirListing(undefined, { includeFiles: true });
   const [manualCid, setManualCid] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [renaming, setRenaming] = useState<{ id: string; name: string; isDir: boolean } | null>(null);
+  const [renameInput, setRenameInput] = useState('');
+  const [mutatingId, setMutatingId] = useState<string | null>(null);
   const { copied, copy } = useCopy();
-  const { cid: current, path, items, next } = dir;
-  const busy = dir.loading || dir.loadingMore;
+  const { cid: current, path, items, files, next } = dir;
+  const busy = dir.loading || dir.loadingMore || mutatingId !== null;
   const error = dir.loading ? '' : dir.error;
 
   const jump = () => {
@@ -45,7 +63,53 @@ export default function StoragePage() {
     dir.open(cid, cid === '0' ? [] : [{ id: cid, name: `目录 ${cid}` }]);
   };
 
-  const firstLoad = !dir.ready && items.length === 0 && !error;
+  const openRename = (id: string, name: string, isDir: boolean) => {
+    setRenaming({ id, name, isDir });
+    setRenameInput(name);
+  };
+
+  const submitRename = async () => {
+    if (!renaming) return;
+    const nextName = renameInput.trim();
+    if (!nextName || nextName === renaming.name) {
+      setRenaming(null);
+      return;
+    }
+    setMutatingId(renaming.id);
+    try {
+      await storageApi.rename(renaming.id, nextName);
+      toast.success(`已重命名为「${nextName}」`);
+      setRenaming(null);
+      dir.reload();
+    } catch (err) {
+      toast.error(errorMessage(err, '重命名失败'));
+    } finally {
+      setMutatingId(null);
+    }
+  };
+
+  const trashItem = async (id: string, name: string, isDir: boolean) => {
+    const ok = await confirmDialog({
+      title: `将${isDir ? '文件夹' : '文件'}移入 115 回收站？`,
+      description: `「${name}」将被移入 115 回收站（可在 115 客户端回收站恢复，不做永久删除）。${isDir ? '文件夹内的子文件也会一并移入回收站。' : ''}`,
+      confirmText: '移入回收站',
+      destructive: true,
+    });
+    if (!ok) return;
+    setMutatingId(id);
+    try {
+      await storageApi.trash([id]);
+      toast.success(`已移入 115 回收站：「${name}」`);
+      dir.reload();
+    } catch (err) {
+      toast.error(errorMessage(err, '移入回收站失败'));
+    } finally {
+      setMutatingId(null);
+    }
+  };
+
+  const firstLoad = !dir.ready && items.length === 0 && files.length === 0 && !error;
+  const isEmpty = items.length === 0 && files.length === 0;
 
   return (
     <Page
@@ -128,17 +192,17 @@ export default function StoragePage() {
           <div className="space-y-1 p-2" role="status" aria-label="正在读取目录">
             {[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-11 rounded-lg" />)}
           </div>
-        ) : items.length === 0 ? (
+        ) : isEmpty ? (
           <EmptyState
             icon={FolderOpen}
-            title="这里没有子文件夹"
-            description={next !== null ? '可以继续加载后面的内容。' : '这个页面只列出文件夹，不显示文件。'}
+            title="这个目录是空的"
+            description={next !== null ? '可以继续加载后面的内容。' : '当前目录下没有子文件夹或文件。'}
             className="m-4 border-none py-12"
           />
         ) : (
           <ul className={cn('divide-y divide-border/60 transition-opacity', busy && 'opacity-60')}>
             {items.map((item) => (
-              <li key={item.id} className="group flex items-center gap-1 px-2 py-1 transition-colors hover:bg-muted/60 sm:px-3">
+              <li key={`dir:${item.id}`} className="group flex items-center gap-1 px-2 py-1 transition-colors hover:bg-muted/60 sm:px-3">
                 <button
                   type="button"
                   disabled={busy}
@@ -155,10 +219,30 @@ export default function StoragePage() {
                   aria-label={`复制「${item.name}」的目录编号 ${item.id}`}
                   title={`复制目录编号 ${item.id}`}
                   onClick={() => copy(item.id)}
-                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition hover:bg-card hover:text-foreground focus-visible:opacity-100 sm:h-8 sm:opacity-0 sm:group-hover:opacity-100"
+                  className="hidden h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition hover:bg-card hover:text-foreground focus-visible:opacity-100 sm:inline-flex sm:opacity-0 sm:group-hover:opacity-100"
                 >
-                  <span className="hidden font-mono text-[11px] tabular-nums sm:inline">{item.id}</span>
+                  <span className="font-mono text-[11px] tabular-nums">{item.id}</span>
                   {copied === item.id ? <Check className="size-3.5 text-success-ink" /> : <Copy className="size-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-label={`重命名文件夹「${item.name}」`}
+                  title="重命名"
+                  onClick={() => openRename(item.id, item.name, true)}
+                  className="grid size-9 shrink-0 place-items-center rounded-md text-muted-foreground transition hover:bg-card hover:text-foreground sm:size-8 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
+                >
+                  <Pencil className="size-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-label={`将文件夹「${item.name}」移入 115 回收站`}
+                  title="移入 115 回收站"
+                  onClick={() => void trashItem(item.id, item.name, true)}
+                  className="grid size-9 shrink-0 place-items-center rounded-md text-destructive-ink/80 transition hover:bg-destructive/12 hover:text-destructive-ink sm:size-8 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
+                >
+                  {mutatingId === item.id ? <Loader2 className="size-3.5 animate-spin" /> : <Trash2 className="size-3.5" />}
                 </button>
                 <button
                   type="button"
@@ -171,6 +255,42 @@ export default function StoragePage() {
                 </button>
               </li>
             ))}
+            {files.map((file) => {
+              const isVideo = VIDEO_EXT_RE.test(file.name);
+              return (
+                <li key={`file:${file.id}`} className="group flex items-center gap-1 px-2 py-1 transition-colors hover:bg-muted/40 sm:px-3">
+                  <div className="flex min-h-11 min-w-0 flex-1 items-center gap-3 px-2">
+                    <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-secondary text-muted-foreground">
+                      {isVideo ? <FileVideo className="size-4 text-primary-ink" /> : <File className="size-4" />}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm text-foreground">{file.name}</p>
+                      <p className="font-mono text-[11px] tabular-nums text-muted-foreground">{formatFileSize(file.size)}</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-label={`重命名文件「${file.name}」`}
+                    title="重命名"
+                    onClick={() => openRename(file.id, file.name, false)}
+                    className="grid size-9 shrink-0 place-items-center rounded-md text-muted-foreground transition hover:bg-card hover:text-foreground sm:size-8 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
+                  >
+                    <Pencil className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-label={`将文件「${file.name}」移入 115 回收站`}
+                    title="移入 115 回收站"
+                    onClick={() => void trashItem(file.id, file.name, false)}
+                    className="grid size-9 shrink-0 place-items-center rounded-md text-destructive-ink/80 transition hover:bg-destructive/12 hover:text-destructive-ink sm:size-8 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
+                  >
+                    {mutatingId === file.id ? <Loader2 className="size-3.5 animate-spin" /> : <Trash2 className="size-3.5" />}
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         )}
 
@@ -213,6 +333,37 @@ export default function StoragePage() {
           </div>
         ) : null}
       </div>
+
+      <Dialog open={renaming !== null} onOpenChange={(open) => { if (!open && mutatingId === null) setRenaming(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>重命名{renaming?.isDir ? '文件夹' : '文件'}</DialogTitle>
+            <DialogDescription>将同步修改 115 网盘中的实际名称，不包含斜杠。</DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitRename();
+            }}
+          >
+            <Input
+              value={renameInput}
+              onChange={(e) => setRenameInput(e.target.value)}
+              placeholder="输入新名称"
+              autoFocus
+              disabled={mutatingId !== null}
+            />
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={mutatingId !== null} onClick={() => setRenaming(null)}>取消</Button>
+              <Button type="submit" disabled={mutatingId !== null || !renameInput.trim() || renameInput.trim() === renaming?.name}>
+                {mutatingId !== null ? <Loader2 className="animate-spin" /> : null}
+                确认重命名
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </Page>
   );
 }

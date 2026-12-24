@@ -285,23 +285,26 @@ class TaskRepository(Database):
             after = (rows[-1]["updated_at"], rows[-1]["task_id"])
 
     @_locked
-    def transfers_to_recheck(self, now: float, first_after: float, limit: int = 100
+    def transfers_to_recheck(self, now: float, first_after: float, limit: int = 100, *,
+                             magnet_first_after: float | None = None
                              ) -> list[tuple[dict[str, Any], PipelineContext]]:
         """到了自动复查时间、转存请求已发出（有清单、停在 receiving）的待人工任务，最早到期的在前。
 
-        没有复查记录的任务从转为待人工（updated_at）起 first_after 秒后到期；已经放弃复查的不再取出，
-        所以积压很多放弃了的任务也不会挤掉新的待核验任务。
+        没有复查记录的任务从转为待人工（updated_at）起 first_after 秒后到期（磁力云下载可指定更短的
+        magnet_first_after）；已经放弃复查的不再取出，所以积压很多放弃了的任务也不会挤掉新的待核验任务。
         """
+        magnet_after = first_after if magnet_first_after is None else magnet_first_after
         rows = self._conn.execute(
             "SELECT task_id, state, source, title, error, retries, created_at, updated_at, version, snapshot, "
             "coalesce(json_extract(snapshot,'$.meta.storage.auto_recheck.next_at'), "
-            "         coalesce(json_extract(snapshot,'$.meta.storage.auto_recheck.since'), updated_at) + ?) AS due "
+            "         coalesce(json_extract(snapshot,'$.meta.storage.auto_recheck.since'), updated_at) "
+            "         + CASE WHEN json_extract(snapshot,'$.meta.storage.manifest.cloud_kind')='magnet' THEN ? ELSE ? END) AS due "
             "FROM tasks WHERE state=? "
             "AND json_extract(snapshot,'$.meta.storage.phase')='receiving' "
             "AND json_extract(snapshot,'$.meta.storage.manifest') IS NOT NULL "
             "AND coalesce(json_extract(snapshot,'$.meta.storage.auto_recheck.gave_up'), 0)=0 "
             "AND due<=? ORDER BY due LIMIT ?",
-            (first_after, TaskState.NEED_MANUAL.value, now, limit)).fetchall()
+            (magnet_after, first_after, TaskState.NEED_MANUAL.value, now, limit)).fetchall()
         out = []
         for row in rows:
             item = dict(row)

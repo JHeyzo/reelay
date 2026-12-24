@@ -1,5 +1,5 @@
 import {
-  AlertTriangle, Ban, BellPlus, Check, ChevronDown, CircleAlert, FolderTree, Loader2, Pencil, RefreshCw, RotateCcw, ShieldCheck, Star, Trash2, X,
+  AlertTriangle, Ban, BellPlus, Check, ChevronDown, CircleAlert, Clock, FolderTree, Loader2, Pencil, RefreshCw, RotateCcw, Search, ShieldCheck, Star, Trash2, X,
 } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
@@ -23,6 +23,7 @@ import { confirmDialog } from '@/lib/confirm';
 import { CONFLICT_DONE, confirmAbandon, type ConflictChoice } from '@/lib/conflict';
 import { episodeLabel, friendlySourceName, fullTime, mediaTypeLabel, rawSourceTitle, relativeTime } from '@/lib/format';
 import { CONFIDENCE_CAP_LABELS, MEDIA_TYPE_LABELS } from '@/lib/status';
+import { openSubmitDialog } from '@/lib/submitDialog';
 import { announceIgnoredWork, announceSubscription, confirmIgnoreWork } from '@/lib/subscriptions';
 import {
   ACTION_DONE, ACTION_ENDPOINT, actionBody, allows, buildParsedPatch, isParsedDirty, type PostedAction,
@@ -272,8 +273,17 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
   const epText = episodeLabel(parsed?.season, parsed?.episodes);
   const confScore = meta.confidence?.score;
   const confPct = confScore !== undefined ? Math.round(confScore * 100) : null;
+  const searchTitle = (parsed?.title ?? '').trim();
+  const canSearchAlt = Boolean(detail && (detail.state === 'need_manual' || detail.state === 'failed') && searchTitle);
+  const cloudRecheck = detail?.cloud_recheck ?? null;
 
-  const footer = detail && detail.actions.length ? (
+  const searchAlternative = () => {
+    if (!searchTitle) return;
+    onClose();
+    openSubmitDialog({ tab: 'search', source: 'all', query: searchTitle });
+  };
+
+  const footer = detail && (detail.actions.length > 0 || canSearchAlt) ? (
     <div className="space-y-2.5">
       {actionError ? (
         <div role="alert" className="flex items-start gap-2 rounded-md border-l-[3px] border-destructive bg-destructive/12 px-3 py-2 text-xs leading-5 text-destructive-ink">
@@ -283,6 +293,17 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-2">
+          {canSearchAlt ? (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={searchAlternative}
+              title="按片名在 BT影视 / YYSUB 重新搜索其他种子或磁力，选好直通 115"
+            >
+              <Search />换源重搜
+            </Button>
+          ) : null}
           {can('correct') ? (
             <Button variant={primaryAction === 'correct' ? 'default' : 'outline'} size="sm" disabled={busy || !dirty} onClick={() => void saveParsed()}>
               {busy && primaryAction === 'correct' ? <Loader2 className="animate-spin" /> : null}
@@ -499,6 +520,34 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
                 <p className="text-[13.5px] leading-6 text-foreground/95">{overview}</p>
               ) : null}
             </Section>
+          ) : null}
+
+          {/* 115 云下载 / 转存落盘后台自动蹲守提示 */}
+          {cloudRecheck ? (
+            <div className={cn(
+              'flex gap-2.5 rounded-md border-l-[3px] px-3.5 py-3 text-sm',
+              cloudRecheck.active
+                ? 'border-primary bg-primary/10'
+                : 'border-warning bg-warning/10',
+            )}>
+              <Clock className={cn('mt-0.5 size-4 shrink-0', cloudRecheck.active ? 'text-primary-ink' : 'text-warning-ink')} />
+              <div className="min-w-0 space-y-1">
+                <p className="font-medium leading-6 text-foreground">
+                  {cloudRecheck.active
+                    ? (cloudRecheck.is_magnet
+                        ? '115 磁力云下载后台自动蹲守中，下完自动整理入库'
+                        : '115 后台自动核验中，文件到齐后会自动整理入库')
+                    : (cloudRecheck.is_magnet
+                        ? '已蹲守满 24 小时仍未完成，疑似死种或无速度'
+                        : '已自动复查满 24 小时仍未到齐，已停止自动复查')}
+                </p>
+                <p className="text-xs leading-5 text-muted-foreground">
+                  {cloudRecheck.active
+                    ? `已自动复查 ${cloudRecheck.count} 次${cloudRecheck.next_at ? ` · 下次复查 ${relativeTime(cloudRecheck.next_at)}` : ''}。你无需守着；如果不想等，可直接点下方「换源重搜」挑其他版本，或点「放弃并删除」。`
+                    : '建议点下方「换源重搜」挑其他资源，或「放弃并删除」清理暂存目录。'}
+                </p>
+              </div>
+            </div>
           ) : null}
 
           {/* 异常与待人工诊断块（统一安全灯红） */}

@@ -298,7 +298,8 @@ def _node_id(node: Any) -> str | None:
     return None if value is None else str(value)
 
 
-def _browse_listing(result: dict, cid: str, offset: int, limit: int, mode: str) -> dict:
+def _browse_listing(result: dict, cid: str, offset: int, limit: int, mode: str, *,
+                    include_files: bool = False) -> dict:
     """目录列表回应 → 管理台的子目录列表与面包屑；目录不存在、回应格式不对时抛 StorageBrowseError。"""
     data = result.get('data')
     path = result.get('path') or []
@@ -318,6 +319,7 @@ def _browse_listing(result: dict, cid: str, offset: int, limit: int, mode: str) 
     if cid == '0' and not breadcrumbs:
         breadcrumbs = [{'id': '0', 'name': '根目录'}]
     items = []
+    files = []
     for item in data:
         if not isinstance(item, Mapping):
             continue
@@ -327,26 +329,45 @@ def _browse_listing(result: dict, cid: str, offset: int, limit: int, mode: str) 
             is_dir = str(item['fc']) == '0'
             fid, name = item.get('fid'), item.get('fn')
             pid = item.get('pid', cid)
+            size = item.get('fs', item.get('s'))
+            mtime = item.get('upt', item.get('uet', item.get('te')))
         elif 'file_category' in item:
             is_dir = str(item['file_category']) == '0'
             fid, name = item.get('file_id'), item.get('file_name')
             pid = item.get('parent_id', cid)
+            size = item.get('file_size', item.get('size'))
+            mtime = item.get('user_ptime', item.get('user_utime'))
         else:
             is_dir = not item.get('fid')
-            fid, name = item.get('cid'), item.get('n')
-            pid = item.get('pid', cid)
+            fid = item.get('cid') if is_dir else item.get('fid')
+            name = item.get('n')
+            pid = item.get('pid', item.get('cid', cid)) if not is_dir else item.get('pid', cid)
+            size = item.get('s')
+            mtime = item.get('te', item.get('tp'))
         if is_dir:
             if fid is None or not str(fid).isascii() or not str(fid).isdecimal():
                 raise StorageBrowseError('invalid_response', '115 返回了无效的目录 ID。', 502)
             items.append({'id': str(fid), 'name': str(name or ''), 'pid': str(pid)})
+        elif include_files:
+            if fid is not None and str(fid).isascii() and str(fid).isdecimal():
+                files.append({
+                    'id': str(fid),
+                    'name': str(name or ''),
+                    'pid': str(pid),
+                    'size': _int_or_none(size) or 0,
+                    'time': _int_or_none(mtime),
+                })
     end = offset + len(data)
     count = _int_or_none(result.get('count'))
     if count is not None:
         next_offset = end if data and end < count else None
     else:  # 115 没回报总数：这一页满了就可能还有下一页
         next_offset = end if data and len(data) >= limit else None
-    return {'items': sorted(items, key=lambda x: x['name']), 'cid': cid, 'path': breadcrumbs,
-            'next_offset': next_offset, 'total_entries': count if count is not None else end, 'via': mode}
+    out = {'items': sorted(items, key=lambda x: x['name']), 'cid': cid, 'path': breadcrumbs,
+           'next_offset': next_offset, 'total_entries': count if count is not None else end, 'via': mode}
+    if include_files:
+        out['files'] = sorted(files, key=lambda x: x['name'])
+    return out
 
 
 def _browse_failure(exc: Exception) -> StorageBrowseError:
@@ -362,8 +383,9 @@ def _browse_failure(exc: Exception) -> StorageBrowseError:
     return StorageBrowseError('upstream_unavailable', '115 目录服务暂不可用，请检查网络与登录后重试。', 502)
 
 
-def browse_dirs(credentials, cid: str, offset: int = 0, limit: int = 100) -> dict:
-    """只读列出 cid 下的子目录：保留长 ID、显式分页，错误不伪装成空目录。
+def browse_dirs(credentials, cid: str, offset: int = 0, limit: int = 100, *,
+                include_files: bool = False) -> dict:
+    """只读列出 cid 下的子目录（可选附带文件）：保留长 ID、显式分页，错误不伪装成空目录。
 
     有 OAuth 时先走开放平台；它不可用（令牌过期、刷新失败、请求失败）而 cookie 可用时改走 cookie——只读请求重发是安全的。
     """
@@ -387,7 +409,7 @@ def browse_dirs(credentials, cid: str, offset: int = 0, limit: int = 100) -> dic
         except Exception as exc:  # noqa: BLE001 - OAuth 失败时改走 cookie，最后按最近一次失败报错
             failure = exc
             continue
-        return _browse_listing(result, cid, offset, limit, mode)
+        return _browse_listing(result, cid, offset, limit, mode, include_files=include_files)
     if failure is None:
         raise StorageBrowseError('credentials_missing', '尚未配置 115 凭证，请在「设置 → 115 网盘」扫码登录。', 409)
     raise _browse_failure(failure) from failure

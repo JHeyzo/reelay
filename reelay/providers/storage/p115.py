@@ -255,9 +255,57 @@ class P115Storage(ShareStorage):
         described = describe_share(share_fs, parsed, tmdb_ns=tmdb_ns) if tmdb_ns else describe_share(share_fs, parsed)
         return {**described, **extra}
 
-    def browse(self, cid: str, offset: int = 0, limit: int = 100) -> dict[str, Any]:
-        """管理台选目录：列出 cid 下的子目录（分页）与面包屑。"""
-        return browse_dirs(self._auth, cid, offset, limit)
+    def browse(self, cid: str, offset: int = 0, limit: int = 100, *, include_files: bool = False) -> dict[str, Any]:
+        """管理台选目录或浏览网盘：列出 cid 下的子目录（可选附带文件）与面包屑。"""
+        return browse_dirs(self._auth, cid, offset, limit, include_files=include_files)
+
+    def trash_files(self, file_ids: list[str]) -> dict[str, Any]:
+        """安全删除：把指定 115 文件/目录 ID 移入 115 回收站（绝不做永久删除，绝不删除根目录 0）。"""
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw_id in file_ids:
+            sid = str(raw_id or '').strip()
+            if not sid or sid == '0' or not sid.isascii() or not sid.isdecimal():
+                continue
+            if sid not in seen:
+                seen.add(sid)
+                cleaned.append(sid)
+        if not cleaned:
+            return {'trashed': [], 'missing': []}
+        if not self._auth.has_oauth and not self._auth.has_cookie:
+            raise RuntimeError('尚未配置 115 凭证，请在「设置 → 115 网盘」扫码登录。')
+        trashed: list[str] = []
+        missing: list[str] = []
+        chunk_size = 50
+        for i in range(0, len(cleaned), chunk_size):
+            batch = cleaned[i:i + chunk_size]
+            try:
+                self._auth.delete([int(x) for x in batch])
+                trashed.extend(batch)
+            except WriteTargetMissing:
+                # 批量中有个别已被手动删掉：回退逐个执行，精确区分已删与成功移入回收站
+                for fid in batch:
+                    try:
+                        self._auth.delete([int(fid)])
+                        trashed.append(fid)
+                    except WriteTargetMissing:
+                        missing.append(fid)
+        return {'trashed': trashed, 'missing': missing}
+
+    def rename_item(self, file_id: str, new_name: str) -> dict[str, Any]:
+        """重命名指定的 115 文件或目录（不允许修改根目录 0 或包含路径分隔符）。"""
+        sid = str(file_id or '').strip()
+        if not sid or sid == '0' or not sid.isascii() or not sid.isdecimal():
+            raise ValueError('无效的 115 文件或目录 ID')
+        clean_name = str(new_name or '').strip()
+        if not clean_name or len(clean_name) > 255:
+            raise ValueError('新名称不能为空且不能超过 255 个字符')
+        if any(ch in clean_name for ch in ('/', '\\')) or any(ord(ch) < 32 for ch in clean_name):
+            raise ValueError('名称不能包含路径分隔符或控制字符')
+        if not self._auth.has_oauth and not self._auth.has_cookie:
+            raise RuntimeError('尚未配置 115 凭证，请在「设置 → 115 网盘」扫码登录。')
+        self._auth.rename(int(sid), clean_name)
+        return {'id': sid, 'name': clean_name}
 
     def _require_client(self):
         """cookie 客户端；没有 cookie 时抛 RuntimeError（Worker 据 NO_COOKIE 判为鉴权问题并暂停）。"""

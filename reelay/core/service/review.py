@@ -97,6 +97,7 @@ class ReviewMixin(ServiceBase):
                 "organize_error": meta.get("organize", {}).get("error"),
                 "organize_conflict": meta.get("organize", {}).get("pending_conflict"),
                 "transfer_partial": meta.get("storage", {}).get("partial"),
+                "cloud_recheck": self._cloud_recheck_info(ctx),
                 "approval_round": approval_round,
                 "mismatch_reconfirm": mismatch_reconfirm,
                 "unavailable_reconfirm": unavailable_reconfirm,

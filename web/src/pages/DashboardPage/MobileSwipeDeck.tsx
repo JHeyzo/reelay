@@ -186,10 +186,15 @@ export function MobileSwipeDeck({
   }
 
   const manual = item.state === 'need_manual';
+  const recheckActive = Boolean(manual && item.cloud_recheck?.active);
   const ep = episodeLabel(item.season, item.episodes, item.episode_pairs);
   const currentDirLabel = dir || item.save_dir_alias || '自动分类';
   const summaryLine = manual
-    ? (item.explanation?.label || item.organize_error || item.error || '需要人工确认处理方式')
+    ? recheckActive
+      ? item.cloud_recheck?.is_magnet
+        ? `115 磁力云下载蹲守中${item.cloud_recheck.count ? `（已复查 ${item.cloud_recheck.count} 次）` : ''} · 下完自动入库`
+        : `115 后台自动核验中${item.cloud_recheck?.count ? `（已复查 ${item.cloud_recheck.count} 次）` : ''} · 到齐自动入库`
+      : (item.explanation?.label || item.organize_error || item.error || '需要人工确认处理方式')
     : item.advice?.text
       ? `${item.advice.text} · 存至：${currentDirLabel}`
       : `${item.reason || '核对无误可直接入库'} · 存至：${currentDirLabel}`;
@@ -449,10 +454,13 @@ export function MobileSwipeDeck({
               onClick={() => onOpenDetail(item.task_id)}
               className="flex shrink-0 items-center justify-between gap-2 border-t border-border/60 bg-secondary/35 px-4 py-2.5 text-left text-xs hover:bg-secondary/60"
             >
-              <span className={cn('truncate', manual ? 'font-medium text-destructive-ink' : 'text-muted-foreground')}>
+              <span className={cn(
+                'truncate',
+                recheckActive ? 'font-medium text-warning-ink' : manual ? 'font-medium text-destructive-ink' : 'text-muted-foreground',
+              )}>
                 {summaryLine}
               </span>
-              <span className="shrink-0 font-medium text-primary-ink">详情 / 纠错 ›</span>
+              <span className="shrink-0 font-medium text-primary-ink">{recheckActive ? '进度 / 换源 ›' : '详情 / 纠错 ›'}</span>
             </button>
           </div>
         </div>

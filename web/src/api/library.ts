@@ -1,4 +1,4 @@
-import { get, query } from './request';
+import { get, post, query } from './request';
 
 /** 媒体库里的一部作品：同一片名的已入库任务汇总。 */
 export interface ITitleGroup {
@@ -62,7 +62,27 @@ export interface ILibraryParams {
   offset?: number;
 }
 
+export interface ILibraryDeleteReq {
+  title: string;
+  year?: number | null;
+  tmdbid?: number | null;
+  media_type?: string | null;
+  tmdb_kind?: 'movie' | 'tv' | null;
+  season?: number | null;
+  delete_cloud_files?: boolean;
+}
+
+export interface ILibraryDeleteResp {
+  ok: boolean;
+  deleted_tasks: number;
+  updated_tasks: number;
+  trashed_files: number;
+  missing_files: number;
+  cloud_deleted: boolean;
+}
+
 export const libraryApi = {
   list: ({ q, mediaType, sort, source, limit, offset }: ILibraryParams = {}) =>
     get<ILibraryResp>(`library${query({ q, media_type: mediaType, sort, source: source && source !== 'all' ? source : undefined, limit, offset })}`),
+  deleteWork: (body: ILibraryDeleteReq) => post<ILibraryDeleteResp>('library/delete', body, 60_000),
 };

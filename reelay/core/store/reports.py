@@ -32,7 +32,7 @@ class ReportRepository(TaskRepository):
             args.append(media_type)
         # 在 SQLite 里取出需要的子树，不把整份快照读进 Python 解析
         rows = self._conn.execute(
-            "SELECT updated_at, json_extract(snapshot,'$.save_dir_alias') alias, "
+            "SELECT task_id, updated_at, json_extract(snapshot,'$.save_dir_alias') alias, "
             "json_extract(snapshot,'$.parsed') parsed, json_extract(snapshot,'$.meta.storage.landed') landed, "
             "COALESCE(json_extract(snapshot,'$.meta.storage.provider'),"
             " json_extract(snapshot,'$.meta.storage.identity.provider'), 'p115') provider, "
@@ -48,7 +48,7 @@ class ReportRepository(TaskRepository):
 
         out = []
         for r in rows:
-            out.append({"updated_at": r["updated_at"], "save_dir_alias": r["alias"], "parsed": load(r["parsed"]),
+            out.append({"task_id": r["task_id"], "updated_at": r["updated_at"], "save_dir_alias": r["alias"], "parsed": load(r["parsed"]),
                         "meta": {"storage": {"provider": r["provider"], "landed": load(r["landed"]),
                                              "manifest": {"pairs": load(r["pairs"]), "files": load(r["manifest_files"])}},
                                  "tmdb": {"kind": r["tmdb_kind"]} if r["tmdb_kind"] else {},

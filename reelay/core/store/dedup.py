@@ -725,6 +725,93 @@ class DedupRepository(TaskRepository):
                         (DEDUP_EPISODE, ep_key, cur_owner),
                     )
 
+    def purge_done_tasks(self, task_ids: list[str], *, reason: str = "从影库手动删除") -> int:
+        """将指定的已入库任务撤回为 skipped，并清理其资源级/集级去重记录与残留占位。
+
+        保留消息级去重（DEDUP_MESSAGE），避免历史 Telegram 消息被重新拉取，但允许用户通过换源/搜片重新入库。
+        """
+        ids = [str(tid) for tid in dict.fromkeys(task_ids) if tid]
+        if not ids:
+            return 0
+        now = time.time()
+        purged = 0
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            for tid in ids:
+                row = self._conn.execute(
+                    "SELECT state, snapshot FROM tasks WHERE task_id=?", (tid,)
+                ).fetchone()
+                if not row or row["state"] != "done":
+                    continue
+                snapshot = json.loads(row["snapshot"])
+                snapshot["state"] = "skipped"
+                meta = snapshot.setdefault("meta", {})
+                meta["library_deleted"] = {"at": now, "reason": reason}
+                trail = snapshot.setdefault("trail", [])
+                if isinstance(trail, list):
+                    trail.append({"at": now, "msg": reason})
+                self._conn.execute(
+                    "UPDATE tasks SET state='skipped', snapshot=?, error=NULL, updated_at=?, version=version+1 "
+                    "WHERE task_id=?",
+                    (json.dumps(snapshot, ensure_ascii=False), now, tid),
+                )
+                self._conn.execute(
+                    "DELETE FROM dedup WHERE task_id=? AND kind IN (?,?)",
+                    (tid, DEDUP_SHARE, DEDUP_EPISODE),
+                )
+                self._conn.execute("DELETE FROM resource_claims WHERE task_id=?", (tid,))
+                purged += 1
+        return purged
+
+    def mark_done_task_files_removed(
+        self,
+        task_id: str,
+        file_ids: list[str],
+        *,
+        season: int | None = None,
+        reason: str = "从影库按季手动删除",
+    ) -> bool:
+        """针对跨季合集任务仅移除指定文件 ID：将其记入 organize.skipped_ids，并清除该季集级去重记录。"""
+        fids = [str(fid) for fid in dict.fromkeys(file_ids) if fid]
+        if not task_id or not fids:
+            return False
+        now = time.time()
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            row = self._conn.execute(
+                "SELECT state, snapshot FROM tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            if not row or row["state"] != "done":
+                return False
+            snapshot = json.loads(row["snapshot"])
+            meta = snapshot.setdefault("meta", {})
+            org = meta.setdefault("organize", {})
+            skipped = [str(x) for x in (org.get("skipped_ids") or []) if x is not None]
+            for fid in fids:
+                if fid not in skipped:
+                    skipped.append(fid)
+            org["skipped_ids"] = skipped
+            trail = snapshot.setdefault("trail", [])
+            if isinstance(trail, list):
+                trail.append({"at": now, "msg": reason})
+            self._conn.execute(
+                "UPDATE tasks SET snapshot=?, updated_at=?, version=version+1 WHERE task_id=?",
+                (json.dumps(snapshot, ensure_ascii=False), now, task_id),
+            )
+            if season is not None:
+                rows = self._conn.execute(
+                    "SELECT key FROM dedup WHERE task_id=? AND kind=?",
+                    (task_id, DEDUP_EPISODE),
+                ).fetchall()
+                for drow in rows:
+                    found = split_episode_key(strip_target_prefix(drow["key"]))
+                    if found and found[1] == season:
+                        self._conn.execute(
+                            "DELETE FROM dedup WHERE kind=? AND key=? AND task_id=?",
+                            (DEDUP_EPISODE, drow["key"], task_id),
+                        )
+        return True
+
     def prune_message_keys(self, before: float) -> int:
         """删除这之前记下、任务也已被清理的消息级去重记录（资源级与内容级去重永久保留）。
 

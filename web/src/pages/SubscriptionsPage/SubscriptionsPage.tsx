@@ -4,6 +4,7 @@ import {
 import { useId, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
+import { libraryApi } from '@/api/library';
 import { subscriptionApi, type IIgnoredWork, type IResolveResp, type IShowCandidate, type ISubscription } from '@/api/subscriptions';
 import { SideBackdrop } from '@/components/app/Backdrop';
 import { EpisodeProgress } from '@/components/app/EpisodeProgress';
@@ -18,7 +19,9 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAsync } from '@/hooks/useAsync';
+import { refreshDashboard } from '@/hooks/useDashboard';
 import { toneWash, usePosterTone } from '@/hooks/usePosterTone';
+import { confirmDialog } from '@/lib/confirm';
 import { compactEpisodes } from '@/lib/format';
 import { MEDIA_TYPE_LABELS } from '@/lib/status';
 import { announceSubscription } from '@/lib/subscriptions';
@@ -90,8 +93,8 @@ function formatWatchedDetail(item: ISubscription): string | null {
 }
 
 /** 单部追剧胶片目录行：左侧 3px 状态条 + 52px 海报 + 衬线片名与 35mm 季集收录连续轨。 */
-function SubscriptionRow({ item, busy, onRemove, onReopen, onToggleWatched }: {
-  item: ISubscription; busy: boolean; onRemove: () => void; onReopen: () => void; onToggleWatched?: () => void;
+function SubscriptionRow({ item, busy, onRemove, onReopen, onToggleWatched, onCleanCloud }: {
+  item: ISubscription; busy: boolean; onRemove: () => void; onReopen: () => void; onToggleWatched?: () => void; onCleanCloud?: () => void;
 }) {
   const finished = item.finished;
   const watched = item.watched;
@@ -150,6 +153,19 @@ function SubscriptionRow({ item, busy, onRemove, onReopen, onToggleWatched }: {
           </div>
 
           <div className="-mr-1.5 -mt-1 flex shrink-0 items-center gap-1">
+            {finished && onCleanCloud ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={onCleanCloud}
+                className="border-destructive/35 text-destructive-ink not-disabled:hover:bg-destructive/12 not-disabled:hover:text-destructive-ink"
+                title="将该季在 Reelay 中入库的 115 文件移入回收站并清除去重记录"
+              >
+                <Trash2 className="size-3.5" />
+                <span className="max-sm:hidden">清理网盘</span>
+              </Button>
+            ) : null}
             {finished && onToggleWatched ? (
               <Button
                 variant="outline"
@@ -173,10 +189,10 @@ function SubscriptionRow({ item, busy, onRemove, onReopen, onToggleWatched }: {
               disabled={busy}
               onClick={onRemove}
               aria-label={`删除订阅《${item.title}》`}
-              title={finished ? '删除订阅' : '取消订阅'}
-              className="size-9 shrink-0 text-destructive-ink/80 not-disabled:hover:bg-destructive/12 not-disabled:hover:text-destructive-ink sm:size-8"
+              title={finished ? '删除订阅记录' : '取消订阅'}
+              className="size-9 shrink-0 text-muted-foreground not-disabled:hover:bg-destructive/12 not-disabled:hover:text-destructive-ink sm:size-8"
             >
-              <Trash2 />
+              <X />
             </Button>
           </div>
         </div>
@@ -374,6 +390,34 @@ export default function SubscriptionsPage() {
       '操作失败',
     );
   };
+  const cleanCloud = async (item: ISubscription) => {
+    const ok = await confirmDialog({
+      title: `清理《${item.title}》第 ${item.season} 季的 115 文件？`,
+      description: '将把该季在 Reelay 中入库的精确网盘文件移入 115 回收站（可从 115 回收站恢复），并清除本地影库与去重记录。',
+      confirmText: '移入 115 回收站',
+      destructive: true,
+    });
+    if (!ok) return;
+    const key = subKey(item);
+    setBusyKeys((prev) => new Set(prev).add(key));
+    try {
+      const res = await libraryApi.deleteWork({
+        title: item.title,
+        tmdbid: item.tmdbid,
+        media_type: 'tv',
+        tmdb_kind: 'tv',
+        season: item.season,
+        delete_cloud_files: true,
+      });
+      toast.success(`已清理《${item.title}》第 ${item.season} 季，${res.trashed_files} 个文件已移入 115 回收站`);
+      void refreshDashboard();
+      load();
+    } catch (e) {
+      toast.error(errorMessage(e, '清理网盘文件失败'));
+    } finally {
+      setBusyKeys((prev) => { const next = new Set(prev); next.delete(key); return next; });
+    }
+  };
   const syncWatched = async () => {
     setSyncingWatched(true);
     try {
@@ -422,6 +466,7 @@ export default function SubscriptionsPage() {
       onRemove={() => void remove(item)}
       onReopen={() => void reopen(item)}
       onToggleWatched={() => void toggleWatched(item)}
+      onCleanCloud={() => void cleanCloud(item)}
     />
   );
 

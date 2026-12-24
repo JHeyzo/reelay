@@ -6,8 +6,18 @@ export interface IDirItem {
   name: string;
 }
 
+export interface IStorageFileItem {
+  id: string;
+  name: string;
+  pid?: string;
+  size: number;
+  time?: number | null;
+}
+
 export interface IDirListing {
   items: IDirItem[];
+  /** 仅当 includeFiles=true 时返回当前目录下的文件列表。 */
+  files?: IStorageFileItem[];
   /** 从根目录到当前目录的路径，含根目录本身（id 为 0）。 */
   path: IDirItem[];
   next_offset: number | null;
@@ -54,7 +64,10 @@ const qrBase = (mode: QrMode) => (mode === 'cookie' ? 'auth115/cookie/qr' : 'aut
 
 export const storageApi = {
   // 列目录/探活/写 Cookie 可能触发 115 串行请求，给 60s；扫码状态是 ~30s 长轮询（后端读超时 45s），给 65s。
-  dirs: (cid: string, offset = 0) => get<IDirListing>(`storage/dirs${query({ cid, offset })}`, 60_000),
+  dirs: (cid: string, offset = 0, includeFiles = false) =>
+    get<IDirListing>(`storage/dirs${query({ cid, offset, include_files: includeFiles ? 'true' : undefined })}`, 60_000),
+  rename: (id: string, name: string) => post<{ id: string; name: string }>('storage/rename', { id, name }, 60_000),
+  trash: (ids: string[]) => post<{ trashed: string[]; missing: string[] }>('storage/trash', { ids }, 60_000),
   auth115Status: () => get<IAuth115Status>('auth115/status'),
   auth115Ping: () => post<{ cookie: string; oauth: string; status: IAuth115Status }>('auth115/ping', undefined, 60_000),
   auth115SetCookie: (cookies: string) => put<{ ok: boolean; state: string }>('auth115/cookie', { cookies }, 60_000),

@@ -44,11 +44,14 @@ POLL_INTERVAL = 1.0
 # 需要网盘凭证的阶段；鉴权不可用时暂停领取
 STORAGE_STATES = (TaskState.QUEUED, TaskState.STORED)
 # 转存结果待核验的任务：首次在转为待人工 5 分钟后自动复查，之后间隔翻倍（最长 1 小时），持续 24 小时
+# 磁力云下载节奏不同：2 分钟后即开始首次蹲守，且连续 5 次无变化才发早期提醒（避免慢种刚起速就误报）
 RECHECK_FIRST_SEC = 300
+RECHECK_MAGNET_FIRST_SEC = 120
 RECHECK_MAX_INTERVAL_SEC = 3600
 RECHECK_WINDOW_SEC = 86400
 # 只到了一部分、连续这么多次复查到达数都没变：多半不会再到，不等 24 小时，提前提醒
 RECHECK_STABLE_TIMES = 3
+RECHECK_MAGNET_STABLE_TIMES = 5
 RECHECK_SCAN_SEC = 60
 RECHECK_BATCH = 100  # 每轮最多复查多少个到期的任务（最早到期的先查），其余下一轮
 # 自动重试的等待（秒），按第几次失败取：115 或网络抖动常持续几十秒到几分钟，退避要覆盖这个量级；
@@ -545,13 +548,23 @@ class Worker:
         """
         now = time.time() if now is None else now
         queued = 0
-        for row, ctx in self.store.transfers_to_recheck(now, RECHECK_FIRST_SEC, RECHECK_BATCH):
+        for row, ctx in self.store.transfers_to_recheck(
+            now, RECHECK_FIRST_SEC, RECHECK_BATCH, magnet_first_after=RECHECK_MAGNET_FIRST_SEC,
+        ):
             ns = ctx.ns("storage")
+            manifest = ns.get("manifest") or {}
+            is_magnet = manifest.get("cloud_kind") == "magnet"
+            first_sec = RECHECK_MAGNET_FIRST_SEC if is_magnet else RECHECK_FIRST_SEC
+            stable_limit = RECHECK_MAGNET_STABLE_TIMES if is_magnet else RECHECK_STABLE_TIMES
             record = ns.get("auto_recheck") or {}
             since = record.get("since", row["updated_at"])
             if now - since > RECHECK_WINDOW_SEC:
                 ns["auto_recheck"] = {**record, "since": since, "gave_up": True}
-                ctx.log("24 小时内自动复查都没有核验通过，停止自动复查，请到网盘确认后处理")
+                ctx.log(
+                    "24 小时内 115 磁力云下载仍未完成（疑似死种或无速度），已停止自动蹲守，可「换源重搜」或「放弃并删除」"
+                    if is_magnet
+                    else "24 小时内自动复查都没有核验通过，停止自动复查，请到网盘确认后处理"
+                )
                 log.warning("任务 %s 自动复查 24 小时仍未核验通过，留给人工处理", ctx.task_id)
                 if not record.get("notified"):
                     await self.pipeline.notify_uncertain(ctx)  # 复查期间没有提醒过，现在才通知
@@ -562,16 +575,20 @@ class Worker:
                 stable = record.get("stable", 0) + 1 if record.get("result") == result else 1
                 record = {**record, "since": since, "result": result, "stable": stable}
                 ns["auto_recheck"] = record
-            if not record.get("notified") and record["stable"] >= RECHECK_STABLE_TIMES:
+            if not record.get("notified") and record["stable"] >= stable_limit:
                 ns["auto_recheck"] = {**record, "notified": True}
-                ctx.log(f"连续 {record['stable']} 次核验结果都没有变化，先提醒你处理，后台仍继续复查")
+                ctx.log(
+                    f"磁力云下载连续 {record['stable']} 次进度无变化，先提醒你（可换源重搜），后台仍继续蹲守"
+                    if is_magnet
+                    else f"连续 {record['stable']} 次核验结果都没有变化，先提醒你处理，后台仍继续复查"
+                )
                 log.info("任务 %s 转存连续 %d 次核验结果没有变化，提前提醒：%s", ctx.task_id, record["stable"], result)
                 await self.pipeline.notify_uncertain(ctx)
                 self._save_recheck(ctx, error=row["error"])
                 continue
             count = record.get("count", 0) + 1
             ns["auto_recheck"] = {**record, "since": since, "count": count,
-                                  "next_at": now + min(RECHECK_FIRST_SEC * 2 ** count, RECHECK_MAX_INTERVAL_SEC)}
+                                  "next_at": now + min(first_sec * 2 ** (count - 1), RECHECK_MAX_INTERVAL_SEC)}
             ns["auto_recheck_run"] = True
             ctx.state = TaskState.QUEUED
             ctx.log(f"自动只读核验转存（第 {count} 次），不重发转存请求")

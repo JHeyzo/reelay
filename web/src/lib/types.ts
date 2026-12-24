@@ -228,6 +228,8 @@ export interface IInboxItem {
   organize_conflict: IOrganizeConflict | null;
   /** 转存只到了一部分（到的都对得上清单）：已到几个、缺哪些文件。 */
   transfer_partial: ITransferPartial | null;
+  /** 115 云下载 / 转存落盘的后台自动蹲守状态。 */
+  cloud_recheck?: ICloudRecheck | null;
   /** 以下只在待确认（pending_approval）里返回。 */
   release?: IRelease;
   /** 版本信息的中文标签，如 ["简体中字", "内封字幕", "杜比视界"]。 */
@@ -319,6 +321,8 @@ export interface ITaskDetail extends ITaskSummary {
   context: ITaskContext;
   auto_dir?: string | null;
   auto_path?: string | null;
+  /** 115 云下载 / 转存落盘的后台自动蹲守状态。 */
+  cloud_recheck?: ICloudRecheck | null;
   /** 失败或待人工任务的原因与建议操作。 */
   explanation?: IExplanation | null;
   actions: TaskActionName[];
@@ -384,4 +388,15 @@ export interface ITransferPartial {
   landed: number;
   expected: number;
   missing: string[];
+}
+
+export interface ICloudRecheck {
+  active: boolean;
+  is_magnet: boolean;
+  cloud_kind: string;
+  count: number;
+  next_at?: number | null;
+  since?: number | null;
+  gave_up: boolean;
+  notified: boolean;
 }

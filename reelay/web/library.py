@@ -8,8 +8,21 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
+from pydantic import BaseModel
+
+from ..core.service import ConflictError, NotFoundError
 
 MAX_ARTWORK_BYTES = 20 * 1024 * 1024
+
+
+class LibraryDeleteRequest(BaseModel):
+    title: str
+    year: int | None = None
+    tmdbid: int | None = None
+    media_type: str | None = None
+    tmdb_kind: str | None = None
+    season: int | None = None
+    delete_cloud_files: bool = True
 
 
 def _matches_magic(data: bytes, mime: str) -> bool:
@@ -82,6 +95,26 @@ def router(service) -> APIRouter:
         """已入库作品，按作品汇总后返回，与 MCP 的 search_library 同一套汇总。不带 limit 时返回全部；
         管理台带 limit/offset 分页读取（total_groups 是全部匹配的作品数）。"""
         return service.library(query=q, media_type=media_type, sort=sort, source=source, limit=limit, offset=offset)
+
+    @api.post("/api/library/delete")
+    async def delete_library_work(req: LibraryDeleteRequest):
+        """安全删除入库错误的影视记录，并默认把对应网盘文件移入 115 回收站。"""
+        try:
+            return await service.delete_library_work(
+                title=req.title,
+                year=req.year,
+                tmdbid=req.tmdbid,
+                media_type=req.media_type,
+                tmdb_kind=req.tmdb_kind,
+                season=req.season,
+                delete_cloud_files=req.delete_cloud_files,
+            )
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        except ConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
 
     @api.get("/api/library/artwork/{token}")
     async def artwork(token: str):

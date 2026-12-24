@@ -115,6 +115,30 @@ class ServiceBase:
         if ctx.state in _BUSY:
             raise ConflictError("排队中、执行中或已完成任务不能修改")
 
+    @staticmethod
+    def _cloud_recheck_info(ctx: PipelineContext | None) -> dict[str, Any] | None:
+        """返回处于 115 后台自动复查/云下载蹲守状态任务的摘要，便于界面展示友好进度与换源引导。"""
+        if ctx is None or ctx.state != TaskState.NEED_MANUAL:
+            return None
+        storage = ctx.meta.get("storage") or {}
+        if storage.get("phase") != "receiving" or not storage.get("manifest"):
+            return None
+        manifest = storage.get("manifest") or {}
+        rec = storage.get("auto_recheck") or {}
+        cloud_kind = str(manifest.get("cloud_kind") or "")
+        is_magnet = cloud_kind == "magnet"
+        gave_up = bool(rec.get("gave_up"))
+        return {
+            "active": not gave_up,
+            "is_magnet": is_magnet,
+            "cloud_kind": cloud_kind or ("share" if (ctx.parsed and ctx.parsed.share_code) else "cloud"),
+            "count": int(rec.get("count") or 0),
+            "next_at": rec.get("next_at"),
+            "since": rec.get("since"),
+            "gave_up": gave_up,
+            "notified": bool(rec.get("notified")),
+        }
+
     def _update(self, ctx: PipelineContext, *, expected: TaskState,
                 reset_retries: bool = False) -> None:
         try:

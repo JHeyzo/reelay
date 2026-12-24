@@ -552,9 +552,9 @@ export const Layout = () => {
         initialQuery={submitReq.query ?? ''}
       />
       <Toaster
-        position={pullEnabled ? 'bottom-center' : 'bottom-right'}
-        offset={pullEnabled ? { bottom: 'calc(5.25rem + env(safe-area-inset-bottom))' } : { bottom: 20, right: 24 }}
-        mobileOffset={{ bottom: 'calc(5.25rem + env(safe-area-inset-bottom))', left: 12, right: 12 }}
+        position={pullEnabled ? 'top-center' : 'bottom-right'}
+        offset={pullEnabled ? { top: 'calc(3.5rem + env(safe-area-inset-top))' } : { bottom: 20, right: 24 }}
+        mobileOffset={{ top: 'calc(3.5rem + env(safe-area-inset-top))', left: 12, right: 12 }}
         closeButton
       />
       <ConfirmHost />

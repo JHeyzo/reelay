@@ -1,4 +1,4 @@
-import { FolderTree, LayoutGrid, LibraryBig, List, Search } from 'lucide-react';
+import { FolderTree, LayoutGrid, LibraryBig, List, Loader2, Search, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { libraryApi, type ILibraryResp, type ITitleGroup, type LibrarySourceFilter } from '@/api/library';
@@ -15,7 +15,9 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAsync } from '@/hooks/useAsync';
+import { refreshDashboard } from '@/hooks/useDashboard';
 import { useDebounced } from '@/hooks/useDebounced';
+import { confirmDialog } from '@/lib/confirm';
 import { compactEpisodes, fullTime, mediaTypeLabel, relativeTime, seasonsLabel } from '@/lib/format';
 import { appendLibraryPage, initLibraryPages, LIBRARY_PAGE_SIZE, type LibraryPageState } from '@/lib/libraryPaging';
 import { MEDIA_TYPE_LABELS } from '@/lib/status';
@@ -103,14 +105,80 @@ function summary(group: ITitleGroup): string {
   return [group.year, eps ? `${eps} 集` : ''].filter(Boolean).join(' · ');
 }
 
-function GroupSheet({ group, onClose }: { group: ITitleGroup | null; onClose: () => void }) {
+function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; onClose: () => void; onDeleted: () => void }) {
+  const [deleting, setDeleting] = useState<'cloud' | 'local' | null>(null);
+  const canDelete = Boolean(group && group.source !== 'local');
+
+  const handleDelete = async (deleteCloudFiles: boolean) => {
+    if (!group || deleting) return;
+    const ok = await confirmDialog({
+      title: deleteCloudFiles ? `删除《${group.title}》并移入 115 回收站？` : `仅清除《${group.title}》的本地入库记录？`,
+      description: deleteCloudFiles
+        ? '将把 Reelay 记录中该作品对应的网盘文件移入 115 回收站（可从 115 回收站恢复），并清除本地影库与去重记录，之后可重新搜索入库。'
+        : '保留 115 网盘里的文件不动，只清除 Reelay 的本地影库与去重记录。',
+      confirmText: deleteCloudFiles ? '移入回收站并清除' : '仅清除记录',
+      destructive: true,
+    });
+    if (!ok) return;
+    setDeleting(deleteCloudFiles ? 'cloud' : 'local');
+    try {
+      const res = await libraryApi.deleteWork({
+        title: group.title,
+        year: group.year,
+        tmdbid: group.tmdbid,
+        media_type: group.media_type,
+        tmdb_kind: group.tmdb_kind,
+        delete_cloud_files: deleteCloudFiles,
+      });
+      toast.success(
+        deleteCloudFiles
+          ? `已清除《${group.title}》入库记录，${res.trashed_files} 个文件已移入 115 回收站`
+          : `已清除《${group.title}》的本地入库记录`,
+      );
+      void refreshDashboard();
+      onDeleted();
+      onClose();
+    } catch (err) {
+      toast.error(errorMessage(err, '删除入库记录失败'));
+    } finally {
+      setDeleting(null);
+    }
+  };
+
+  const footer = canDelete ? (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <Button
+        variant="ghost"
+        size="sm"
+        disabled={deleting !== null}
+        onClick={() => void handleDelete(false)}
+        className="text-muted-foreground hover:text-foreground"
+        title="保留网盘文件，仅清除 Reelay 的入库与去重记录"
+      >
+        {deleting === 'local' ? <Loader2 className="animate-spin" /> : null}
+        仅清本地记录
+      </Button>
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={deleting !== null}
+        onClick={() => void handleDelete(true)}
+        className="border-destructive/40 text-destructive-ink not-disabled:hover:bg-destructive/12 not-disabled:hover:text-destructive-ink"
+      >
+        {deleting === 'cloud' ? <Loader2 className="animate-spin" /> : <Trash2 />}
+        删除入库（移入 115 回收站）
+      </Button>
+    </div>
+  ) : null;
+
   return (
     <Sheet
       open={group !== null}
-      onOpenChange={(open) => { if (!open) onClose(); }}
+      onOpenChange={(open) => { if (!open && deleting === null) onClose(); }}
       title={group?.title ?? ''}
       description={group ? `${mediaTypeLabel(group.media_type)}${group.year ? ` · ${group.year}` : ''}` : undefined}
       backdrop={group?.backdrop_path}
+      footer={footer}
     >
       {group ? (
         <div className="space-y-6">
@@ -336,7 +404,14 @@ export default function LibraryPage() {
         </div>
       ) : null}
 
-      <GroupSheet group={open} onClose={() => setOpen(null)} />
+      <GroupSheet
+        group={open}
+        onClose={() => setOpen(null)}
+        onDeleted={() => {
+          setPagedState(null);
+          library.reload();
+        }}
+      />
     </Page>
   );
 }
