@@ -550,6 +550,7 @@ export const Layout = () => {
         initialTab={submitReq.tab ?? 'search'}
         initialSource={submitReq.source}
         initialQuery={submitReq.query ?? ''}
+        ownedEpisodes={submitReq.ownedEpisodes}
       />
       <Toaster
         position={pullEnabled ? 'top-center' : 'bottom-right'}

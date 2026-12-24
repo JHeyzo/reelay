@@ -21,6 +21,8 @@ import { Input } from '@/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { refreshDashboard } from '@/hooks/useDashboard';
+import { compactEpisodes } from '@/lib/format';
+import type { SubmitDialogOwnedEpisodes } from '@/lib/submitDialog';
 import type { ITaskDetail } from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
 
@@ -56,6 +58,7 @@ interface SubmitLinkDialogProps {
   initialTab?: 'search' | 'paste' | 'yysub';
   initialSource?: MediaSearchSource;
   initialQuery?: string;
+  ownedEpisodes?: SubmitDialogOwnedEpisodes;
   onSubmitted?: (task: ITaskDetail) => void;
 }
 
@@ -67,6 +70,7 @@ export function SubmitLinkDialog({
   initialTab = 'search',
   initialSource,
   initialQuery = '',
+  ownedEpisodes,
   onSubmitted,
 }: SubmitLinkDialogProps) {
   const navigate = useNavigate();
@@ -237,11 +241,54 @@ export function SubmitLinkDialog({
     });
   }, [resource, season, resFilter]);
 
+  const isOwnedEpisode = (item: IMediaResource['items'][number]): boolean => {
+    if (!ownedEpisodes?.pairs.length || item.episode == null) return false;
+    return ownedEpisodes.pairs.some(([s, ep]) => {
+      if (ep !== item.episode) return false;
+      return s === null || item.season === null || s === item.season;
+    });
+  };
+
+  const ownedSummary = useMemo(() => {
+    if (!ownedEpisodes?.pairs.length) return '';
+    const bySeason = new Map<number | null, number[]>();
+    for (const [s, ep] of ownedEpisodes.pairs) {
+      bySeason.set(s, [...(bySeason.get(s) ?? []), ep]);
+    }
+    const parts = [...bySeason]
+      .sort((a, b) => (a[0] ?? 0) - (b[0] ?? 0))
+      .map(([s, eps]) => {
+        const sorted = [...new Set(eps)].sort((a, b) => a - b);
+        const prefix = s !== null ? `S${String(s).padStart(2, '0')} ` : '';
+        return `${prefix}${compactEpisodes(sorted, 8)}`;
+      });
+    return parts.join(' · ');
+  }, [ownedEpisodes]);
+
+  const missingVisibleIds = useMemo(
+    () => visibleItems.filter((it) => !isOwnedEpisode(it)).map((it) => it.item_id),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [visibleItems, ownedEpisodes],
+  );
+  const ownedVisibleCount = visibleItems.length - missingVisibleIds.length;
+
   const togglePick = (id: string) => {
     setPicked((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
+      return next;
+    });
+  };
+
+  const pickMissingVisible = () => {
+    if (!missingVisibleIds.length) return;
+    setPicked((prev) => {
+      const next = new Set(prev);
+      for (const it of visibleItems) {
+        if (isOwnedEpisode(it)) next.delete(it.item_id);
+        else next.add(it.item_id);
+      }
       return next;
     });
   };
@@ -363,6 +410,15 @@ export function SubmitLinkDialog({
               粘贴链接
             </TabsTrigger>
           </TabsList>
+
+          {ownedEpisodes && ownedSummary ? (
+            <div className="mt-2.5 rounded-lg border border-primary/25 bg-primary/8 px-3 py-2 text-xs leading-5 text-foreground/90">
+              <span className="font-semibold text-primary-ink">影库补集模式</span>
+              <span className="text-muted-foreground"> · 《{ownedEpisodes.title}》已收录：</span>
+              <span className="font-mono font-medium">{ownedSummary}</span>
+              <span className="text-muted-foreground">（也可切「粘贴链接」直接补链接）</span>
+            </div>
+          ) : null}
 
           {/* Tab 1: 统一双源聚合搜片 */}
           <TabsContent value="search" className="mt-3 flex min-h-0 flex-1 flex-col gap-3">
@@ -533,9 +589,16 @@ export function SubmitLinkDialog({
                       ) : null}
                     </div>
                   </div>
-                  <Button type="button" variant="outline" size="sm" onClick={togglePickAllVisible} disabled={!visibleItems.length}>
-                    {allVisiblePicked ? '取消全选' : `全选 (${visibleItems.length})`}
-                  </Button>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {ownedVisibleCount > 0 && missingVisibleIds.length > 0 ? (
+                      <Button type="button" variant="default" size="sm" onClick={pickMissingVisible}>
+                        只选未入库 ({missingVisibleIds.length})
+                      </Button>
+                    ) : null}
+                    <Button type="button" variant="outline" size="sm" onClick={togglePickAllVisible} disabled={!visibleItems.length}>
+                      {allVisiblePicked ? '取消全选' : `全选 (${visibleItems.length})`}
+                    </Button>
+                  </div>
                 </div>
 
                 {/* 统一选季 + 画质筛选胶囊 */}
@@ -603,6 +666,7 @@ export function SubmitLinkDialog({
                     <div className="space-y-1">
                       {visibleItems.map((item) => {
                         const checked = picked.has(item.item_id);
+                        const owned = isOwnedEpisode(item);
                         return (
                           <button
                             key={item.item_id}
@@ -611,6 +675,7 @@ export function SubmitLinkDialog({
                             className={cn(
                               'press flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors',
                               checked ? 'bg-primary/12 ring-1 ring-primary/35' : 'hover:bg-accent/70',
+                              owned && !checked && 'opacity-70',
                             )}
                           >
                             {checked ? (
@@ -630,6 +695,11 @@ export function SubmitLinkDialog({
                                   <span className="rounded bg-secondary px-1.5 py-0.5 text-[10.5px]">{item.raw_format}</span>
                                 ) : null}
                                 {item.episode != null ? <span>E{String(item.episode).padStart(2, '0')}</span> : null}
+                                {owned ? (
+                                  <span className="rounded bg-success/15 px-1.5 py-0.5 font-sans text-[10.5px] font-semibold text-success-ink">
+                                    已入库
+                                  </span>
+                                ) : null}
                                 {item.size ? <span>{item.size}</span> : null}
                                 {item.has_magnet ? <span className="text-success-ink">磁力</span> : null}
                                 {!item.has_magnet && item.has_ed2k ? <span className="text-info-ink">电驴</span> : null}

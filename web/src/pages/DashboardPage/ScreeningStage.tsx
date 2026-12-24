@@ -1,5 +1,5 @@
 import {
-  AlertTriangle, ArrowRight, Ban, BellPlus, Check, CheckCircle2, FolderTree, Loader2, ShieldCheck, SlidersHorizontal, Star, Trash2, X,
+  AlertTriangle, ArrowRight, Ban, BellPlus, Check, CheckCircle2, FolderTree, Loader2, Search, ShieldCheck, SlidersHorizontal, Star, Trash2, X,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { ISubscription } from '@/api/subscriptions';
@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button';
 import { confirmAbandon, type ConflictChoice } from '@/lib/conflict';
 import { compactEpisodes, episodeLabel, fullTime, mediaTypeLabel, rawSourceTitle, relativeTime } from '@/lib/format';
 import { CONFIDENCE_CAP_LABELS, connectionMeta, modeLabels, workerStatus as workerStatusOf } from '@/lib/status';
+import { openSubmitDialog } from '@/lib/submitDialog';
 import { allows, type PostedAction } from '@/lib/taskActions';
 import type { IDashboard, IInboxItem, TaskActionName } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -368,6 +369,18 @@ export function ScreeningStage({
                 <Button size="default" variant="outline" disabled={busy} onClick={onOpenDetail}>
                   <SlidersHorizontal className="size-3.5" />
                   <span>{can('correct') ? '修正 / 详情' : '详情'}</span>
+                </Button>
+              ) : null}
+              {item.title?.trim() ? (
+                <Button
+                  size="default"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => openSubmitDialog({ tab: 'search', source: 'all', query: item.title!.trim() })}
+                  title="按片名在 BT影视 / YYSUB 重新搜索其他版本，选好直通 115"
+                >
+                  <Search className="size-3.5" />
+                  <span>换源重搜</span>
                 </Button>
               ) : null}
               {can('subscribe') ? (

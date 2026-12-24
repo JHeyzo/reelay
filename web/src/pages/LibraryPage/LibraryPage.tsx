@@ -1,7 +1,8 @@
-import { FolderTree, LayoutGrid, LibraryBig, List, Loader2, Search, Trash2 } from 'lucide-react';
+import { BellPlus, FolderTree, LayoutGrid, LibraryBig, List, Loader2, Plus, Search, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { libraryApi, type ILibraryResp, type ITitleGroup, type LibrarySourceFilter } from '@/api/library';
+import { subscriptionApi } from '@/api/subscriptions';
 import { EmptyState } from '@/components/app/EmptyState';
 import { ErrorState } from '@/components/app/ErrorState';
 import { MediaCover } from '@/components/app/MediaCover';
@@ -21,6 +22,8 @@ import { confirmDialog } from '@/lib/confirm';
 import { compactEpisodes, fullTime, mediaTypeLabel, relativeTime, seasonsLabel } from '@/lib/format';
 import { appendLibraryPage, initLibraryPages, LIBRARY_PAGE_SIZE, type LibraryPageState } from '@/lib/libraryPaging';
 import { MEDIA_TYPE_LABELS } from '@/lib/status';
+import { openSubmitDialog } from '@/lib/submitDialog';
+import { announceSubscription } from '@/lib/subscriptions';
 import { cn, errorMessage } from '@/lib/utils';
 
 type Sort = 'recent' | 'title' | 'size';
@@ -107,7 +110,44 @@ function summary(group: ITitleGroup): string {
 
 function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; onClose: () => void; onDeleted: () => void }) {
   const [deleting, setDeleting] = useState<'cloud' | 'local' | null>(null);
+  const [subscribing, setSubscribing] = useState(false);
   const canDelete = Boolean(group && group.source !== 'local');
+  const isSeries = Boolean(group && group.media_type !== 'movie' && group.tmdb_kind !== 'movie');
+
+  const openAddEpisodes = () => {
+    if (!group) return;
+    const pairs: Array<[number | null, number]> = group.episode_pairs?.length
+      ? group.episode_pairs.map(([s, ep]) => [s, ep])
+      : group.episodes.map((ep) => [null, ep]);
+    onClose();
+    openSubmitDialog({
+      tab: 'search',
+      source: 'all',
+      query: group.title,
+      ownedEpisodes: { title: group.title, pairs },
+    });
+  };
+
+  const handleSubscribe = async () => {
+    if (!group || subscribing) return;
+    const latestSeason = group.episode_pairs?.length
+      ? Math.max(...group.episode_pairs.map(([s]) => s))
+      : 1;
+    setSubscribing(true);
+    try {
+      const res = await subscriptionApi.add({
+        title: group.title,
+        season: latestSeason,
+        tmdbid: group.tmdbid,
+      });
+      announceSubscription(res.subscription, res.pending);
+      void refreshDashboard();
+    } catch (err) {
+      toast.error(errorMessage(err, '加入追剧失败'));
+    } finally {
+      setSubscribing(false);
+    }
+  };
 
   const handleDelete = async (deleteCloudFiles: boolean) => {
     if (!group || deleting) return;
@@ -145,36 +185,64 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
     }
   };
 
-  const footer = canDelete ? (
+  const footer = (canDelete || isSeries) ? (
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <Button
-        variant="ghost"
-        size="sm"
-        disabled={deleting !== null}
-        onClick={() => void handleDelete(false)}
-        className="text-muted-foreground hover:text-foreground"
-        title="保留网盘文件，仅清除 Reelay 的入库与去重记录"
-      >
-        {deleting === 'local' ? <Loader2 className="animate-spin" /> : null}
-        仅清本地记录
-      </Button>
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={deleting !== null}
-        onClick={() => void handleDelete(true)}
-        className="border-destructive/40 text-destructive-ink not-disabled:hover:bg-destructive/12 not-disabled:hover:text-destructive-ink"
-      >
-        {deleting === 'cloud' ? <Loader2 className="animate-spin" /> : <Trash2 />}
-        删除入库（移入 115 回收站）
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        {isSeries ? (
+          <Button
+            size="sm"
+            disabled={deleting !== null || subscribing}
+            onClick={openAddEpisodes}
+            title="搜索 BT影视 / YYSUB 或粘贴链接，给这部剧补齐缺失集数"
+          >
+            <Plus />加集数 / 补集
+          </Button>
+        ) : null}
+        {isSeries ? (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={deleting !== null || subscribing}
+            onClick={() => void handleSubscribe()}
+            title="加入追剧订阅，后续自动检测缺集并转存新集"
+          >
+            {subscribing ? <Loader2 className="animate-spin" /> : <BellPlus />}
+            追这部剧
+          </Button>
+        ) : null}
+      </div>
+      {canDelete ? (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={deleting !== null || subscribing}
+            onClick={() => void handleDelete(false)}
+            className="text-muted-foreground hover:text-foreground"
+            title="保留网盘文件，仅清除 Reelay 的入库与去重记录"
+          >
+            {deleting === 'local' ? <Loader2 className="animate-spin" /> : null}
+            仅清记录
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={deleting !== null || subscribing}
+            onClick={() => void handleDelete(true)}
+            className="border-destructive/40 text-destructive-ink not-disabled:hover:bg-destructive/12 not-disabled:hover:text-destructive-ink"
+          >
+            {deleting === 'cloud' ? <Loader2 className="animate-spin" /> : <Trash2 />}
+            删除入库
+          </Button>
+        </div>
+      ) : null}
     </div>
   ) : null;
 
   return (
     <Sheet
       open={group !== null}
-      onOpenChange={(open) => { if (!open && deleting === null) onClose(); }}
+      onOpenChange={(open) => { if (!open && deleting === null && !subscribing) onClose(); }}
       title={group?.title ?? ''}
       description={group ? `${mediaTypeLabel(group.media_type)}${group.year ? ` · ${group.year}` : ''}` : undefined}
       backdrop={group?.backdrop_path}
@@ -209,23 +277,34 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
               ))}
             </div>
           ) : null}
-          {group.media_type !== 'movie' && group.episodes.length ? (
+          {isSeries ? (
             <section className="space-y-2">
-              <h3 className="text-[13px] font-semibold">已收录 {episodeCount(group)} 集</h3>
-              {seasonGroups(group).map(([season, eps]) => (
-                <div key={season ?? 'all'} className="flex items-start gap-2">
-                  {season !== null ? (
-                    <span className="w-9 shrink-0 pt-0.5 text-xs font-medium tabular-nums text-muted-foreground">S{String(season).padStart(2, '0')}</span>
-                  ) : null}
-                  <div className="flex flex-wrap gap-1.5">
-                    {eps.map((ep) => (
-                      <span key={ep} className="min-w-9 rounded-md bg-primary/10 px-1.5 py-0.5 text-center text-xs font-medium tabular-nums text-primary-ink">
-                        {String(ep).padStart(2, '0')}
-                      </span>
-                    ))}
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-[13px] font-semibold">
+                  {group.episodes.length ? `已收录 ${episodeCount(group)} 集` : '剧集集数'}
+                </h3>
+                <Button variant="outline" size="sm" onClick={openAddEpisodes} className="h-7 px-2.5 text-xs">
+                  <Plus className="size-3.5" />搜片补集
+                </Button>
+              </div>
+              {group.episodes.length ? (
+                seasonGroups(group).map(([season, eps]) => (
+                  <div key={season ?? 'all'} className="flex items-start gap-2">
+                    {season !== null ? (
+                      <span className="w-9 shrink-0 pt-0.5 text-xs font-medium tabular-nums text-muted-foreground">S{String(season).padStart(2, '0')}</span>
+                    ) : null}
+                    <div className="flex flex-wrap gap-1.5">
+                      {eps.map((ep) => (
+                        <span key={ep} className="min-w-9 rounded-md bg-primary/10 px-1.5 py-0.5 text-center text-xs font-medium tabular-nums text-primary-ink">
+                          {String(ep).padStart(2, '0')}
+                        </span>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              ))}
+                ))
+              ) : (
+                <p className="text-xs text-muted-foreground">暂未识别出具体集号，可点右上角「搜片补集」补充其余集数。</p>
+              )}
             </section>
           ) : null}
           <section className="space-y-2">

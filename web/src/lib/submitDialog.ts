@@ -1,10 +1,17 @@
 import type { MediaSearchSource } from '@/api/search';
 
 /** 全局「聚合搜片 / 粘贴链接」弹窗事件总线，让顶栏、设置页、命令面板与空状态共用同一份弹窗实例。 */
+export interface SubmitDialogOwnedEpisodes {
+  title: string;
+  /** 影库已收录的 (季, 集) 对；单季作品季号可为 null。 */
+  pairs: Array<[number | null, number]>;
+}
+
 export interface SubmitDialogRequest {
   tab?: 'search' | 'paste' | 'yysub';
   source?: MediaSearchSource;
   query?: string;
+  ownedEpisodes?: SubmitDialogOwnedEpisodes;
 }
 
 type Listener = (req: SubmitDialogRequest) => void;

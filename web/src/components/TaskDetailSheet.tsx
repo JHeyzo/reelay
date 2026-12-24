@@ -274,7 +274,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
   const confScore = meta.confidence?.score;
   const confPct = confScore !== undefined ? Math.round(confScore * 100) : null;
   const searchTitle = (parsed?.title ?? '').trim();
-  const canSearchAlt = Boolean(detail && (detail.state === 'need_manual' || detail.state === 'failed') && searchTitle);
+  const canSearchAlt = Boolean(detail && detail.state !== 'done' && searchTitle);
   const cloudRecheck = detail?.cloud_recheck ?? null;
 
   const searchAlternative = () => {

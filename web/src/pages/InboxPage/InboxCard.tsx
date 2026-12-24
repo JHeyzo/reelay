@@ -1,5 +1,5 @@
 import {
-  AlertTriangle, Ban, BellPlus, Check, FolderTree, ShieldCheck, SlidersHorizontal, Star, Trash2, X,
+  AlertTriangle, Ban, BellPlus, Check, FolderTree, Search, ShieldCheck, SlidersHorizontal, Star, Trash2, X,
 } from 'lucide-react';
 import { useState } from 'react';
 import { MediaCover } from '@/components/app/MediaCover';
@@ -11,6 +11,7 @@ import { toneWash, usePosterTone } from '@/hooks/usePosterTone';
 import { confirmAbandon } from '@/lib/conflict';
 import { episodeLabel, fullTime, mediaTypeLabel, relativeTime } from '@/lib/format';
 import { ADVICE_TONE, CONFIDENCE_CAP_LABELS, TONE_CLASS } from '@/lib/status';
+import { openSubmitDialog } from '@/lib/submitDialog';
 import { allows, type ActionOptions, type PostedAction } from '@/lib/taskActions';
 import type { IAdvice, IInboxItem, IShareProbe, TaskActionName } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -242,6 +243,19 @@ export function InboxCard({ item, dirs, dirPaths, selected, busy, onToggle, onOp
             className="shrink-0 px-2 text-muted-foreground hover:text-primary-ink"
           >
             <BellPlus /><span className="max-lg:hidden">追这部剧</span>
+          </Button>
+        ) : null}
+        {item.title?.trim() ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busy}
+            onClick={() => openSubmitDialog({ tab: 'search', source: 'all', query: item.title!.trim() })}
+            title="按片名在 BT影视 / YYSUB 重新搜索其他版本，选好直通 115"
+            aria-label="换源重搜"
+            className="shrink-0 px-2 text-muted-foreground hover:text-primary-ink"
+          >
+            <Search /><span className="max-lg:hidden">换源重搜</span>
           </Button>
         ) : null}
         {can('ignore_work') ? (

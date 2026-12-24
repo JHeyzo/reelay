@@ -26,7 +26,12 @@ export function Backdrop({ path, className, fade = 'var(--background)', shade, v
           status === 'loaded' ? 'opacity-100' : 'opacity-0')} />
       {shade ? <div className="absolute inset-0 bg-black/45" /> : null}
       {veil ? (
-        <div className="absolute inset-0" style={{ background: `linear-gradient(to bottom, color-mix(in srgb, ${fade} 86%, transparent) 0%, color-mix(in srgb, ${fade} 50%, transparent) 20%, transparent 38%)` }} />
+        <div
+          className="absolute inset-0"
+          style={{
+            background: `linear-gradient(to bottom, color-mix(in srgb, ${fade} 90%, transparent) 0%, color-mix(in srgb, ${fade} 68%, transparent) 38%, color-mix(in srgb, ${fade} 84%, transparent) 78%, ${fade} 100%)`,
+          }}
+        />
       ) : null}
     </div>
   );

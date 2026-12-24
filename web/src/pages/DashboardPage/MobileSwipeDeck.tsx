@@ -1,8 +1,11 @@
-import { Check, ChevronLeft, ChevronRight, FolderInput, Inbox, Loader2, MoreHorizontal, Sparkles, Star, X } from 'lucide-react';
+import {
+  Check, ChevronLeft, ChevronRight, FolderInput, Inbox, Loader2, MoreHorizontal, Search, ShieldCheck, Sparkles, Star, Trash2, X,
+} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { MediaCover } from '@/components/app/MediaCover';
 import { Sheet } from '@/components/app/Sheet';
+import { confirmAbandon } from '@/lib/conflict';
 import { episodeLabel, friendlySourceName, mediaTypeLabel, posterUrl, relativeTime } from '@/lib/format';
 import { openSubmitDialog } from '@/lib/submitDialog';
 import { allows, type PostedAction } from '@/lib/taskActions';
@@ -203,6 +206,12 @@ export function MobileSwipeDeck({
   const canReject = allows(item.actions, 'reject');
   const canRetry = allows(item.actions, 'retry');
   const canDismiss = allows(item.actions, 'dismiss');
+  const canAbandon = allows(item.actions, 'abandon');
+  const canReconcile = allows(item.actions, 'reconcile');
+  const canAcceptPartial = allows(item.actions, 'accept_partial');
+  const canReorganize = allows(item.actions, 'reorganize');
+  const canResolveConflict = allows(item.actions, 'resolve_conflict');
+  const searchTitle = (item.title ?? '').trim();
 
   const backdropSrc = posterUrl(item.backdrop_path, 'w780');
   const blurredPosterSrc = !backdropSrc ? posterUrl(item.poster_path, 'w342') : null;
@@ -470,32 +479,106 @@ export function MobileSwipeDeck({
       <div className="mt-3.5 grid grid-cols-[1fr_1fr_1.45fr] gap-2.5">
         {manual ? (
           <>
-            <button
-              type="button"
-              disabled={busy || !canDismiss}
-              onClick={() => onAct(item, 'dismiss')}
-              className="press flex h-12 items-center justify-center gap-1.5 rounded-xl border border-border bg-card text-sm font-medium text-muted-foreground hover:text-foreground disabled:opacity-40"
-            >
-              <X className="size-4" />
-              <span>忽略</span>
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => onOpenDetail(item.task_id)}
-              className="press flex h-12 items-center justify-center gap-1.5 rounded-xl border border-border bg-card text-sm font-medium text-foreground disabled:opacity-40"
-            >
-              <span>去处理</span>
-            </button>
-            <button
-              type="button"
-              disabled={busy || !canRetry}
-              onClick={() => onAct(item, 'retry')}
-              className="press flex h-12 items-center justify-center gap-1.5 rounded-xl bg-primary text-sm font-bold text-primary-foreground shadow-sm disabled:opacity-40"
-            >
-              {busy ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
-              <span>重试入库</span>
-            </button>
+            {canAbandon ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void confirmAbandon(item.title, item.transfer_partial).then((ok) => { if (ok) onAct(item, 'abandon'); })}
+                className="press flex h-12 items-center justify-center gap-1 rounded-xl border border-destructive/35 bg-card px-2 text-sm font-medium text-destructive-ink hover:bg-destructive/10 disabled:opacity-40"
+              >
+                <Trash2 className="size-4 shrink-0" />
+                <span className="truncate">放弃删除</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={busy || !canDismiss}
+                onClick={() => onAct(item, 'dismiss')}
+                className="press flex h-12 items-center justify-center gap-1 rounded-xl border border-border bg-card px-2 text-sm font-medium text-muted-foreground hover:text-foreground disabled:opacity-40"
+              >
+                <X className="size-4 shrink-0" />
+                <span className="truncate">忽略</span>
+              </button>
+            )}
+            {searchTitle ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => openSubmitDialog({ tab: 'search', source: 'all', query: searchTitle })}
+                className="press flex h-12 items-center justify-center gap-1 rounded-xl border border-border bg-card px-2 text-sm font-medium text-foreground hover:bg-accent disabled:opacity-40"
+              >
+                <Search className="size-4 shrink-0 text-primary-ink" />
+                <span className="truncate">换源重搜</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onOpenDetail(item.task_id)}
+                className="press flex h-12 items-center justify-center gap-1 rounded-xl border border-border bg-card px-2 text-sm font-medium text-foreground disabled:opacity-40"
+              >
+                <span>去处理</span>
+              </button>
+            )}
+            {canAcceptPartial ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onAct(item, 'accept_partial')}
+                className="press flex h-12 items-center justify-center gap-1.5 rounded-xl bg-primary px-2 text-sm font-bold text-primary-foreground shadow-sm disabled:opacity-40"
+              >
+                {busy ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4 shrink-0" />}
+                <span className="truncate">按已到继续</span>
+              </button>
+            ) : canReconcile ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onAct(item, 'reconcile')}
+                className="press flex h-12 items-center justify-center gap-1.5 rounded-xl bg-primary px-2 text-sm font-bold text-primary-foreground shadow-sm disabled:opacity-40"
+              >
+                {busy ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4 shrink-0" />}
+                <span className="truncate">核验转存</span>
+              </button>
+            ) : canResolveConflict ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onOpenDetail(item.task_id)}
+                className="press flex h-12 items-center justify-center gap-1.5 rounded-xl bg-primary px-2 text-sm font-bold text-primary-foreground shadow-sm disabled:opacity-40"
+              >
+                <span className="truncate">处理冲突</span>
+              </button>
+            ) : canReorganize ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onAct(item, 'reorganize')}
+                className="press flex h-12 items-center justify-center gap-1.5 rounded-xl bg-primary px-2 text-sm font-bold text-primary-foreground shadow-sm disabled:opacity-40"
+              >
+                {busy ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4 shrink-0" />}
+                <span className="truncate">重新整理</span>
+              </button>
+            ) : canRetry ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onAct(item, 'retry')}
+                className="press flex h-12 items-center justify-center gap-1.5 rounded-xl bg-primary px-2 text-sm font-bold text-primary-foreground shadow-sm disabled:opacity-40"
+              >
+                {busy ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4 shrink-0" />}
+                <span className="truncate">重试入库</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onOpenDetail(item.task_id)}
+                className="press flex h-12 items-center justify-center gap-1.5 rounded-xl bg-primary px-2 text-sm font-bold text-primary-foreground shadow-sm disabled:opacity-40"
+              >
+                <span className="truncate">去处理</span>
+              </button>
+            )}
           </>
         ) : (
           <>

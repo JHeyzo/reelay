@@ -89,7 +89,7 @@ export function Sheet({ open, onOpenChange, title, description, children, footer
             className,
           )}
         >
-          {backdrop ? <Backdrop path={backdrop} veil className="h-72" /> : null}
+          {backdrop ? <Backdrop path={backdrop} veil fade="var(--popover)" className="h-72" /> : null}
           <div className={cn('relative flex items-start justify-between gap-4 px-5 pb-4 pt-[max(1rem,env(safe-area-inset-top))]',
             !backdrop && 'border-b border-border')}>
             <div className="min-w-0">
