@@ -23,6 +23,7 @@ import { describeDeskTarget, focusSelectedQueueItem, resolveDeskShortcut } from 
 import type { IInboxItem, ITaskSummary } from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
 import { adviceKey, advicePending, markSubscribed, withoutTasks, type InboxData, type InboxTab } from '@/pages/InboxPage/inbox';
+import { PipelineStrip } from './PipelineStrip';
 import { ReelBar } from './ReelBar';
 import { EmptyScreeningStage, ScreeningStage, type FrameMotion } from './ScreeningStage';
 
@@ -494,7 +495,10 @@ export default function DashboardPage() {
         </div>
       ))}
 
-      {/* 中部主工作区：左片条队列（36%）+ 右大画幅检片舞台（64%） */}
+      {/* 顶部紧凑 3 节点流水线状态条（可折叠，点节点直达对应设置） */}
+      <PipelineStrip dashboard={d} />
+
+      {/* 中部主工作区：左片条队列（36%）+ 右大画幅审核区（64%） */}
       <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(360px,452px)_minmax(0,1fr)]">
         {/* 左栏：待审胶片队列 */}
         <aside className="flex min-h-0 min-w-0 flex-col border-b border-border bg-secondary/75 lg:border-b-0 lg:border-r">
@@ -534,9 +538,17 @@ export default function DashboardPage() {
                 </span>
               </button>
             </div>
-            <span className="hidden font-mono text-[11.5px] text-faint xl:inline">
-              {tab === 'need_manual' ? 'J / K 切换 · Enter 核验' : 'J / K 切换 · Enter 转存'}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="hidden font-mono text-[11.5px] text-faint xl:inline">
+                {tab === 'need_manual' ? 'J / K 切换 · Enter 核验' : 'J / K 切换 · Enter 转存'}
+              </span>
+              <Link
+                to="/inbox"
+                className="press rounded-md border border-border/80 bg-muted/60 px-2 py-1 text-[11.5px] font-medium text-muted-foreground hover:bg-card hover:text-foreground"
+              >
+                批量处理
+              </Link>
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto px-3 py-2.5">
@@ -551,8 +563,8 @@ export default function DashboardPage() {
                     to="/inbox"
                     className="mb-1.5 flex items-center justify-between gap-2 rounded-md bg-warning/10 px-2.5 py-1.5 text-[11.5px] text-warning-ink hover:bg-warning/15"
                   >
-                    <span>检片台仅显示前 {queueItems.length} 条，共 {queueTotal} 条</span>
-                    <span className="shrink-0 font-semibold">去批量审批 →</span>
+                    <span>当前列表仅显示前 {queueItems.length} 条，共 {queueTotal} 条</span>
+                    <span className="shrink-0 font-semibold">切换批量处理 →</span>
                   </Link>
                 ) : null}
                 <div className="flex gap-2 overflow-x-auto pb-0.5 lg:hidden">

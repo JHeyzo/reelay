@@ -44,30 +44,38 @@ interface NavEntry {
 }
 
 const TOP_NAV: NavEntry[] = [
-  { path: '/dashboard', label: '检片台', icon: LayoutDashboard, badge: 'pending', keywords: 'dashboard home 总览 检片台' },
-  { path: '/tasks', label: '任务', icon: ListChecks, badge: 'failed', keywords: 'tasks 任务 流水 失败' },
-  { path: '/library', label: '媒体库', icon: LibraryBig, keywords: 'library 入库 媒体库' },
-  { path: '/subscriptions', label: '追剧订阅', icon: BellRing, keywords: 'subscriptions 订阅 追剧 不再接收' },
-  { path: '/storage', label: '115 目录', icon: FolderTree, keywords: 'storage 网盘 目录 115' },
-  { path: '/config', label: '设置', icon: Settings2, keywords: 'settings config 设置 代理 telegram 115 tmdb' },
+  { path: '/dashboard', label: '待处理', icon: LayoutDashboard, badge: 'pending', keywords: 'dashboard inbox 待处理 检片台 审批 确认 首页' },
+  { path: '/tasks', label: '记录', icon: ListChecks, badge: 'failed', keywords: 'tasks 任务 记录 下载 流水 失败' },
+  { path: '/subscriptions', label: '追剧', icon: BellRing, keywords: 'subscriptions 订阅 追剧 不再接收' },
+  { path: '/library', label: '影视库', icon: LibraryBig, keywords: 'library storage 媒体库 影视库 115 网盘 目录' },
+  { path: '/config', label: '设置', icon: Settings2, keywords: 'settings config 设置 渠道 代理 telegram 115 tmdb btbtla yysub' },
 ];
 
 const MORE_NAV: NavEntry[] = [
-  { path: '/inbox', label: '批量待审批', icon: Inbox, badge: 'pending', keywords: 'inbox approve 审批 确认 批量' },
+  { path: '/inbox', label: '批量处理', icon: Inbox, badge: 'pending', keywords: 'inbox approve 审批 确认 批量' },
+  { path: '/storage', label: '115 网盘目录', icon: FolderTree, keywords: 'storage 网盘 目录 115' },
   { path: '/stats', label: '数据统计', icon: ChartColumn, keywords: 'stats 统计 AI 调用' },
-  { path: '/extensions', label: '扩展插件', icon: Puzzle, keywords: 'plugins extensions 插件 扩展' },
   { path: '/logs', label: '运行日志', icon: ScrollText, keywords: 'logs 日志' },
+  { path: '/extensions', label: '全部扩展插件', icon: Puzzle, keywords: 'plugins extensions 插件 扩展' },
   { path: UPDATE_PATH, label: '版本更新', icon: Sparkles, keywords: 'update upgrade 升级 新版本' },
 ];
 
 const COMMAND_PAGES: NavEntry[] = [...TOP_NAV, ...MORE_NAV];
 
 const MOBILE_TABS: NavEntry[] = [
-  { path: '/dashboard', label: '检片台', icon: LayoutDashboard, badge: 'pending' },
-  { path: '/tasks', label: '任务', icon: ListChecks, badge: 'failed' },
-  { path: '/library', label: '媒体库', icon: LibraryBig },
+  { path: '/dashboard', label: '待处理', icon: LayoutDashboard, badge: 'pending' },
+  { path: '/tasks', label: '记录', icon: ListChecks, badge: 'failed' },
   { path: '/subscriptions', label: '追剧', icon: BellRing },
+  { path: '/library', label: '影视库', icon: LibraryBig },
+  { path: '/config', label: '设置', icon: Settings2 },
 ];
+
+function isNavActive(itemPath: string, pathname: string): boolean {
+  if (itemPath === '/dashboard') return pathname === '/' || pathname.startsWith('/dashboard') || pathname.startsWith('/inbox');
+  if (itemPath === '/library') return pathname.startsWith('/library') || pathname.startsWith('/storage');
+  if (itemPath === '/config') return pathname.startsWith('/config') || pathname.startsWith('/extensions');
+  return pathname.startsWith(itemPath);
+}
 
 function useShellStatus() {
   const { dashboard, mode } = useDashboard();
@@ -528,7 +536,7 @@ export const Layout = () => {
   // auth_required 由根路由 Root 请求一次后经 Outlet context 透传，避免 Layout 再发一次 /api/auth/status。
   const outlet = useOutletContext<{ authRequired?: boolean } | undefined>();
   const { pathname } = useLocation();
-  const tabIndex = MOBILE_TABS.findIndex((t) => pathname.startsWith(t.path));
+  const tabIndex = MOBILE_TABS.findIndex((t) => isNavActive(t.path, pathname));
   const pullEnabled = useMediaQuery('(max-width: 1023px)');
   const { pull, refreshing, ready, threshold } = usePullToRefresh(pullEnabled);
 
@@ -562,16 +570,18 @@ export const Layout = () => {
     <div className="flex min-h-screen flex-col text-foreground">
       <AppBackdrop path={status.backdrop} />
 
-      {/* 桌面顶部电影片头栏（取消常驻左侧边栏，把空间交给检片台与内容区） */}
+      {/* 桌面顶部导航栏 */}
       <header className="glass-page glass-blur sticky top-0 z-30 hidden h-14 items-center justify-between gap-4 border-b border-border px-6 lg:flex">
         <div className="flex shrink-0 items-center gap-2.5">
           <NavLink to="/dashboard" className="flex items-center gap-2.5 outline-none">
             <BrandMark className="size-[26px]" />
             <span className="font-serif text-[17px] font-bold tracking-[0.06em] text-foreground">REELAY</span>
           </NavLink>
-          <span className="hidden border-l border-border pl-2.5 font-mono text-[11px] tracking-[0.06em] text-faint 2xl:inline">
-            SCREENING DESK{versionTag ? ` · ${versionTag}` : ''}
-          </span>
+          {versionTag ? (
+            <span className="hidden border-l border-border pl-2.5 font-mono text-[11px] tracking-[0.06em] text-faint 2xl:inline">
+              {versionTag}
+            </span>
+          ) : null}
           {update.data?.available || isUpgrading(update.data) ? (
             <NavLink
               to={UPDATE_PATH}
@@ -586,13 +596,14 @@ export const Layout = () => {
         <nav aria-label="主导航" className="flex items-center gap-1">
           {TOP_NAV.map((item) => {
             const count = item.badge ? status.badges[item.badge] : 0;
+            const active = isNavActive(item.path, pathname);
             return (
               <NavLink
                 key={item.path}
                 to={item.path}
-                className={({ isActive }) => cn(
+                className={cn(
                   'press relative inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-[13.5px] transition-colors',
-                  isActive
+                  active
                     ? 'bg-accent font-semibold text-foreground after:absolute after:inset-x-3 after:-bottom-[13px] after:h-[2px] after:bg-primary'
                     : 'text-muted-foreground hover:bg-accent/65 hover:text-foreground',
                 )}
@@ -632,11 +643,11 @@ export const Layout = () => {
           <button
             type="button"
             onClick={openCommand}
-            aria-label={`检索片库或任务（${isMac ? '⌘' : 'Ctrl+'}K）`}
+            aria-label={`搜索影视或跳转（${isMac ? '⌘' : 'Ctrl+'}K）`}
             className="press inline-flex h-8 items-center gap-2.5 rounded-md bg-card px-2.5 text-xs text-muted-foreground shadow-btn hover:text-foreground"
           >
             <Search className="size-3.5 shrink-0" />
-            <span className="hidden xl:inline">检索片库或任务</span>
+            <span className="hidden xl:inline">搜索或跳转</span>
             <kbd className="rounded-sm bg-muted px-1 py-0.5 font-mono text-[11px] leading-none text-faint">
               {isMac ? '⌘' : 'Ctrl'}K
             </kbd>
@@ -674,10 +685,19 @@ export const Layout = () => {
           >
             <Search className="size-[18px]" />
           </button>
+          <button
+            type="button"
+            onClick={() => setDrawer(true)}
+            aria-label={update.data?.available ? '更多功能（有新版本）' : '更多功能'}
+            className="press relative grid size-9 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <Menu className="size-[18px]" />
+            {update.data?.available ? <span className="absolute right-2 top-2 size-1.5 rounded-full bg-primary" /> : null}
+          </button>
         </div>
       </header>
 
-      <Sheet open={drawer} onOpenChange={setDrawer} title="全部页面" side="left" className="p-0">
+      <Sheet open={drawer} onOpenChange={setDrawer} title="更多功能" side="left" className="p-0">
         <MobileDrawerContent
           badges={status.badges}
           workerOnline={status.workerOnline}
@@ -719,58 +739,43 @@ export const Layout = () => {
         </div>
       ) : null}
 
-      {/* 移动端底部浮动 Dock */}
+      {/* 移动端底部浮动 Dock（5 大核心直达入口） */}
       <nav aria-label="快捷导航" className="glass-overlay glass-blur fixed inset-x-3 bottom-[calc(0.5rem+env(safe-area-inset-bottom))] z-30 grid grid-cols-5 rounded-xl p-1.5 shadow-overlay lg:hidden">
-        <span
-          aria-hidden
-          className="absolute inset-y-1.5 left-1.5 w-[calc((100%-0.75rem)/5)] rounded-lg bg-accent shadow-[inset_0_0_0_1px_var(--line)] transition-transform duration-300 ease-(--ease-out-strong)"
-          style={{ transform: `translateX(${(tabIndex >= 0 ? tabIndex : 4) * 100}%)` }}
-        />
+        {tabIndex >= 0 ? (
+          <span
+            aria-hidden
+            className="absolute inset-y-1.5 left-1.5 w-[calc((100%-0.75rem)/5)] rounded-lg bg-accent shadow-[inset_0_0_0_1px_var(--line)] transition-transform duration-300 ease-(--ease-out-strong)"
+            style={{ transform: `translateX(${tabIndex * 100}%)` }}
+          />
+        ) : null}
         {MOBILE_TABS.map((item) => {
           const Icon = item.icon;
           const count = item.badge ? status.badges[item.badge] : 0;
+          const active = isNavActive(item.path, pathname);
           return (
             <NavLink
               key={item.path}
               to={item.path}
-              className={({ isActive }) => cn(
+              className={cn(
                 'press relative flex flex-col items-center gap-0.5 rounded-lg py-2 text-[11px] font-medium',
-                isActive ? 'text-foreground' : 'text-muted-foreground',
+                active ? 'text-foreground' : 'text-muted-foreground',
               )}
             >
-              {({ isActive }) => (
-                <>
-                  <Icon className={cn('size-5', isActive && 'text-primary-ink')} strokeWidth={isActive ? 2.1 : 1.8} />
-                  {item.label}
-                  {count ? (
-                    <span className={cn(
-                      'absolute left-1/2 top-1 ml-1.5 min-w-4 rounded-full px-1 text-center font-mono text-[11px] font-semibold leading-4',
-                      item.badge === 'failed'
-                        ? 'bg-destructive text-destructive-foreground'
-                        : 'bg-primary text-primary-foreground',
-                    )}>
-                      {count > 99 ? '99+' : count}
-                    </span>
-                  ) : null}
-                </>
-              )}
+              <Icon className={cn('size-5', active && 'text-primary-ink')} strokeWidth={active ? 2.1 : 1.8} />
+              {item.label}
+              {count ? (
+                <span className={cn(
+                  'absolute left-1/2 top-1 ml-1.5 min-w-4 rounded-full px-1 text-center font-mono text-[11px] font-semibold leading-4',
+                  item.badge === 'failed'
+                    ? 'bg-destructive text-destructive-foreground'
+                    : 'bg-primary text-primary-foreground',
+                )}>
+                  {count > 99 ? '99+' : count}
+                </span>
+              ) : null}
             </NavLink>
           );
         })}
-        <button
-          type="button"
-          onClick={() => setDrawer(true)}
-          className={cn(
-            'press relative flex flex-col items-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium',
-            tabIndex < 0 ? 'text-foreground' : 'text-muted-foreground',
-          )}
-          aria-current={tabIndex < 0 ? 'page' : undefined}
-          aria-label={update.data?.available ? '更多（有新版本）' : undefined}
-        >
-          <Menu className={cn('size-5', tabIndex < 0 && 'text-primary-ink')} strokeWidth={tabIndex < 0 ? 2.1 : 1.8} />
-          更多
-          {update.data?.available ? <span className="absolute left-1/2 top-1 ml-2 size-2 rounded-full bg-primary" /> : null}
-        </button>
       </nav>
 
       <CommandMenu open={command} onOpenChange={setCommand} pages={COMMAND_PAGES} />

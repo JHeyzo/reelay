@@ -88,6 +88,8 @@ export const CONFIG_SECTIONS = [
   { label: '监听来源', tab: 'sources', paths: ['sources'] },
   { label: 'BT影视 (btbtla)', tab: 'sources', paths: ['plugins.web_sources'] },
   { label: 'YYSUB', tab: 'sources', paths: ['yysub'] },
+  { label: '文件重命名整理', tab: 'sources', paths: ['plugins.organizer'] },
+  { label: '本地库去重', tab: 'sources', paths: ['plugins.local_library'] },
   { label: '识别准确度', tab: 'advanced', paths: ['defaults.confidence_threshold', 'defaults.llm_response_format'] },
   { label: '确认超时', tab: 'advanced', paths: ['approval'] },
   { label: 'AI 能力', tab: 'advanced', paths: ['ai'] },

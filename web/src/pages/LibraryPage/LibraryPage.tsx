@@ -1,5 +1,6 @@
 import { FolderTree, LayoutGrid, LibraryBig, List, Search } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { libraryApi, type ILibraryResp, type ITitleGroup, type LibrarySourceFilter } from '@/api/library';
 import { EmptyState } from '@/components/app/EmptyState';
@@ -250,16 +251,24 @@ export default function LibraryPage() {
 
   return (
     <Page
-      title="媒体库"
-      description="已入库的影视作品，按片名汇总。"
-      actions={result ? (
-        <span className="text-sm text-muted-foreground">
-          <b className="font-semibold tabular-nums text-foreground">{total}</b> 部
-          {estimatedGb > 0 ? (
-            <> · 约 <b className="font-semibold tabular-nums text-foreground">{estimatedGb}</b> GB</>
+      title="影视库"
+      description="查看已入库的影视作品，或切换浏览 115 网盘目录。"
+      actions={(
+        <div className="flex flex-wrap items-center gap-3">
+          {result ? (
+            <span className="text-sm text-muted-foreground">
+              <b className="font-semibold tabular-nums text-foreground">{total}</b> 部
+              {estimatedGb > 0 ? (
+                <> · 约 <b className="font-semibold tabular-nums text-foreground">{estimatedGb}</b> GB</>
+              ) : null}
+            </span>
           ) : null}
-        </span>
-      ) : null}
+          <div className="inline-flex rounded-lg border border-border/80 bg-muted/60 p-0.5 text-xs">
+            <span className="rounded-md bg-card px-2.5 py-1 font-medium text-foreground shadow-btn">已入库影片</span>
+            <Link to="/storage" className="rounded-md px-2.5 py-1 text-muted-foreground hover:text-foreground">115 网盘目录</Link>
+          </div>
+        </div>
+      )}
     >
       <div className="mb-5 flex flex-col gap-3 md:flex-row md:flex-wrap md:items-center">
         <div className="flex flex-wrap items-center gap-2">
