@@ -152,20 +152,20 @@ class BtbtlaSearchAndDirectSubmitTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_media_submit_btbtla_direct_to_queued_skipping_review(self):
         with tempfile.TemporaryDirectory() as tmp:
-            svc = open_service(Path(tmp))
-            try:
-                with mock.patch(
-                    "reelay.plugins.web_sources.http_client.fetch_html",
-                    return_value=SAMPLE_BT_TDOWN_HTML,
-                ):
+            with mock.patch(
+                "reelay.plugins.web_sources.http_client.fetch_html",
+                return_value=SAMPLE_BT_TDOWN_HTML,
+            ):
+                svc = open_service(Path(tmp))
+                try:
                     task = await svc.media_submit("btbtla", "27428796", ["1002"])
-                self.assertEqual(task["state"], TaskState.QUEUED.value)
-                self.assertEqual(task["context"]["raw"]["source"], "btbtla")
-                self.assertEqual(task["context"]["parsed"]["title"], "大楼里只有谋杀")
-                self.assertEqual(task["context"]["parsed"]["season"], 6)
-                self.assertEqual(task["context"]["parsed"]["episodes"], [1])
-            finally:
-                svc.store.close()
+                    self.assertEqual(task["state"], TaskState.QUEUED.value)
+                    self.assertEqual(task["context"]["raw"]["source"], "btbtla")
+                    self.assertEqual(task["context"]["parsed"]["title"], "大楼里只有谋杀")
+                    self.assertEqual(task["context"]["parsed"]["season"], 6)
+                    self.assertEqual(task["context"]["parsed"]["episodes"], [1])
+                finally:
+                    svc.store.close()
 
 
 if __name__ == "__main__":

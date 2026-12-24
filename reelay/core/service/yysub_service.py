@@ -223,22 +223,29 @@ class YysubMixin(ServiceBase):
     # 双源统一聚合搜片（BT影视 + YYSUB）与免审直通 115 转存
     # ------------------------------------------------------------------ #
 
-    def _btbtla_options(self) -> tuple[str, bool, float]:
-        self.pipeline.reload_config()
-        ws_cfg = (self.pipeline.cfg.get("plugins") or {}).get("web_sources") or {}
-        sites = ws_cfg.get("sites") if isinstance(ws_cfg, dict) else {}
-        site_cfg = sites.get("btbtla") if isinstance(sites, dict) else {}
-        base_url = str((site_cfg or {}).get("base_url") or "https://www.btbtla.com").strip().rstrip("/")
-        use_proxy = bool(ws_cfg.get("use_proxy", False)) if isinstance(ws_cfg, dict) else False
-        timeout = float(ws_cfg.get("timeout", 15.0) or 15.0) if isinstance(ws_cfg, dict) else 15.0
-        return base_url, use_proxy, timeout
+    async def _call_plugin_capability(self, capability: str, *args: Any, **kwargs: Any) -> Any:
+        """通过扩展注册表的 provides 能力调用插件，保持核心层不直接 import 具体插件。"""
+        seen: set[int] = set()
+        for obj in self.pipeline.reg.instances():
+            if id(obj) in seen:
+                continue
+            method_name = (getattr(obj, "provides", None) or {}).get(capability)
+            if not method_name:
+                continue
+            seen.add(id(obj))
+            fn = getattr(obj, method_name, None)
+            if fn is None:
+                continue
+
+            def _invoke(f=fn):
+                with self.pipeline.scope():
+                    return f(*args, **kwargs)
+
+            return await asyncio.to_thread(_invoke)
+        raise ValueError("网页资源源扩展未就绪")
 
     async def media_search(self, query: str, *, source: str = "all") -> dict[str, Any]:
         """统一聚合搜片：支持全部 / BT影视 / YYSUB，返回完全同构的影视列表与各源状态。"""
-        import urllib.parse
-        from ...plugins.web_sources import http_client as ws_http
-        from ...plugins.web_sources.adapters.btbtla import BtbtlaAdapter
-
         q = (query or "").strip()
         src = (source or "all").strip().lower()
         if src not in ("all", "btbtla", "yysub"):
@@ -250,15 +257,9 @@ class YysubMixin(ServiceBase):
         wanted_yy = src in ("all", "yysub")
 
         async def search_bt() -> tuple[list[dict[str, Any]], dict[str, Any]]:
-            base_url, use_proxy, timeout = self._btbtla_options()
-            adapter = BtbtlaAdapter()
-            url = f"{base_url}/search/{urllib.parse.quote(q)}"
             try:
-                html_text = await asyncio.to_thread(
-                    ws_http.fetch_html, url, timeout=timeout, use_proxy=use_proxy, cfg=self.pipeline.cfg
-                )
-                found = adapter.parse_search(html_text, base_url)
-                return found, {"ok": True, "count": len(found), "note": ""}
+                found = await self._call_plugin_capability("search_web_source", "btbtla", q)
+                return list(found or []), {"ok": True, "count": len(found or []), "note": ""}
             except Exception as exc:  # noqa: BLE001
                 return [], {"ok": False, "count": 0, "note": f"BT影视查询失败：{exc}"}
 
@@ -320,8 +321,6 @@ class YysubMixin(ServiceBase):
     async def media_resource(self, source: str, resource_id: str) -> dict[str, Any]:
         """拉取任意来源的作品下载版本/集数列表，返回完全同构的选片模型。"""
         from ..media import resolution_name
-        from ...plugins.web_sources import http_client as ws_http
-        from ...plugins.web_sources.adapters.btbtla import BtbtlaAdapter
 
         src = (source or "").strip().lower()
         clean_id = (resource_id or "").strip()
@@ -329,18 +328,7 @@ class YysubMixin(ServiceBase):
             raise ValueError("无效的资源编号")
 
         if src == "btbtla":
-            if not clean_id.isdigit():
-                raise ValueError("无效的 BT影视 作品编号")
-            base_url, use_proxy, timeout = self._btbtla_options()
-            adapter = BtbtlaAdapter()
-            url = f"{base_url}/detail/{clean_id}.html"
-            try:
-                html_text = await asyncio.to_thread(
-                    ws_http.fetch_html, url, timeout=timeout, use_proxy=use_proxy, cfg=self.pipeline.cfg
-                )
-            except Exception as exc:  # noqa: BLE001
-                raise ValueError(f"读取 BT影视 详情失败：{exc}") from None
-            return adapter.parse_work_downloads(html_text, clean_id, base_url)
+            return dict(await self._call_plugin_capability("web_source_resource", "btbtla", clean_id))
 
         if src == "yysub":
             res = await self.yysub_resource(clean_id)
@@ -395,10 +383,6 @@ class YysubMixin(ServiceBase):
         season: int | None = None,
     ) -> dict[str, Any]:
         """双源统一提交：解析选中条目的磁力/电驴并跳过审片直接进入 115 转存队列。"""
-        from ...plugins.web_sources import http_client as ws_http
-        from ...plugins.web_sources.adapters.btbtla import BtbtlaAdapter
-        from ...plugins.web_sources.models import FeedEntry
-
         src = (source or "").strip().lower()
         if src == "yysub":
             return await self.yysub_submit(
@@ -411,82 +395,18 @@ class YysubMixin(ServiceBase):
         if src != "btbtla":
             raise ValueError("不支持的资源来源")
 
-        wanted = list(dict.fromkeys(str(v).strip() for v in (item_ids or []) if str(v).strip().isdigit()))
-        if not wanted:
-            raise ValueError("请至少选择一条资源")
-        if len(wanted) > 30:
-            raise ValueError("单次最多选择 30 条 BT影视 种子")
-
-        base_url, use_proxy, timeout = self._btbtla_options()
-        adapter = BtbtlaAdapter()
-        resolved_items = []
-        for idx, tid in enumerate(wanted):
-            if idx > 0:
-                await asyncio.sleep(0.25)
-            detail_url = f"{base_url}/tdown/{tid}.html"
-            entry = FeedEntry(site="btbtla", entry_id=tid, detail_url=detail_url, raw_title="")
-            try:
-                html_text = await asyncio.to_thread(
-                    ws_http.fetch_html, detail_url, timeout=timeout, use_proxy=use_proxy, cfg=self.pipeline.cfg
-                )
-            except Exception as exc:  # noqa: BLE001
-                raise ValueError(f"读取 BT影视 下载页失败：{exc}") from None
-            parsed_item = adapter.parse_detail(html_text, entry, base_url)
-            if parsed_item and (parsed_item.magnet or parsed_item.ed2k):
-                resolved_items.append(parsed_item)
-
-        if not resolved_items:
-            raise ValueError("未能从选中的 BT影视 条目中提取到有效磁力或电驴链接")
-
-        first = resolved_items[0]
-        title = first.show_title or first.release_title
-        media_type = first.media_type
-        year = first.year
-        all_eps = sorted({ep for it in resolved_items for ep in (it.episodes or [])})
-        seasons = sorted({it.season for it in resolved_items if it.season is not None})
-        eff_season = season if season is not None else (seasons[0] if len(seasons) == 1 else first.season)
-
-        header = f"《{title}》"
-        if year:
-            header += f" ({year})"
-        if media_type == "movie":
-            header += " [电影]"
-        elif media_type == "tv":
-            header += " [剧集]"
-        if eff_season is not None and media_type != "movie":
-            header += f" 第{eff_season}季"
-
-        lines = [header, f"来源：BT影视 {base_url}/detail/{resource_id}.html"]
-        urls: list[str] = []
-        for it in resolved_items:
-            link = it.magnet or it.ed2k
-            if not link:
-                continue
-            size_part = f" ({it.size_text})" if it.size_text else ""
-            lines.append(f"- {it.release_title}{size_part}")
-            lines.append(link)
-            urls.append(link)
-
-        structured_media = {
-            "title": title,
-            "media_type": media_type,
-            "year": year,
-            "season": None if media_type == "movie" else eff_season,
-            "episodes": [] if media_type == "movie" else all_eps,
-            "resolution": first.resolution,
-            "size": first.size_text if len(resolved_items) == 1 else None,
-            "source_label": "BT影视",
-        }
+        payload = await self._call_plugin_capability(
+            "resolve_web_source_items",
+            "btbtla",
+            resource_id,
+            item_ids,
+            season=season,
+        )
         return await self.submit_message(
-            "\n".join(lines),
-            urls=urls,
+            payload["text"],
+            urls=payload["urls"],
             save_dir_alias=save_dir_alias,
-            source="btbtla",
-            extra={
-                "web_source": "btbtla",
-                "btbtla_work_id": str(resource_id),
-                "btbtla_item_ids": [it.entry_id for it in resolved_items],
-                "structured_media": structured_media,
-            },
+            source=payload["source"],
+            extra=payload["extra"],
             auto_approve=True,
         )

@@ -90,6 +90,9 @@ class WebSourcesPlugin:
     provides = {
         "periodic_tick": "tick",
         "resolve_web_url": "resolve_web_url",
+        "search_web_source": "search_site",
+        "web_source_resource": "fetch_site_resource",
+        "resolve_web_source_items": "resolve_site_items",
     }
 
     def __init__(self) -> None:
@@ -472,6 +475,128 @@ class WebSourcesPlugin:
             raise ValueError("未在 BT影视 页面中找到有效的磁力或电驴链接")
         raw = adapter.format_raw_message(item, group_key=selector.group_key(item))
         return raw.text, raw.urls
+
+    def _site_fetch_params(self, site_id: str) -> tuple[Any, str, bool, float, dict[str, Any]]:
+        adapter = ADAPTERS.get(site_id)
+        if adapter is None:
+            raise ValueError(f"不支持的资源站点：{site_id}")
+        plugin_cfg = self._effective_config()
+        root_cfg = runtime.get_config() or {}
+        use_proxy = bool(plugin_cfg.get("use_proxy", False))
+        timeout = float(plugin_cfg.get("timeout", 15.0) or 15.0)
+        site_cfg = (plugin_cfg.get("sites") or {}).get(site_id) or {}
+        base_url = str(site_cfg.get("base_url") or adapter.default_base_url).strip().rstrip("/")
+        return adapter, base_url, use_proxy, timeout, root_cfg
+
+    def search_site(self, site_id: str, query: str) -> list[dict[str, Any]]:
+        """通过指定站点适配器执行站内搜索，返回统一影视卡片列表。"""
+        import urllib.parse
+
+        adapter, base_url, use_proxy, timeout, root_cfg = self._site_fetch_params(site_id)
+        parse_search = getattr(adapter, "parse_search", None)
+        if parse_search is None:
+            raise ValueError(f"站点 {site_id} 暂不支持站内搜索")
+        url = f"{base_url}/search/{urllib.parse.quote(query)}"
+        html_text = self._fetcher(url, timeout=timeout, use_proxy=use_proxy, cfg=root_cfg)
+        return list(parse_search(html_text, base_url))
+
+    def fetch_site_resource(self, site_id: str, resource_id: str) -> dict[str, Any]:
+        """拉取指定站点作品页的可选种子版本列表。"""
+        adapter, base_url, use_proxy, timeout, root_cfg = self._site_fetch_params(site_id)
+        parse_work = getattr(adapter, "parse_work_downloads", None)
+        if parse_work is None:
+            raise ValueError(f"站点 {site_id} 暂不支持读取作品种子列表")
+        if not resource_id.isdigit():
+            raise ValueError("无效的 BT影视 作品编号")
+        url = f"{base_url}/detail/{resource_id}.html"
+        try:
+            html_text = self._fetcher(url, timeout=timeout, use_proxy=use_proxy, cfg=root_cfg)
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"读取 BT影视 详情失败：{exc}") from None
+        return dict(parse_work(html_text, resource_id, base_url))
+
+    def resolve_site_items(
+        self,
+        site_id: str,
+        resource_id: str,
+        item_ids: list[str],
+        *,
+        season: int | None = None,
+    ) -> dict[str, Any]:
+        """批量解析选中下载页的磁力/电驴并组装结构化投递载荷。"""
+        adapter, base_url, use_proxy, timeout, root_cfg = self._site_fetch_params(site_id)
+        wanted = list(dict.fromkeys(str(v).strip() for v in (item_ids or []) if str(v).strip().isdigit()))
+        if not wanted:
+            raise ValueError("请至少选择一条资源")
+        if len(wanted) > 30:
+            raise ValueError("单次最多选择 30 条 BT影视 种子")
+
+        resolved_items: list[ResolvedItem] = []
+        for idx, tid in enumerate(wanted):
+            if idx > 0:
+                time.sleep(0.25)
+            detail_url = f"{base_url}/tdown/{tid}.html"
+            entry = FeedEntry(site=site_id, entry_id=tid, detail_url=detail_url, raw_title="")
+            try:
+                html_text = self._fetcher(detail_url, timeout=timeout, use_proxy=use_proxy, cfg=root_cfg)
+            except Exception as exc:  # noqa: BLE001
+                raise ValueError(f"读取 BT影视 下载页失败：{exc}") from None
+            parsed_item = adapter.parse_detail(html_text, entry, base_url)
+            if parsed_item and (parsed_item.magnet or parsed_item.ed2k):
+                resolved_items.append(parsed_item)
+
+        if not resolved_items:
+            raise ValueError("未能从选中的 BT影视 条目中提取到有效磁力或电驴链接")
+
+        first = resolved_items[0]
+        title = first.show_title or first.release_title
+        media_type = first.media_type
+        year = first.year
+        all_eps = sorted({ep for it in resolved_items for ep in (it.episodes or [])})
+        seasons = sorted({it.season for it in resolved_items if it.season is not None})
+        eff_season = season if season is not None else (seasons[0] if len(seasons) == 1 else first.season)
+
+        header = f"《{title}》"
+        if year:
+            header += f" ({year})"
+        if media_type == "movie":
+            header += " [电影]"
+        elif media_type == "tv":
+            header += " [剧集]"
+        if eff_season is not None and media_type != "movie":
+            header += f" 第{eff_season}季"
+
+        lines = [header, f"来源：BT影视 {base_url}/detail/{resource_id}.html"]
+        urls: list[str] = []
+        for it in resolved_items:
+            link = it.magnet or it.ed2k
+            if not link:
+                continue
+            size_part = f" ({it.size_text})" if it.size_text else ""
+            lines.append(f"- {it.release_title}{size_part}")
+            lines.append(link)
+            urls.append(link)
+
+        return {
+            "text": "\n".join(lines),
+            "urls": urls,
+            "source": site_id,
+            "extra": {
+                "web_source": site_id,
+                "btbtla_work_id": str(resource_id),
+                "btbtla_item_ids": [it.entry_id for it in resolved_items],
+                "structured_media": {
+                    "title": title,
+                    "media_type": media_type,
+                    "year": year,
+                    "season": None if media_type == "movie" else eff_season,
+                    "episodes": [] if media_type == "movie" else all_eps,
+                    "resolution": first.resolution,
+                    "size": first.size_text if len(resolved_items) == 1 else None,
+                    "source_label": "BT影视",
+                },
+            },
+        }
 
     # ------------------------------------------------------------------ #
     # 管理台动作（ui_actions）
