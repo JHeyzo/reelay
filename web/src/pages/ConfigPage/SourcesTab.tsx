@@ -18,6 +18,7 @@ import { ParseRulesDialog } from './ParseRulesDialog';
 import { ParseTestDialog } from './ParseTestDialog';
 import { SourceWizard } from './SourceWizard';
 import { ToneBadge } from '@/components/app/StatusBadge';
+import { isWebChannelOnlyRule } from './presets';
 import { APPROVAL_OPTIONS, BOOLEAN_OPTIONS, booleanValue, botValue, providerLabel, sourceBots, SUBSCRIPTIONS_ONLY_SHORT, type Catalog } from './shared';
 
 const SHORT_SLOT_HINTS: Record<string, Record<string, string>> = {
@@ -124,7 +125,7 @@ function SourceCard({ index, source, defaults, aliases, catalog, collapsible, ex
             </Notice>
           ) : null}
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-            <Field label="来源标识（TG 群组 / Bot / btbtla / yysub）" className="md:col-span-2 xl:col-span-3" hint={bots.length > 1 ? `这 ${bots.length} 个来源共用这张卡片的设置。` : undefined}>
+            <Field label="Telegram 频道 / 群组 / Bot" className="md:col-span-2 xl:col-span-3" hint={bots.length > 1 ? `这 ${bots.length} 个频道共用这张卡片的设置。` : undefined}>
               <ListInput
                 id={`source-${index}`} placeholder="@resource_bot、btbtla 或 yysub；多个用逗号分开，共用这张卡片的设置"
                 value={bots} onChange={list => onChange({ bot: botValue(list) })}
@@ -353,16 +354,20 @@ export function SourcesTab({ config, catalog, update }: SourcesTabProps) {
     return next;
   });
 
-  if (!sources.length) {
+  const tgEntries = sources
+    .map((source, index) => ({ source, index }))
+    .filter(({ source }) => !isWebChannelOnlyRule(source));
+
+  if (!tgEntries.length) {
     return (
       <EmptyState
         icon={Radio}
-        title="还没有监听来源"
-        description="添加要盯的 Telegram 资源 Bot 或频道，Reelay 只会处理来自这些来源的消息。"
+        title="还没有添加 Telegram 频道"
+        description="添加要监听的 Telegram 资源 Bot 或频道，Reelay 只会处理来自这些频道的消息。"
         action={(
           <div className="flex flex-wrap justify-center gap-2">
             <Button variant="outline" onClick={() => setWizard(true)}><Sparkles />用样例消息接入</Button>
-            <Button onClick={add}><Plus />添加来源</Button>
+            <Button onClick={add}><Plus />添加频道</Button>
             {wizardDialog}
           </div>
         )}
@@ -371,21 +376,23 @@ export function SourcesTab({ config, catalog, update }: SourcesTabProps) {
     );
   }
 
+  const tgCount = tgEntries.reduce((n, { source }) => n + Math.max(sourceBots(source).length, 1), 0);
+
   return (
     <div className="space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-[13px] leading-6 text-muted-foreground">
-          共 <b className="font-semibold tabular-nums text-foreground">{sources.reduce((n, s) => n + Math.max(sourceBots(s).length, 1), 0)}</b> 个来源。每张卡片可以单独设置确认方式与保存位置，一张卡片可以填多个来源、共用它的设置；未设置的项沿用「基础」中的默认规则。
+          共 <b className="font-semibold tabular-nums text-foreground">{tgCount}</b> 个 Telegram 频道。每张卡片可单独覆盖处理方式与保存目录；未设置的项自动跟随首页所选的「运行模式」。
         </p>
         <div className="flex shrink-0 gap-2 self-start sm:self-auto">
-          <Button variant="outline" onClick={() => setWizard(true)} title="贴几条样例消息，AI 起草这个来源的规则并试跑">
+          <Button variant="outline" onClick={() => setWizard(true)} title="贴几条样例消息，AI 起草这个频道的规则并试跑">
             <Sparkles />用样例消息接入
           </Button>
-          <Button onClick={add}><Plus />添加来源</Button>
+          <Button onClick={add}><Plus />添加频道</Button>
         </div>
       </div>
       {wizardDialog}
-      {sources.map((source, i) => (
+      {tgEntries.map(({ source, index: i }) => (
         <SourceCard
           key={cardIds[i] ?? i}
           index={i}
@@ -393,8 +400,8 @@ export function SourcesTab({ config, catalog, update }: SourcesTabProps) {
           defaults={defaults}
           aliases={aliases}
           catalog={catalog}
-          collapsible={sources.length > 1}
-          expanded={sources.length === 1 || expanded.has(i)}
+          collapsible={tgEntries.length > 1}
+          expanded={tgEntries.length === 1 || expanded.has(i)}
           open={open.has(i)}
           insight={insights[(sourceBots(source)[0] ?? '').toLowerCase()]}
           onExpandToggle={() => toggleExpanded(i)}

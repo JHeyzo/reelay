@@ -1,24 +1,36 @@
-/** 设置页（系统设置式分组流）：桌面左侧 4 大分组导航，手机原生分组列表 → 子页，彻底告别 3×3 九宫格墙。 */
+/** 设置页（方案 B · 极简总控）：顶部 4 档运行模式一键即生效 + 统一资源渠道开关总卡 + 手机原生子页流。 */
 import {
-  ArrowLeft, ChartColumn, CheckCircle2, ChevronRight, Circle, Rocket, ScrollText, Sparkles, X,
+  ArrowLeft, ChartColumn, ChevronRight, FolderCog, Globe, HardDrive, Loader2, LogOut,
+  Plus, Radio, Save, ScrollText, SlidersHorizontal, Sparkles, Tv,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
+import { authApi } from '@/api/auth';
 import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
-import { cn } from '@/lib/utils';
-import { obj, rows, type Obj } from '@/lib/values';
+import { cn, errorMessage } from '@/lib/utils';
+import { obj, type Obj } from '@/lib/values';
 import { AppearanceTab } from './AppearanceTab';
 import { BasicTab } from './BasicTab';
+import { ChannelQuickRuleCard } from './ChannelQuickRuleCard';
 import { ConfigFrame } from './ConfigFrame';
 import { ConnectionsTab } from './ConnectionsTab';
 import {
   BtbtlaSettingsSection,
   LocalLibrarySettingsSection,
-  OrganizerSettingsSection,
   MorePluginsSection,
+  OrganizerSettingsSection,
 } from './PluginSectionPanel';
+import {
+  buildPresetSections,
+  countTelegramChannels,
+  detectStrategyPreset,
+  getChannelRule,
+  STRATEGY_PRESETS,
+  type StrategyPresetId,
+} from './presets';
 import { ProxyTab } from './ProxyTab';
 import { RecognitionTab } from './RecognitionTab';
 import { ServicesTab, SystemTab, TelegramTab } from './ServiceTabs';
@@ -30,29 +42,12 @@ import {
   SETTINGS_GROUPS,
   type SettingsSectionId,
 } from './settingsNav';
-import { CONFIG_SECTIONS, sourceBots, SYSTEM_KEYS } from './shared';
+import { CONFIG_SECTIONS, SYSTEM_KEYS } from './shared';
 import { SourcesTab } from './SourcesTab';
 import { useConfigDraft } from './useConfigDraft';
 import { YysubTab } from './YysubTab';
 
 const SETTINGS_KEYS = [...SYSTEM_KEYS, 'plugins'];
-const ONBOARDING_DISMISSED_KEY = 'reelay-onboarding-dismissed';
-
-function readDismissed(): boolean {
-  try {
-    return localStorage.getItem(ONBOARDING_DISMISSED_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function saveDismissed() {
-  try {
-    localStorage.setItem(ONBOARDING_DISMISSED_KEY, '1');
-  } catch {
-    // 忽略无痕模式存储失败
-  }
-}
 
 function StatusDot({ tone }: { tone: 'ok' | 'warn' | 'off' }) {
   return (
@@ -65,73 +60,64 @@ function StatusDot({ tone }: { tone: 'ok' | 'warn' | 'off' }) {
   );
 }
 
-/** 顶部极简「新手 3 步跑通」清单：全部完成后自动收起，也可以手动点 × 关闭。 */
-function OnboardingBanner({
+/** 顶部「当前运行模式」4 档场景预设总控卡（点击即刻保存生效）。 */
+function PresetModeCard({
   config,
-  p115Connected,
-  onJump,
+  busy,
+  onSelectPreset,
 }: {
   config: Obj;
-  p115Connected: boolean;
-  onJump: (id: SettingsSectionId) => void;
+  busy: boolean;
+  onSelectPreset: (id: StrategyPresetId) => void;
 }) {
-  const [dismissed, setDismissed] = useState(readDismissed);
-  if (dismissed) return null;
-
-  const plugins = obj(config.plugins);
-  const hasChannel =
-    rows(config.sources).length > 0
-    || obj(plugins.web_sources).enabled === true
-    || obj(config.yysub).enabled === true;
-  const saveDirs = obj(config.save_dirs);
-  const hasDir = Object.values(saveDirs).some((v) => typeof v === 'string' && v.trim() !== '' && v.trim() !== '0');
-
-  const steps: Array<{ key: string; label: string; done: boolean; target: SettingsSectionId }> = [
-    { key: '115', label: '① 连接 115 网盘', done: p115Connected, target: 'storage_115' },
-    { key: 'ch', label: '② 开启资源渠道', done: hasChannel, target: 'channel_tg' },
-    { key: 'dir', label: '③ 确认保存目录', done: hasDir, target: 'storage_115' },
-  ];
-  if (steps.every((s) => s.done)) return null;
+  const current = detectStrategyPreset(config);
+  const currentPreset = STRATEGY_PRESETS.find((p) => p.id === current);
 
   return (
-    <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/25 bg-primary/8 px-4 py-3 text-xs">
-      <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-        <span className="inline-flex items-center gap-1.5 font-semibold text-primary-ink">
-          <Rocket className="size-3.5" />
-          新手 3 步跑通
-        </span>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {steps.map((step) => (
+    <div className="rounded-2xl border border-border/80 bg-card/85 p-4 shadow-sm">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-[13.5px] font-semibold text-foreground">
+          <span className="size-2 shrink-0 rounded-full bg-success shadow-[0_0_8px_color-mix(in_srgb,var(--success)_60%,transparent)]" />
+          <span>当前运行模式：{currentPreset ? currentPreset.label : '自定义'}</span>
+        </div>
+        {busy ? <Loader2 className="size-3.5 animate-spin text-muted-foreground" /> : null}
+      </div>
+
+      <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {STRATEGY_PRESETS.map((preset) => {
+          const active = current === preset.id;
+          return (
             <button
-              key={step.key}
+              key={preset.id}
               type="button"
-              onClick={() => onJump(step.target)}
+              disabled={busy}
+              onClick={() => onSelectPreset(preset.id)}
               className={cn(
-                'press inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-colors',
-                step.done
-                  ? 'bg-success/15 text-success-ink'
-                  : 'bg-card text-foreground shadow-btn hover:bg-accent',
+                'press flex flex-col items-start rounded-xl border px-3 py-2 text-left transition-colors disabled:opacity-60',
+                active
+                  ? 'border-success/60 bg-success/16 text-foreground shadow-sm'
+                  : 'border-border/80 bg-secondary/60 text-muted-foreground hover:bg-accent hover:text-foreground',
               )}
             >
-              {step.done ? <CheckCircle2 className="size-3" /> : <Circle className="size-3 text-muted-foreground" />}
-              {step.label}
+              <span className={cn('text-xs font-semibold', active && 'text-success-ink')}>
+                {preset.label}
+              </span>
+              <span className="mt-0.5 line-clamp-1 text-[11px] text-faint">
+                {preset.shortDesc}
+              </span>
             </button>
-          ))}
-        </div>
+          );
+        })}
       </div>
-      <button
-        type="button"
-        aria-label="隐藏引导条"
-        onClick={() => { setDismissed(true); saveDismissed(); }}
-        className="press rounded-md p-1 text-muted-foreground hover:bg-card hover:text-foreground"
-      >
-        <X className="size-3.5" />
-      </button>
+
+      <p className="mt-2.5 text-xs leading-5 text-muted-foreground">
+        {currentPreset ? currentPreset.detail : '你已通过专家规则微调过处理参数，点击上方任一预设可一键切换。'}
+      </p>
     </div>
   );
 }
 
-/** 二级轻切换条（如 Telegram 下的「群组与规则 | 账号与 Bot」、115 下的「登录与限速 | 保存目录」）。 */
+/** 二级轻切换条（用于子页内整合关联配置，例如 TG 频道 | 账号与 Bot）。 */
 function SubSwitch<T extends string>({
   value,
   onChange,
@@ -142,14 +128,14 @@ function SubSwitch<T extends string>({
   options: Array<{ value: T; label: string }>;
 }) {
   return (
-    <div className="inline-flex rounded-lg border border-border/80 bg-muted/60 p-0.5 text-xs">
+    <div className="inline-flex flex-wrap rounded-xl border border-border/80 bg-muted/60 p-0.5 text-xs">
       {options.map((opt) => (
         <button
           key={opt.value}
           type="button"
           onClick={() => onChange(opt.value)}
           className={cn(
-            'press rounded-md px-3 py-1.5 font-medium transition-colors',
+            'press rounded-lg px-3 py-1.5 font-medium transition-colors',
             value === opt.value
               ? 'bg-card text-foreground shadow-btn'
               : 'text-muted-foreground hover:text-foreground',
@@ -162,135 +148,236 @@ function SubSwitch<T extends string>({
   );
 }
 
+/** 高级与系统页内的运维快捷卡片（日志 / 统计 / 更新）与退出登录。 */
+function SystemShortcutsCard({ authRequired, onLogout }: { authRequired: boolean; onLogout: () => void }) {
+  const shortcuts = [
+    { to: '/logs', title: '运行日志', desc: '排查转存、巡检与识别问题', icon: ScrollText },
+    { to: '/stats', title: '数据统计', desc: '入库趋势与 AI 调用开销', icon: ChartColumn },
+    { to: '/update', title: '版本与更新', desc: '检查并升级到最新版本', icon: Sparkles },
+  ];
+  return (
+    <div className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-3">
+        {shortcuts.map((item) => {
+          const Icon = item.icon;
+          return (
+            <Link
+              key={item.to}
+              to={item.to}
+              className="press flex items-center gap-3 rounded-xl border border-border/80 bg-card/85 px-4 py-3.5 transition-colors hover:bg-accent/50"
+            >
+              <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-secondary text-primary-ink">
+                <Icon className="size-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-medium text-foreground">{item.title}</div>
+                <div className="truncate text-xs text-muted-foreground">{item.desc}</div>
+              </div>
+              <ChevronRight className="size-4 shrink-0 text-faint" />
+            </Link>
+          );
+        })}
+      </div>
+      {authRequired ? (
+        <button
+          type="button"
+          onClick={onLogout}
+          className="press flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 text-xs font-medium text-destructive-ink hover:bg-destructive/15"
+        >
+          <LogOut className="size-3.5" />
+          退出当前管理台登录
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 export default function SettingsPage() {
-  const [search, setSearch] = useSearchParams();
-  const isMobile = useMediaQuery('(max-width: 1023px)');
-
-  const requestedSection = resolveRequestedSection(search);
-  const activeSection: SettingsSectionId = requestedSection ?? DEFAULT_DESKTOP_SECTION;
-  const showMobileList = isMobile && requestedSection === null;
-
-  const [tgSub, setTgSub] = useState<'rules' | 'account'>(() =>
-    search.get('tab') === 'telegram' ? 'account' : 'rules',
-  );
-  const [storageSub, setStorageSub] = useState<'p115' | 'dirs' | null>(() =>
-    search.get('tab') === 'connections' ? 'p115' : search.get('tab') === 'common' ? 'dirs' : null,
-  );
-
-  const openSection = (id: SettingsSectionId) => {
-    setSearch((prev) => {
-      const next = new URLSearchParams(prev);
-      next.delete('tab');
-      next.delete('channel');
-      next.set('section', id);
-      return next;
-    }, { replace: false });
-  };
-
-  const backToMobileList = () => {
-    setSearch((prev) => {
-      const next = new URLSearchParams(prev);
-      next.delete('section');
-      next.delete('tab');
-      next.delete('channel');
-      return next;
-    }, { replace: false });
-  };
-
   const draft = useConfigDraft(SETTINGS_KEYS);
-  const { data, config, setField, update } = draft;
-  const dirtySections = CONFIG_SECTIONS.filter((s) => s.paths.some(draft.changed));
-  const catalog = data?.extensions ?? null;
-  const secretProps = data ? { secrets: data.secrets, onSecrets: draft.setSecrets } : null;
+  const { data, config, update, setField, changed, busy, dirty } = draft;
+  const [searchParams, setSearchParams] = useSearchParams();
+  const isDesktop = useMediaQuery('(min-width: 1024px)');
 
-  const isSectionDirty = (paths: string[]) => paths.some((p) => draft.changed(p));
-  const currentMeta = ALL_SETTINGS_ITEMS.find((item) => item.id === activeSection);
+  const [tgSub, setTgSub] = useState<'rules' | 'account'>('rules');
+  const [storageSub, setStorageSub] = useState<'login' | 'dirs'>('login');
+  const [organizerSub, setOrganizerSub] = useState<'rename' | 'local'>('rename');
+  const [advancedSub, setAdvancedSub] = useState<'ai_proxy' | 'appearance_ops' | 'expert'>('ai_proxy');
+  const [authRequired, setAuthRequired] = useState(false);
 
-  const sourcesList = rows(config.sources);
-  const hasBtRule = sourcesList.some((src) => sourceBots(src).some((b) => b.toLowerCase() === 'btbtla'));
-  const createBtRule = () => {
-    if (!hasBtRule) {
-      update('sources', [...sourcesList, { bot: 'btbtla' }]);
-      toast.success('已为「btbtla」新建渠道规则卡片，请调整保存目录或放行方式后点底部保存');
-    }
-    setTgSub('rules');
-    openSection('channel_tg');
+  useEffect(() => {
+    authApi.status()
+      .then((s) => setAuthRequired(Boolean(s.auth_required)))
+      .catch(() => undefined);
+  }, []);
+
+  const requestedSection = resolveRequestedSection(searchParams);
+  const activeSection: SettingsSectionId | null = requestedSection ?? (isDesktop ? DEFAULT_DESKTOP_SECTION : null);
+
+  const selectSection = (id: SettingsSectionId | null) => {
+    const next = new URLSearchParams(searchParams);
+    next.delete('tab');
+    next.delete('channel');
+    if (id) next.set('section', id);
+    else next.delete('section');
+    setSearchParams(next, { replace: false });
   };
 
-  const p115Connected = data?.connections.p115?.status === 'connected';
-  const effectiveStorageSub: 'p115' | 'dirs' = storageSub ?? (p115Connected ? 'dirs' : 'p115');
+  const dirtyLabels = CONFIG_SECTIONS.filter((s) => s.paths.some(changed)).map((s) => s.label);
+  const p115Status = data?.connections?.p115?.status;
+  const p115Connected = p115Status === 'connected' || p115Status === 'ok';
+  const catalog = data?.extensions ?? null;
 
-  const renderSectionContent = () => {
-    if (!data || !secretProps) return null;
-    switch (activeSection) {
+  /** 即时切换运行模式预设（自动保存并生效）。 */
+  const handleSelectPreset = async (presetId: StrategyPresetId) => {
+    if (!data || busy) return;
+    if (dirty) {
+      toast.info('当前子页还有未保存的表单改动，请先点「保存」后再切换预设。');
+      return;
+    }
+    const preset = STRATEGY_PRESETS.find((p) => p.id === presetId);
+    const sections = buildPresetSections(data.config, presetId);
+    const ok = await draft.applySections(sections, data.revision);
+    if (ok && preset) toast.success(`已切换为「${preset.label}」并立即生效`);
+  };
+
+  /** 即时开关 BT影视（同时同步插件与站点开关）。 */
+  const toggleBtbtla = async (enabled: boolean) => {
+    if (!data || busy) return;
+    if (dirty) {
+      toast.info('请先保存当前未保存的修改再拨动快捷开关。');
+      return;
+    }
+    const plugins = { ...obj(data.config.plugins) };
+    const ws = { ...obj(plugins.web_sources) };
+    const bt = { ...obj(ws.btbtla), enabled };
+    const nextPlugins = { ...plugins, web_sources: { ...ws, enabled, btbtla: bt } };
+    const ok = await draft.applySections({ plugins: nextPlugins }, data.revision);
+    if (ok) toast.success(`BT影视已${enabled ? '开启' : '关闭'}并立即生效`);
+  };
+
+  /** 即时开关 YYSUB 字幕组。 */
+  const toggleYysub = async (enabled: boolean) => {
+    if (!data || busy) return;
+    if (dirty) {
+      toast.info('请先保存当前未保存的修改再拨动快捷开关。');
+      return;
+    }
+    const nextYysub = { ...obj(data.config.yysub), enabled };
+    const ok = await draft.applySections({ yysub: nextYysub }, data.revision);
+    if (ok) toast.success(`YYSUB 字幕组已${enabled ? '开启' : '关闭'}并立即生效`);
+  };
+
+  /** 即时开关文件自动整理。 */
+  const toggleOrganizer = async (enabled: boolean) => {
+    if (!data || busy) return;
+    if (dirty) {
+      toast.info('请先保存当前未保存的修改再拨动快捷开关。');
+      return;
+    }
+    const plugins = { ...obj(data.config.plugins) };
+    const nextPlugins = { ...plugins, organizer: { ...obj(plugins.organizer), enabled } };
+    const ok = await draft.applySections({ plugins: nextPlugins }, data.revision);
+    if (ok) toast.success(`文件自动整理已${enabled ? '开启' : '关闭'}并立即生效`);
+  };
+
+  const handleLogout = async () => {
+    try {
+      await authApi.logout();
+      window.location.reload();
+    } catch (e) {
+      toast.error(errorMessage(e, '退出登录失败'));
+    }
+  };
+
+  const activeMeta = activeSection ? ALL_SETTINGS_ITEMS.find((i) => i.id === activeSection) ?? null : null;
+
+  const plugins = obj(config.plugins);
+  const wsCfg = obj(plugins.web_sources);
+  const btEnabled = wsCfg.enabled === true && obj(wsCfg.btbtla).enabled !== false;
+  const yyEnabled = obj(config.yysub).enabled === true;
+  const orgEnabled = obj(plugins.organizer).enabled !== false;
+  const tgCount = countTelegramChannels(config);
+  const btRule = getChannelRule(config, 'btbtla');
+  const yyRule = getChannelRule(config, 'yysub');
+
+  const renderActiveSection = (sectionId: SettingsSectionId) => {
+    if (!data) return null;
+    const secretProps = { secrets: data.secrets, onSecrets: draft.setSecrets };
+    switch (sectionId) {
       case 'channel_tg':
         return (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <SubSwitch
-                value={tgSub}
-                onChange={setTgSub}
-                options={[
-                  { value: 'rules', label: '群组与渠道规则' },
-                  { value: 'account', label: 'Telegram 账号与控制 Bot' },
-                ]}
-              />
-              <span className="text-xs text-muted-foreground">
-                {tgSub === 'rules'
-                  ? '管理 TG 频道/群组监听，以及 btbtla / yysub 专属目录与放行规则'
-                  : '配置 Telegram API 凭证、扫码登录与控制 Bot 推送'}
-              </span>
-            </div>
-            {tgSub === 'rules'
-              ? <SourcesTab config={config} catalog={catalog} update={update} />
-              : <TelegramTab config={config} setField={setField} {...secretProps} />}
+            <SubSwitch
+              value={tgSub}
+              onChange={setTgSub}
+              options={[
+                { value: 'rules', label: '频道列表' },
+                { value: 'account', label: '账号登录与控制 Bot' },
+              ]}
+            />
+            {tgSub === 'rules' ? (
+              <SourcesTab config={config} catalog={catalog} update={update} />
+            ) : (
+              <TelegramTab config={config} setField={setField} {...secretProps} />
+            )}
           </div>
         );
 
       case 'channel_bt':
         return (
-          <BtbtlaSettingsSection
-            config={config}
-            saved={data.config}
-            update={update}
-            hasBtRule={hasBtRule}
-            onCreateBtRule={createBtRule}
-          />
+          <div className="space-y-4">
+            <ChannelQuickRuleCard
+              channelKey="btbtla"
+              channelLabel="BT影视"
+              config={config}
+              onUpdateSources={(next) => update('sources', next)}
+            />
+            <BtbtlaSettingsSection
+              config={config}
+              saved={data.config}
+              update={update}
+              hasBtRule
+              onCreateBtRule={() => undefined}
+            />
+          </div>
         );
 
       case 'channel_yysub':
         return (
-          <YysubTab
-            config={config}
-            saved={data.config}
-            setField={setField}
-            update={update}
-            onGoRules={() => { setTgSub('rules'); openSection('channel_tg'); }}
-            {...secretProps}
-            pendingSecrets={draft.pendingSecrets}
-            setPendingSecret={draft.setPendingSecret}
-          />
+          <div className="space-y-4">
+            <ChannelQuickRuleCard
+              channelKey="yysub"
+              channelLabel="YYSUB"
+              config={config}
+              onUpdateSources={(next) => update('sources', next)}
+            />
+            <YysubTab
+              config={config}
+              saved={data.config}
+              setField={setField}
+              update={update}
+              onGoRules={() => { setTgSub('rules'); selectSection('channel_tg'); }}
+              {...secretProps}
+              pendingSecrets={draft.pendingSecrets}
+              setPendingSecret={draft.setPendingSecret}
+            />
+          </div>
         );
 
       case 'storage_115':
         return (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <SubSwitch
-                value={effectiveStorageSub}
-                onChange={setStorageSub}
-                options={[
-                  { value: 'dirs', label: '保存目录与默认规则' },
-                  { value: 'p115', label: '115 扫码登录与限速' },
-                ]}
-              />
-              <span className="text-xs text-muted-foreground">
-                {effectiveStorageSub === 'dirs'
-                  ? '设置电影/剧集/动漫在 115 中的目标文件夹、默认确认方式与转发'
-                  : '管理 115 网盘扫码凭证、请求限速与其他连接健康状态'}
-              </span>
-            </div>
-            {effectiveStorageSub === 'dirs' ? (
+            <SubSwitch
+              value={storageSub}
+              onChange={setStorageSub}
+              options={[
+                { value: 'login', label: '扫码登录与限速' },
+                { value: 'dirs', label: '保存目录与默认规则' },
+              ]}
+            />
+            {storageSub === 'login' ? (
+              <ConnectionsTab connections={data.connections} config={config} setField={setField} />
+            ) : (
               <BasicTab
                 config={config}
                 catalog={catalog}
@@ -301,213 +388,350 @@ export default function SettingsPage() {
                 dirty={draft.dirty}
                 applySections={draft.applySections}
               />
-            ) : (
-              <ConnectionsTab connections={data.connections} config={config} setField={setField} />
             )}
           </div>
         );
 
-      case 'rules_quality':
-        return <RecognitionTab config={config} setField={setField} />;
-
       case 'organizer':
-        return <OrganizerSettingsSection config={config} saved={data.config} update={update} />;
-
-      case 'local_library':
-        return <LocalLibrarySettingsSection config={config} saved={data.config} update={update} />;
-
-      case 'ai_tmdb':
         return (
-          <ServicesTab
-            config={config}
-            saved={data.config}
-            setField={setField}
-            {...secretProps}
-            pendingSecrets={draft.pendingSecrets}
-            setPendingSecret={draft.setPendingSecret}
-          />
-        );
-
-      case 'proxy':
-        return (
-          <ProxyTab
-            config={config}
-            saved={data.config}
-            setField={setField}
-            {...secretProps}
-            pendingSecrets={draft.pendingSecrets}
-            setPendingSecret={draft.setPendingSecret}
-          />
-        );
-
-      case 'appearance':
-        return <AppearanceTab />;
-
-      case 'plugins_more':
-        return <MorePluginsSection catalog={catalog} config={config} update={update} />;
-
-      case 'system':
-        return (
-          <div className="space-y-5">
-            {/* 常用运维快捷入口，不再藏在「更多」角落 */}
-            <div className="grid gap-3 sm:grid-cols-3">
-              {[
-                { to: '/logs', title: '运行日志', desc: '实时查看后台抓取与转存日志', icon: ScrollText },
-                { to: '/stats', title: '数据统计', desc: '查看入库量、来源质量与 AI 消耗', icon: ChartColumn },
-                { to: '/update', title: '版本更新', desc: '检查版本与查看更新说明', icon: Sparkles },
-              ].map((card) => {
-                const Icon = card.icon;
-                return (
-                  <Link
-                    key={card.to}
-                    to={card.to}
-                    className="press flex items-center gap-3 rounded-xl border border-border/70 bg-card/80 p-3.5 shadow-card hover:border-primary/40"
-                  >
-                    <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary/12 text-primary-ink">
-                      <Icon className="size-4" />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-[13.5px] font-semibold">{card.title}</div>
-                      <p className="truncate text-xs text-muted-foreground">{card.desc}</p>
-                    </div>
-                    <ChevronRight className="size-4 shrink-0 text-muted-foreground/60" />
-                  </Link>
-                );
-              })}
-            </div>
-            <SystemTab config={config} setField={setField} {...secretProps} />
+          <div className="space-y-4">
+            <SubSwitch
+              value={organizerSub}
+              onChange={setOrganizerSub}
+              options={[
+                { value: 'rename', label: '文件重命名整理' },
+                { value: 'local', label: '本地影视库去重' },
+              ]}
+            />
+            {organizerSub === 'rename' ? (
+              <OrganizerSettingsSection config={config} saved={data.config} update={update} />
+            ) : (
+              <LocalLibrarySettingsSection config={config} saved={data.config} update={update} />
+            )}
           </div>
         );
+
+      case 'advanced_system':
+        return (
+          <div className="space-y-5">
+            <SubSwitch
+              value={advancedSub}
+              onChange={setAdvancedSub}
+              options={[
+                { value: 'ai_proxy', label: 'AI / TMDB 与代理' },
+                { value: 'appearance_ops', label: '外观、日志与安全' },
+                { value: 'expert', label: '专家规则微调' },
+              ]}
+            />
+
+            {advancedSub === 'ai_proxy' ? (
+              <div className="space-y-5">
+                <ServicesTab
+                  config={config}
+                  saved={data.config}
+                  setField={setField}
+                  {...secretProps}
+                  pendingSecrets={draft.pendingSecrets}
+                  setPendingSecret={draft.setPendingSecret}
+                />
+                <ProxyTab
+                  config={config}
+                  saved={data.config}
+                  setField={setField}
+                  {...secretProps}
+                  pendingSecrets={draft.pendingSecrets}
+                  setPendingSecret={draft.setPendingSecret}
+                />
+              </div>
+            ) : advancedSub === 'appearance_ops' ? (
+              <div className="space-y-5">
+                <AppearanceTab />
+                <SystemShortcutsCard authRequired={authRequired} onLogout={() => void handleLogout()} />
+                <SystemTab config={config} setField={setField} {...secretProps} />
+              </div>
+            ) : (
+              <div className="space-y-5">
+                <RecognitionTab config={config} setField={setField} />
+                <MorePluginsSection catalog={catalog} config={config} update={update} />
+              </div>
+            )}
+          </div>
+        );
+
+      default:
+        return null;
     }
   };
 
   return (
     <ConfigFrame
       draft={draft}
-      title={showMobileList ? '设置' : (isMobile && currentMeta ? currentMeta.label : '设置')}
+      title="设置"
       description={
-        showMobileList
-          ? '按使用场景分组管理渠道、115 网盘、整理与服务；修改后在底部统一保存。'
-          : (isMobile && currentMeta
-            ? currentMeta.subtitle
-            : '按使用场景分组管理资源渠道、网盘整理与系统服务；常规项在底部统一保存，密钥与外观立即生效。')
+        activeMeta && !isDesktop
+          ? activeMeta.subtitle
+          : '运行模式与快捷开关点完立即生效；进入子页修改表单后点保存即可。'
       }
-      dirtyLabels={dirtySections.map((s) => s.label)}
-      onSave={() => void draft.save('设置已保存并立即生效')}
+      dirtyLabels={dirtyLabels}
+      onSave={() => void draft.save('设置已保存并生效')}
     >
-      {data && secretProps ? (
+      {data ? (
         <>
-          <OnboardingBanner
-            config={config}
-            p115Connected={p115Connected}
-            onJump={(target) => {
-              if (target === 'storage_115' && !p115Connected) setStorageSub('p115');
-              openSection(target);
-            }}
-          />
+          {/* ========== 移动端（< lg）：方案 B 极简总控首页 ↔ 子页 ========== */}
+          {!isDesktop ? (
+            activeSection && activeMeta ? (
+              <div className="space-y-4">
+                <div className="glass-page glass-blur sticky top-[calc(3.25rem+env(safe-area-inset-top))] z-20 -mx-4 flex items-center justify-between gap-2 border-b border-border/80 px-4 py-2.5">
+                  <button
+                    type="button"
+                    onClick={() => selectSection(null)}
+                    className="press inline-flex items-center gap-1.5 text-sm font-medium text-foreground"
+                  >
+                    <ArrowLeft className="size-4 text-primary-ink" />
+                    <span>设置</span>
+                  </button>
+                  <span className="truncate text-sm font-semibold text-foreground">{activeMeta.label}</span>
+                  {dirty ? (
+                    <Button
+                      size="sm"
+                      disabled={busy || Boolean(data.config_error)}
+                      onClick={() => void draft.save('设置已保存并生效')}
+                    >
+                      {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Save className="size-3.5" />}
+                      保存
+                    </Button>
+                  ) : (
+                    <span className="w-10" />
+                  )}
+                </div>
 
-          {/* 移动端：系统设置式分组列表（一级目录） */}
-          {showMobileList ? (
-            <div className="space-y-5 lg:hidden">
-              {SETTINGS_GROUPS.map((group) => (
-                <section key={group.id} className="space-y-2">
-                  <h2 className="px-1 text-xs font-semibold tracking-wide text-muted-foreground">
-                    {group.title}
-                  </h2>
-                  <div className="overflow-hidden rounded-xl border border-border/70 glass-panel shadow-card divide-y divide-border/60">
-                    {group.items.map((item) => {
-                      const Icon = item.icon;
-                      const badge = getSectionStatus(item.id, { config, connections: data.connections, secrets: data.secrets });
-                      const dirty = isSectionDirty(item.dirtyPaths);
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => openSection(item.id)}
-                          className="press flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-accent/50"
-                        >
-                          <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted/80 text-primary-ink">
-                            <Icon className="size-4" />
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span className="truncate text-[14px] font-medium text-foreground">{item.label}</span>
-                              {dirty ? <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-label="有未保存修改" /> : null}
-                            </div>
-                            <p className="mt-0.5 truncate text-xs text-muted-foreground">{item.subtitle}</p>
+                {renderActiveSection(activeSection)}
+              </div>
+            ) : (
+              <div className="space-y-4 pb-6">
+                {/* 1. 当前运行模式 4 档总控 */}
+                <PresetModeCard
+                  config={config}
+                  busy={busy}
+                  onSelectPreset={(id) => void handleSelectPreset(id)}
+                />
+
+                {/* 2. 全部资源渠道统一开关总卡 */}
+                <section>
+                  <div className="mb-1.5 px-1 text-[11.5px] font-medium text-muted-foreground">全部资源渠道</div>
+                  <div className="divide-y divide-border/70 overflow-hidden rounded-2xl border border-border/80 bg-card/85">
+                    {/* Telegram 频道 */}
+                    <button
+                      type="button"
+                      onClick={() => selectSection('channel_tg')}
+                      className="press flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-accent/40"
+                    >
+                      <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-secondary text-primary-ink">
+                        <Radio className="size-4" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-medium text-foreground">Telegram 频道</div>
+                        <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                          {tgCount > 0 ? `${tgCount} 个频道监听中` : '点击添加 TG 频道与账号'}
+                        </div>
+                      </div>
+                      <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                        <StatusDot tone={tgCount > 0 ? 'ok' : 'off'} />
+                        <ChevronRight className="size-4 text-faint" />
+                      </span>
+                    </button>
+
+                    {/* BT影视 (btbtla) */}
+                    <div className="flex items-center gap-3 px-4 py-3.5">
+                      <button
+                        type="button"
+                        onClick={() => selectSection('channel_bt')}
+                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                      >
+                        <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-secondary text-primary-ink">
+                          <Globe className="size-4" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-medium text-foreground">BT影视 (btbtla)</div>
+                          <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                            {btEnabled
+                              ? `已开启${btRule.saveTo ? ` · 存至 ${btRule.saveTo}` : ' · 定时抓磁力'}`
+                              : '免登录自动抓热门电影/剧集磁力'}
                           </div>
-                          <div className="flex shrink-0 items-center gap-2">
-                            {badge ? (
-                              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                                <StatusDot tone={badge.tone} />
-                                <span className="max-w-[92px] truncate">{badge.text}</span>
-                              </span>
-                            ) : null}
-                            <ChevronRight className="size-4 text-muted-foreground/60" />
+                        </div>
+                      </button>
+                      <Switch
+                        checked={btEnabled}
+                        disabled={busy}
+                        aria-label="开启或关闭 BT影视"
+                        onCheckedChange={(v) => void toggleBtbtla(v)}
+                      />
+                    </div>
+
+                    {/* YYSUB 字幕组 */}
+                    <div className="flex items-center gap-3 px-4 py-3.5">
+                      <button
+                        type="button"
+                        onClick={() => selectSection('channel_yysub')}
+                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                      >
+                        <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-secondary text-primary-ink">
+                          <Tv className="size-4" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-medium text-foreground">YYSUB 字幕组</div>
+                          <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                            {yyEnabled
+                              ? `${data.secrets.yysub_cookie?.set ? 'Cookie 已就绪' : '待填 Cookie'}${yyRule.saveTo ? ` · 存至 ${yyRule.saveTo}` : ''}`
+                              : '人人影视追剧巡检与搜片'}
                           </div>
-                        </button>
-                      );
-                    })}
+                        </div>
+                      </button>
+                      <Switch
+                        checked={yyEnabled}
+                        disabled={busy}
+                        aria-label="开启或关闭 YYSUB 字幕组"
+                        onCheckedChange={(v) => void toggleYysub(v)}
+                      />
+                    </div>
+
+                    {/* + 接入新频道 */}
+                    <button
+                      type="button"
+                      onClick={() => { setTgSub('rules'); selectSection('channel_tg'); }}
+                      className="press flex w-full items-center gap-2.5 px-4 py-3 text-left text-xs font-medium text-primary-ink transition-colors hover:bg-accent/40"
+                    >
+                      <Plus className="size-4" />
+                      <span>接入新 Telegram 频道</span>
+                    </button>
                   </div>
                 </section>
-              ))}
-            </div>
-          ) : (
-            <div className="flex flex-col gap-5 lg:flex-row lg:items-start">
-              {/* 移动端二级子页返回条 */}
-              {isMobile ? (
-                <div className="flex items-center justify-between lg:hidden">
-                  <Button type="button" variant="ghost" size="sm" className="-ml-2 text-muted-foreground" onClick={backToMobileList}>
-                    <ArrowLeft className="size-4" />
-                    返回全部设置
-                  </Button>
-                </div>
-              ) : null}
 
-              {/* 桌面端左侧 4 大分组目录栏 */}
-              <aside className="hidden w-64 shrink-0 space-y-5 lg:sticky lg:top-20 lg:block" aria-label="设置分组导航">
-                {SETTINGS_GROUPS.map((group) => (
-                  <div key={group.id} className="space-y-1">
-                    <div className="px-2.5 text-[11.5px] font-semibold tracking-wide text-muted-foreground">
-                      {group.title}
-                    </div>
-                    <div className="space-y-0.5">
-                      {group.items.map((item) => {
-                        const Icon = item.icon;
-                        const active = activeSection === item.id;
-                        const badge = getSectionStatus(item.id, { config, connections: data.connections, secrets: data.secrets });
-                        const dirty = isSectionDirty(item.dirtyPaths);
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => openSection(item.id)}
-                            aria-current={active ? 'page' : undefined}
-                            className={cn(
-                              'press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors',
-                              active
-                                ? 'bg-card font-semibold text-foreground shadow-btn ring-1 ring-border/70'
-                                : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
-                            )}
-                          >
-                            <Icon className={cn('size-4 shrink-0', active ? 'text-primary-ink' : 'text-muted-foreground')} />
-                            <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                            {dirty ? (
-                              <span className="size-1.5 shrink-0 rounded-full bg-warning" title="有未保存修改" />
-                            ) : badge ? (
-                              <StatusDot tone={badge.tone} />
-                            ) : null}
-                          </button>
-                        );
-                      })}
+                {/* 3. 网盘与整理 */}
+                <section>
+                  <div className="mb-1.5 px-1 text-[11.5px] font-medium text-muted-foreground">网盘与整理</div>
+                  <div className="divide-y divide-border/70 overflow-hidden rounded-2xl border border-border/80 bg-card/85">
+                    <button
+                      type="button"
+                      onClick={() => selectSection('storage_115')}
+                      className="press flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-accent/40"
+                    >
+                      <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-secondary text-primary-ink">
+                        <HardDrive className="size-4" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-medium text-foreground">115 网盘</div>
+                        <div className="mt-0.5 truncate text-xs text-muted-foreground">扫码登录、保存目录与限速</div>
+                      </div>
+                      <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                        <StatusDot tone={p115Connected ? 'ok' : 'warn'} />
+                        <span>{p115Connected ? '已连接' : '待登录'}</span>
+                        <ChevronRight className="size-4 text-faint" />
+                      </span>
+                    </button>
+
+                    <div className="flex items-center gap-3 px-4 py-3.5">
+                      <button
+                        type="button"
+                        onClick={() => selectSection('organizer')}
+                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                      >
+                        <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-secondary text-primary-ink">
+                          <FolderCog className="size-4" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-medium text-foreground">文件自动整理</div>
+                          <div className="mt-0.5 truncate text-xs text-muted-foreground">重命名归档、分类落盘与本地去重</div>
+                        </div>
+                      </button>
+                      <Switch
+                        checked={orgEnabled}
+                        disabled={busy}
+                        aria-label="开启或关闭文件自动整理"
+                        onCheckedChange={(v) => void toggleOrganizer(v)}
+                      />
                     </div>
                   </div>
-                ))}
-              </aside>
+                </section>
 
-              {/* 右侧主内容区 */}
-              <div className="min-w-0 flex-1">
-                {renderSectionContent()}
+                {/* 4. 高级与系统 */}
+                <section>
+                  <div className="overflow-hidden rounded-2xl border border-border/80 bg-card/85">
+                    <button
+                      type="button"
+                      onClick={() => selectSection('advanced_system')}
+                      className="press flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-accent/40"
+                    >
+                      <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-secondary text-primary-ink">
+                        <SlidersHorizontal className="size-4" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-medium text-foreground">高级与系统</div>
+                        <div className="mt-0.5 truncate text-xs text-muted-foreground">AI / 代理、外观主题、日志更新与专家微调</div>
+                      </div>
+                      <ChevronRight className="size-4 shrink-0 text-faint" />
+                    </button>
+                  </div>
+                </section>
+              </div>
+            )
+          ) : (
+            /* ========== 桌面端（lg+）：顶部 4 档总控 + 左精简 6 项导航 + 右配置内容 ========== */
+            <div className="space-y-5">
+              <PresetModeCard
+                config={config}
+                busy={busy}
+                onSelectPreset={(id) => void handleSelectPreset(id)}
+              />
+
+              <div className="grid gap-6 lg:grid-cols-[248px_minmax(0,1fr)]">
+                <aside className="lg:sticky lg:top-[4.5rem] lg:self-start">
+                  <nav aria-label="设置分组" className="space-y-4">
+                    {SETTINGS_GROUPS.map((group) => (
+                      <div key={group.id}>
+                        <div className="mb-1.5 px-2.5 text-[11px] font-medium tracking-wide text-faint">
+                          {group.title}
+                        </div>
+                        <div className="space-y-0.5">
+                          {group.items.map((item) => {
+                            const Icon = item.icon;
+                            const status = getSectionStatus(item.id, config, data.secrets, p115Connected);
+                            const isDirty = item.dirtyPaths.some(changed);
+                            const active = activeSection === item.id;
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => selectSection(item.id)}
+                                className={cn(
+                                  'press flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-left text-[13px] transition-colors',
+                                  active
+                                    ? 'bg-accent font-semibold text-foreground shadow-[inset_0_0_0_1px_var(--line)]'
+                                    : 'text-muted-foreground hover:bg-accent/55 hover:text-foreground',
+                                )}
+                              >
+                                <Icon className={cn('size-4 shrink-0', active ? 'text-primary-ink' : 'text-muted-foreground')} strokeWidth={1.8} />
+                                <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                                {isDirty ? (
+                                  <span className="size-1.5 shrink-0 rounded-full bg-warning" title="有未保存修改" />
+                                ) : status ? (
+                                  <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-faint">
+                                    <StatusDot tone={status.tone} />
+                                    <span className="max-w-[76px] truncate">{status.label}</span>
+                                  </span>
+                                ) : null}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </nav>
+                </aside>
+
+                <div className="min-w-0">
+                  {activeSection ? renderActiveSection(activeSection) : null}
+                </div>
               </div>
             </div>
           )}

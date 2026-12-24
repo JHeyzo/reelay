@@ -74,6 +74,7 @@ const router = createBrowserRouter([{
         { path: 'inbox', element: <InboxPage /> },
         { path: 'tasks', element: <TasksPage /> },
         { path: 'config', element: <SettingsPage /> },
+        { path: 'settings', element: <Navigate to="/config" replace /> },
         { path: 'extensions', element: <PluginsPage /> },
         { path: 'logs', element: <LogsPage /> },
         { path: 'storage', element: <StoragePage /> },

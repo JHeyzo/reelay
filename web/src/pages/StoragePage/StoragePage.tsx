@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { EmptyState } from '@/components/app/EmptyState';
+import { MediaHubTabs } from '@/components/app/MediaHubTabs';
 import { Page } from '@/components/app/Page';
 import { Panel } from '@/components/app/Panel';
 import { Button } from '@/components/ui/button';
@@ -48,20 +49,14 @@ export default function StoragePage() {
 
   return (
     <Page
-      title="影视库 · 115 网盘目录"
-      description="只读浏览你的 115 网盘，核对保存目录是否正确；不会创建、移动或删除任何文件。"
+      title="影库"
       actions={(
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-border/80 bg-muted/60 p-0.5 text-xs">
-            <Link to="/library" className="rounded-md px-2.5 py-1 text-muted-foreground hover:text-foreground">已入库影片</Link>
-            <span className="rounded-md bg-card px-2.5 py-1 font-medium text-foreground shadow-btn">115 网盘目录</span>
-          </div>
-          <Button variant="outline" size="sm" className="bg-card" disabled={busy} onClick={dir.reload}>
-            <RefreshCw className={cn(busy && 'animate-spin')} />刷新
-          </Button>
-        </div>
+        <Button variant="outline" size="sm" className="bg-card" disabled={busy} onClick={dir.reload}>
+          <RefreshCw className={cn(busy && 'animate-spin')} />刷新
+        </Button>
       )}
     >
+      <MediaHubTabs />
       <Panel bodyClassName="p-0 overflow-hidden">
         <div className="flex items-center gap-3 border-b border-border/70 px-4 py-2.5 sm:px-5">
           <nav aria-label="当前位置" className="min-w-0 flex-1 overflow-x-auto">

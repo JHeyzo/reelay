@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowRight, Inbox, Sparkles } from 'lucide-react';
+import { AlertTriangle, Inbox, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -23,7 +23,7 @@ import { describeDeskTarget, focusSelectedQueueItem, resolveDeskShortcut } from 
 import type { IInboxItem, ITaskSummary } from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
 import { adviceKey, advicePending, markSubscribed, withoutTasks, type InboxData, type InboxTab } from '@/pages/InboxPage/inbox';
-import { PipelineStrip } from './PipelineStrip';
+import { MobileSwipeDeck } from './MobileSwipeDeck';
 import { ReelBar } from './ReelBar';
 import { EmptyScreeningStage, ScreeningStage, type FrameMotion } from './ScreeningStage';
 
@@ -34,7 +34,7 @@ interface DeskSnapshot extends InboxData {
   autoSources: ISourceInsight[];
 }
 
-// 检片台每类最多取多少条；超出时提示去批量审批页处理剩余。
+// 检片台每类最多取多少条；超出时提示去批量审片页处理剩余。
 const DESK_QUEUE_LIMIT = 50;
 
 const fetchDesk = (): Promise<DeskSnapshot> => Promise.all([
@@ -59,41 +59,6 @@ function matchSubscription(item: IInboxItem | null, subs: ISubscription[]): ISub
   if (!item || !item.title || item.media_type === 'movie') return null;
   const key = item.title.trim().toLowerCase();
   return subs.find((s) => !s.finished && s.title.trim().toLowerCase() === key && (item.season == null || s.season === item.season)) ?? null;
-}
-
-/** 移动端横向片条紧凑按钮：一屏内同时露出待审片条切换与下方主操作。 */
-function MobileQueueChip({ item, selected, onSelect }: { item: IInboxItem; selected: boolean; onSelect: () => void }) {
-  const manual = item.state === 'need_manual';
-  const ep = episodeLabel(item.season, item.episodes, item.episode_pairs) || mediaTypeLabel(item.media_type);
-  return (
-    <button
-      type="button"
-      data-queue-item
-      onClick={onSelect}
-      aria-current={selected ? 'true' : undefined}
-      className={cn(
-        'press relative flex w-44 shrink-0 items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors',
-        selected
-          ? 'bg-accent shadow-[inset_0_0_0_1px_var(--primary)]'
-          : 'bg-card/70 hover:bg-accent/60',
-      )}
-    >
-      <MediaCover
-        title={item.title}
-        posterPath={item.poster_path}
-        mediaType={item.media_type}
-        quality="w185"
-        className="w-8 shrink-0 rounded-sm"
-      />
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-[13px] font-semibold text-foreground">{item.title || '尚未识别'}</div>
-        <div className="mt-0.5 flex items-center justify-between gap-1 font-mono text-[11px]">
-          <span className={cn('truncate font-semibold', manual ? 'text-destructive-ink' : 'text-primary-ink')}>{ep}</span>
-          <span className="shrink-0 text-faint">{manual ? '人工' : `${Math.round(item.confidence * 100)}%`}</span>
-        </div>
-      </div>
-    </button>
-  );
 }
 
 /** 左侧片条队列的单行条目（桌面端）。 */
@@ -480,30 +445,52 @@ export default function DashboardPage() {
   const topAutoSource = data?.autoSources[0] ?? null;
 
   return (
-    <div className="flex min-h-[calc(100vh-3.5rem)] flex-col pb-[calc(5.25rem+env(safe-area-inset-bottom))] lg:h-[calc(100vh-3.5rem)] lg:min-h-[680px] lg:overflow-hidden lg:pb-0">
+    <div className="flex min-h-[calc(100vh-3.25rem)] flex-col pb-[calc(5.25rem+env(safe-area-inset-bottom))] lg:h-[calc(100vh-3.5rem)] lg:min-h-[680px] lg:overflow-hidden lg:pb-0">
       {/* 系统告警与刷新错误条（仅异常时出现） */}
       {error ? (
-        <div className="border-b border-border px-5 py-2 lg:px-7">
+        <div className="border-b border-border px-4 py-2 lg:px-7">
           <RefreshError error={error} onRetry={refresh} className="rounded-md py-2" />
         </div>
       ) : null}
       {d?.alerts?.map((alert) => (
-        <div key={alert.key} role="alert" className="flex items-center gap-3 border-b border-warning/30 bg-warning/10 px-5 py-2.5 text-xs lg:px-7">
+        <div key={alert.key} role="alert" className="flex items-center gap-3 border-b border-warning/30 bg-warning/10 px-4 py-2.5 text-xs lg:px-7">
           <AlertTriangle className="size-4 shrink-0 text-warning-ink" />
           <span className="min-w-0 flex-1 font-medium text-foreground">{alert.text}</span>
           <span className="shrink-0 font-mono text-faint" title={fullTime(alert.since)}>始于 {relativeTime(alert.since)}</span>
         </div>
       ))}
 
-      {/* 顶部紧凑 3 节点流水线状态条（可折叠，点节点直达对应设置） */}
-      <PipelineStrip dashboard={d} />
+      {/* 移动端：方案 B 单手极速滑卡审片流 */}
+      {!data ? (
+        <div className="flex flex-1 flex-col gap-3 px-4 pt-4 lg:hidden">
+          <Skeleton className="h-8 w-36" />
+          <Skeleton className="flex-1 rounded-2xl" />
+          <Skeleton className="h-12 w-full rounded-xl" />
+        </div>
+      ) : (
+        <MobileSwipeDeck
+          tab={tab}
+          pendingCount={pendingItems.length}
+          manualCount={manualItems.length}
+          onTabChange={(next) => { setPickedTab(next); setSelectedId(null); setFrameMotion('idle'); }}
+          items={queueItems}
+          selectedIndex={selectedIndex}
+          onSelectIndex={selectQueueIndex}
+          dirs={saveDirs?.save_dirs ?? []}
+          dir={deskDir}
+          onDirChange={setDeskDir}
+          busy={currentItem ? busy.has(currentItem.task_id) : false}
+          onOpenDetail={(id) => setOpenId(id)}
+          onAct={(target, action, opts) => void act(target, action, opts)}
+        />
+      )}
 
-      {/* 中部主工作区：左片条队列（36%）+ 右大画幅审核区（64%） */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(360px,452px)_minmax(0,1fr)]">
+      {/* 桌面端：左片条队列 + 右大画幅审片台 */}
+      <div className="hidden min-h-0 flex-1 lg:grid lg:grid-cols-[minmax(360px,452px)_minmax(0,1fr)]">
         {/* 左栏：待审胶片队列 */}
-        <aside className="flex min-h-0 min-w-0 flex-col border-b border-border bg-secondary/75 lg:border-b-0 lg:border-r">
+        <aside className="flex min-h-0 min-w-0 flex-col border-r border-border bg-secondary/75">
           <div className="flex items-center justify-between gap-2 border-b border-border/75 px-5 py-3.5">
-            <div role="tablist" aria-label="检片队列" className="flex items-baseline gap-5">
+            <div role="tablist" aria-label="审片队列" className="flex items-baseline gap-5">
               <button
                 type="button"
                 role="tab"
@@ -544,9 +531,9 @@ export default function DashboardPage() {
               </span>
               <Link
                 to="/inbox"
-                className="press rounded-md border border-border/80 bg-muted/60 px-2 py-1 text-[11.5px] font-medium text-muted-foreground hover:bg-card hover:text-foreground"
+                className="press rounded-md border border-border/80 bg-muted/60 px-2.5 py-1 text-[11.5px] font-medium text-muted-foreground hover:bg-card hover:text-foreground"
               >
-                批量处理
+                批量审片
               </Link>
             </div>
           </div>
@@ -564,20 +551,10 @@ export default function DashboardPage() {
                     className="mb-1.5 flex items-center justify-between gap-2 rounded-md bg-warning/10 px-2.5 py-1.5 text-[11.5px] text-warning-ink hover:bg-warning/15"
                   >
                     <span>当前列表仅显示前 {queueItems.length} 条，共 {queueTotal} 条</span>
-                    <span className="shrink-0 font-semibold">切换批量处理 →</span>
+                    <span className="shrink-0 font-semibold">切换批量审片 →</span>
                   </Link>
                 ) : null}
-                <div className="flex gap-2 overflow-x-auto pb-0.5 lg:hidden">
-                  {queueItems.map((item, idx) => (
-                    <MobileQueueChip
-                      key={item.task_id}
-                      item={item}
-                      selected={currentItem?.task_id === item.task_id}
-                      onSelect={() => selectQueueIndex(idx)}
-                    />
-                  ))}
-                </div>
-                <div ref={queueListRef} className="relative hidden space-y-1 lg:block">
+                <div ref={queueListRef} className="relative space-y-1">
                   {rail ? (
                     <span
                       aria-hidden
@@ -616,35 +593,25 @@ export default function DashboardPage() {
             )}
           </div>
 
-          {/* 队列底部：AI 来源自动放行建议或批量审批入口（桌面端常驻，移动端放入更紧凑的一行） */}
-          <div className="hidden items-center justify-between gap-2 border-t border-border/75 bg-background/45 px-5 py-3 text-xs lg:flex">
-            {topAutoSource ? (
-              <>
-                <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-muted-foreground">
-                  <Sparkles className="size-3.5 shrink-0 text-primary-ink" />
-                  <span className="truncate">AI 建议：{(topAutoSource.bots ?? [topAutoSource.source]).join('、')} 可自动放行</span>
-                </span>
-                <button
-                  type="button"
-                  disabled={enablingSource}
-                  onClick={() => void enableAutoSource(topAutoSource)}
-                  className="shrink-0 font-semibold text-primary-ink hover:underline disabled:opacity-50"
-                >
-                  开启自动 →
-                </button>
-              </>
-            ) : (
-              <>
-                <span className="truncate font-mono text-faint">共 {pendingItems.length + manualItems.length} 条待处理</span>
-                <Link to="/inbox" className="inline-flex shrink-0 items-center gap-1 font-semibold text-primary-ink hover:underline">
-                  批量审批<ArrowRight className="size-3" />
-                </Link>
-              </>
-            )}
-          </div>
+          {topAutoSource ? (
+            <div className="flex items-center justify-between gap-2 border-t border-border/75 bg-background/45 px-5 py-3 text-xs">
+              <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-muted-foreground">
+                <Sparkles className="size-3.5 shrink-0 text-primary-ink" />
+                <span className="truncate">AI 建议：{(topAutoSource.bots ?? [topAutoSource.source]).join('、')} 可自动放行</span>
+              </span>
+              <button
+                type="button"
+                disabled={enablingSource}
+                onClick={() => void enableAutoSource(topAutoSource)}
+                className="shrink-0 font-semibold text-primary-ink hover:underline disabled:opacity-50"
+              >
+                开启自动 →
+              </button>
+            </div>
+          ) : null}
         </aside>
 
-        {/* 右栏：全幅检片舞台 */}
+        {/* 右栏：全幅审片舞台 */}
         {!data ? (
           <div className="space-y-4 p-8">
             <Skeleton className="h-6 w-72" />
@@ -680,14 +647,16 @@ export default function DashboardPage() {
         )}
       </div>
 
-      {/* 底部 35mm 胶片接力轨：正在转存 + 最近入库 */}
-      <ReelBar
-        dashboard={d}
-        active={data?.active ?? []}
-        recent={data?.recent ?? []}
-        recentlyQueuedId={recentlyQueuedId}
-        onOpenTask={(id) => setOpenId(id)}
-      />
+      {/* 桌面端底部 35mm 胶片接力轨（移动端隐藏，专注单手滑卡） */}
+      <div className="hidden lg:block">
+        <ReelBar
+          dashboard={d}
+          active={data?.active ?? []}
+          recent={data?.recent ?? []}
+          recentlyQueuedId={recentlyQueuedId}
+          onOpenTask={(id) => setOpenId(id)}
+        />
+      </div>
 
       <TaskDetailSheet
         taskId={openId}

@@ -9,6 +9,7 @@ import { SideBackdrop } from '@/components/app/Backdrop';
 import { EpisodeProgress } from '@/components/app/EpisodeProgress';
 import { ErrorState } from '@/components/app/ErrorState';
 import { MediaCover } from '@/components/app/MediaCover';
+import { MediaHubTabs } from '@/components/app/MediaHubTabs';
 import { Page } from '@/components/app/Page';
 import { Segmented } from '@/components/app/Segmented';
 import { Select } from '@/components/app/Select';
@@ -334,8 +335,7 @@ export default function SubscriptionsPage() {
 
   return (
     <Page
-      title="追剧订阅"
-      description="订阅剧集的新集将自动接力转存，并按季追踪缺集连续轨。"
+      title="影库"
       actions={data ? (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs text-muted-foreground tabular-nums">
           <span>在追 <b className="font-semibold text-foreground">{totalActive}</b> 部</span>
@@ -354,6 +354,7 @@ export default function SubscriptionsPage() {
         </div>
       ) : null}
     >
+      <MediaHubTabs />
       {subs.error && !data ? (
         <ErrorState title="订阅读取失败" error={subs.error} onRetry={subs.reload} retrying={subs.loading} className="mb-5" />
       ) : null}

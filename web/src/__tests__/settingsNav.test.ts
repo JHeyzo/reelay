@@ -1,56 +1,84 @@
 import { describe, expect, it } from 'vitest';
+import {
+  buildPresetSections,
+  countTelegramChannels,
+  detectStrategyPreset,
+  getChannelRule,
+  isWebChannelOnlyRule,
+  upsertChannelRule,
+} from '@/pages/ConfigPage/presets';
 import { getSectionStatus, resolveRequestedSection } from '@/pages/ConfigPage/settingsNav';
 
-describe('settingsNav 路由兼容与状态摘要', () => {
-  it('无参数时返回 null（手机端展示系统分组目录）', () => {
+describe('settingsNav 路由兼容与状态计算', () => {
+  it('无参数时返回 null（移动端显示极简总控首页，桌面端回落默认分组）', () => {
     expect(resolveRequestedSection(new URLSearchParams())).toBeNull();
   });
 
-  it('正确解析新 section 参数并兼容所有旧 tab/channel 链接', () => {
-    expect(resolveRequestedSection(new URLSearchParams('section=organizer'))).toBe('organizer');
-    expect(resolveRequestedSection(new URLSearchParams('tab=common'))).toBe('storage_115');
-    expect(resolveRequestedSection(new URLSearchParams('tab=connections'))).toBe('storage_115');
+  it('兼容所有历史 ?tab= 与 ?channel= 与 ?section= 跳转链接', () => {
     expect(resolveRequestedSection(new URLSearchParams('tab=sources'))).toBe('channel_tg');
-    expect(resolveRequestedSection(new URLSearchParams('tab=sources&channel=btbtla'))).toBe('channel_bt');
-    expect(resolveRequestedSection(new URLSearchParams('tab=sources&channel=yysub'))).toBe('channel_yysub');
-    expect(resolveRequestedSection(new URLSearchParams('tab=yysub'))).toBe('channel_yysub');
+    expect(resolveRequestedSection(new URLSearchParams('tab=channels&channel=btbtla'))).toBe('channel_bt');
+    expect(resolveRequestedSection(new URLSearchParams('tab=channels&channel=yysub'))).toBe('channel_yysub');
     expect(resolveRequestedSection(new URLSearchParams('tab=telegram'))).toBe('channel_tg');
-    expect(resolveRequestedSection(new URLSearchParams('tab=advanced'))).toBe('rules_quality');
-    expect(resolveRequestedSection(new URLSearchParams('tab=services'))).toBe('ai_tmdb');
-    expect(resolveRequestedSection(new URLSearchParams('tab=proxy'))).toBe('proxy');
-    expect(resolveRequestedSection(new URLSearchParams('tab=system'))).toBe('system');
-    expect(resolveRequestedSection(new URLSearchParams('tab=appearance'))).toBe('appearance');
+    expect(resolveRequestedSection(new URLSearchParams('tab=yysub'))).toBe('channel_yysub');
+    expect(resolveRequestedSection(new URLSearchParams('tab=connections'))).toBe('storage_115');
+    expect(resolveRequestedSection(new URLSearchParams('tab=common'))).toBe('storage_115');
+    expect(resolveRequestedSection(new URLSearchParams('tab=advanced'))).toBe('advanced_system');
+    expect(resolveRequestedSection(new URLSearchParams('tab=services'))).toBe('advanced_system');
+    expect(resolveRequestedSection(new URLSearchParams('tab=proxy'))).toBe('advanced_system');
+    expect(resolveRequestedSection(new URLSearchParams('tab=appearance'))).toBe('advanced_system');
+    expect(resolveRequestedSection(new URLSearchParams('tab=system'))).toBe('advanced_system');
+    expect(resolveRequestedSection(new URLSearchParams('section=local_library'))).toBe('organizer');
+    expect(resolveRequestedSection(new URLSearchParams('section=rules'))).toBe('advanced_system');
+    expect(resolveRequestedSection(new URLSearchParams('section=channel_bt'))).toBe('channel_bt');
   });
 
-  it('按当前配置和连接状态生成准确的状态胶囊', () => {
-    const config = {
-      sources: [{ bot: '@chan1' }],
-      defaults: { approval_mode: 'manual' },
-      yysub: { enabled: true },
+  it('正确计算资源渠道与网盘状态徽章', () => {
+    const cfg = {
+      sources: [{ bot: '@movie_bot' }, { bot: 'btbtla', save_to: '电影' }],
       plugins: {
-        web_sources: { enabled: true, poll_interval_minutes: 15 },
+        web_sources: { enabled: true, btbtla: { enabled: true, interval_minutes: 30 } },
         organizer: { enabled: true },
-        local_library: { enabled: false },
+        local_library: { enabled: true },
       },
-      proxy: { url: 'http://127.0.0.1:7890' },
-    };
-    const connections = {
-      telegram: { configured: true, status: 'connected', label: 'Telegram' },
-      p115: { configured: true, status: 'connected', label: '115' },
+      yysub: { enabled: true },
+      save_dirs: { 电影: '1001' },
+      defaults: { approval_mode: 'auto' },
     };
     const secrets = {
+      tg_api_id: { set: true, label: 'API ID' },
+      tg_api_hash: { set: true, label: 'API Hash' },
       yysub_cookie: { set: true, label: 'YYSUB Cookie' },
-      llm_api_key: { set: true, label: 'AI' },
-      tmdb_api_key: { set: true, label: 'TMDB' },
     };
+    expect(getSectionStatus('channel_tg', cfg, secrets, true)).toEqual({ label: '1 个频道', tone: 'ok' });
+    expect(getSectionStatus('channel_bt', cfg, secrets, true)).toEqual({ label: '每 30 分钟', tone: 'ok' });
+    expect(getSectionStatus('channel_yysub', cfg, secrets, true)).toEqual({ label: '已开启', tone: 'ok' });
+    expect(getSectionStatus('storage_115', cfg, secrets, true)).toEqual({ label: '已连接 · 1 目录', tone: 'ok' });
+    expect(getSectionStatus('organizer', cfg, secrets, true)).toEqual({ label: '整理 + 去重', tone: 'ok' });
+  });
+});
 
-    expect(getSectionStatus('channel_tg', { config, connections, secrets })).toEqual({ text: '1 条规则 · 已连接', tone: 'ok' });
-    expect(getSectionStatus('channel_bt', { config, connections, secrets })?.tone).toBe('ok');
-    expect(getSectionStatus('channel_yysub', { config, connections, secrets })).toEqual({ text: '巡检中', tone: 'ok' });
-    expect(getSectionStatus('storage_115', { config, connections, secrets })).toEqual({ text: '已连接', tone: 'ok' });
-    expect(getSectionStatus('organizer', { config, connections, secrets })).toEqual({ text: '已开启', tone: 'ok' });
-    expect(getSectionStatus('local_library', { config, connections, secrets })).toEqual({ text: '未开启', tone: 'off' });
-    expect(getSectionStatus('ai_tmdb', { config, connections, secrets })).toEqual({ text: 'AI + TMDB', tone: 'ok' });
-    expect(getSectionStatus('proxy', { config, connections, secrets })).toEqual({ text: '已配置', tone: 'ok' });
+describe('presets 场景预设与统一渠道规则', () => {
+  it('4 档场景预设可双向构建与反推', () => {
+    const base = { defaults: { approval_mode: 'manual' }, release: {}, plugins: { organizer: {} } };
+
+    for (const preset of ['conservative', 'smart_auto', 'only_4k', 'subs_only'] as const) {
+      const patch = buildPresetSections(base, preset);
+      const merged = { ...base, ...patch };
+      expect(detectStrategyPreset(merged)).toBe(preset);
+    }
+  });
+
+  it('网页渠道规则写入与清理不影响 Telegram 频道列表', () => {
+    const cfg = { sources: [{ bot: '@tg_a' }] };
+    const afterAdd = upsertChannelRule(cfg, 'btbtla', { mode: 'auto', saveTo: '电影' });
+    expect(afterAdd).toHaveLength(2);
+    expect(getChannelRule({ sources: afterAdd }, 'btbtla')).toEqual({ mode: 'auto', saveTo: '电影' });
+    expect(isWebChannelOnlyRule(afterAdd[1])).toBe(true);
+    expect(countTelegramChannels({ sources: afterAdd })).toBe(1);
+
+    // 恢复跟随全局 + 默认目录时自动清理空网页渠道规则
+    const afterClear = upsertChannelRule({ sources: afterAdd }, 'btbtla', { mode: 'inherit', saveTo: '' });
+    expect(afterClear).toHaveLength(1);
+    expect(afterClear[0]).toEqual({ bot: '@tg_a' });
   });
 });

@@ -177,11 +177,11 @@ export default function InboxPage() {
 
   return (
     <Page
-      title="待处理 · 批量模式"
-      description="多选批量转存、统一改目录或按建议一键处理；需要逐条细看可切回逐条视图。"
+      title="审片 · 批量模式"
+      description="一次勾选多条统一转存、改目录或忽略；想单手逐条滑卡可随时返回。"
       actions={(
         <Button asChild variant="outline" size="sm">
-          <Link to="/dashboard"><ArrowLeft className="size-3.5" />切换逐条看</Link>
+          <Link to="/dashboard"><ArrowLeft className="size-3.5" />返回审片</Link>
         </Button>
       )}
     >

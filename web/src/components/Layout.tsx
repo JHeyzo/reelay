@@ -1,22 +1,19 @@
 import {
-  Activity, ArrowUpCircle, BellRing, ChartColumn, ChevronDown, FolderTree, Inbox, LayoutDashboard, LibraryBig,
-  ListChecks, Loader2, LogOut, Menu, Plus, Puzzle, RefreshCw, ScrollText, Search, Send, Settings2, Sparkles,
+  Activity, ArrowUpCircle, BellRing, ChartColumn, Film, FolderTree, Inbox, LibraryBig,
+  ListChecks, Loader2, Plus, Puzzle, RefreshCw, ScrollText, Search, Send, Settings2, Sparkles,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { Suspense, useCallback, useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
-import { NavLink, Outlet, useLocation, useOutletContext } from 'react-router-dom';
+import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { toast } from 'sonner';
-import { authApi } from '@/api/auth';
 import { configApi } from '@/api/config';
 import { dashboardApi } from '@/api/dashboard';
 import { isUpgrading } from '@/api/update';
 import { AppBackdrop } from '@/components/app/AppBackdrop';
 import { BrandMark } from '@/components/app/BrandMark';
 import { ConfirmHost } from '@/components/app/ConfirmHost';
-import { Sheet } from '@/components/app/Sheet';
 import { ToneBadge } from '@/components/app/StatusBadge';
-import { ThemeToggle } from '@/components/app/ThemeToggle';
 import { CommandMenu } from '@/components/CommandMenu';
 import { ErrorFallback } from '@/components/ErrorFallback';
 import { SubmitLinkDialog } from '@/components/SubmitLinkDialog';
@@ -30,7 +27,7 @@ import { UPDATE_PATH, useUpdateStatus } from '@/hooks/useUpdateStatus';
 import { fullTime } from '@/lib/format';
 import { connectionMeta, REALTIME_LABELS, workerStatus as workerStatusOf } from '@/lib/status';
 import { openSubmitDialog, subscribeSubmitDialog, type SubmitDialogRequest } from '@/lib/submitDialog';
-import type { IDashboard, IUpdateStatus } from '@/lib/types';
+import type { IDashboard } from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
 
 type BadgeKey = 'pending' | 'failed';
@@ -43,37 +40,41 @@ interface NavEntry {
   keywords?: string;
 }
 
-const TOP_NAV: NavEntry[] = [
-  { path: '/dashboard', label: '待处理', icon: LayoutDashboard, badge: 'pending', keywords: 'dashboard inbox 待处理 检片台 审批 确认 首页' },
-  { path: '/tasks', label: '记录', icon: ListChecks, badge: 'failed', keywords: 'tasks 任务 记录 下载 流水 失败' },
-  { path: '/subscriptions', label: '追剧', icon: BellRing, keywords: 'subscriptions 订阅 追剧 不再接收' },
-  { path: '/library', label: '影视库', icon: LibraryBig, keywords: 'library storage 媒体库 影视库 115 网盘 目录' },
-  { path: '/config', label: '设置', icon: Settings2, keywords: 'settings config 设置 渠道 代理 telegram 115 tmdb btbtla yysub' },
+const PRIMARY_NAV: NavEntry[] = [
+  { path: '/dashboard', label: '审片', icon: Film, badge: 'pending', keywords: 'dashboard inbox 审片 待处理 审核 确认 首页' },
+  { path: '/library', label: '影库', icon: LibraryBig, badge: 'failed', keywords: 'library subscriptions tasks storage 影库 影视库 追剧 订阅 记录 115 网盘 目录' },
+  { path: '/config', label: '设置', icon: Settings2, keywords: 'settings config 设置 渠道 预设 代理 telegram 115 tmdb btbtla yysub' },
 ];
 
-const MORE_NAV: NavEntry[] = [
-  { path: '/inbox', label: '批量处理', icon: Inbox, badge: 'pending', keywords: 'inbox approve 审批 确认 批量' },
-  { path: '/storage', label: '115 网盘目录', icon: FolderTree, keywords: 'storage 网盘 目录 115' },
+const COMMAND_PAGES: NavEntry[] = [
+  ...PRIMARY_NAV,
+  { path: '/inbox', label: '批量审片', icon: Inbox, badge: 'pending', keywords: 'inbox approve 审批 确认 批量' },
+  { path: '/subscriptions', label: '追剧订阅', icon: BellRing, keywords: 'subscriptions 订阅 追剧 不再接收' },
+  { path: '/tasks', label: '转存记录', icon: ListChecks, badge: 'failed', keywords: 'tasks 任务 记录 下载 流水 失败' },
+  { path: '/storage', label: '115 目录', icon: FolderTree, keywords: 'storage 网盘 目录 115' },
   { path: '/stats', label: '数据统计', icon: ChartColumn, keywords: 'stats 统计 AI 调用' },
   { path: '/logs', label: '运行日志', icon: ScrollText, keywords: 'logs 日志' },
   { path: '/extensions', label: '全部扩展插件', icon: Puzzle, keywords: 'plugins extensions 插件 扩展' },
   { path: UPDATE_PATH, label: '版本更新', icon: Sparkles, keywords: 'update upgrade 升级 新版本' },
 ];
 
-const COMMAND_PAGES: NavEntry[] = [...TOP_NAV, ...MORE_NAV];
-
-const MOBILE_TABS: NavEntry[] = [
-  { path: '/dashboard', label: '待处理', icon: LayoutDashboard, badge: 'pending' },
-  { path: '/tasks', label: '记录', icon: ListChecks, badge: 'failed' },
-  { path: '/subscriptions', label: '追剧', icon: BellRing },
-  { path: '/library', label: '影视库', icon: LibraryBig },
-  { path: '/config', label: '设置', icon: Settings2 },
-];
-
 function isNavActive(itemPath: string, pathname: string): boolean {
-  if (itemPath === '/dashboard') return pathname === '/' || pathname.startsWith('/dashboard') || pathname.startsWith('/inbox');
-  if (itemPath === '/library') return pathname.startsWith('/library') || pathname.startsWith('/storage');
-  if (itemPath === '/config') return pathname.startsWith('/config') || pathname.startsWith('/extensions');
+  if (itemPath === '/dashboard') {
+    return pathname === '/' || pathname.startsWith('/dashboard') || pathname.startsWith('/inbox');
+  }
+  if (itemPath === '/library') {
+    return pathname.startsWith('/library')
+      || pathname.startsWith('/subscriptions')
+      || pathname.startsWith('/tasks')
+      || pathname.startsWith('/storage');
+  }
+  if (itemPath === '/config') {
+    return pathname.startsWith('/config')
+      || pathname.startsWith('/extensions')
+      || pathname.startsWith('/logs')
+      || pathname.startsWith('/stats')
+      || pathname.startsWith('/update');
+  }
   return pathname.startsWith(itemPath);
 }
 
@@ -331,217 +332,21 @@ function SystemPulsePopover({ dashboard, mode, workerOnline, loaded, received24h
   );
 }
 
-/** 顶栏「更多」菜单：收纳次级页面（批量审批、统计、插件、日志、更新）、主题切换与退出登录。 */
-function MoreMenu({ badges, version, update, authRequired, onLogout }: {
-  badges: Record<BadgeKey, number>;
-  version: string;
-  update?: IUpdateStatus;
-  authRequired: boolean;
-  onLogout: () => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const { pathname } = useLocation();
-  const close = useCallback(() => setOpen(false), []);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const menuId = useId();
-  const boxRef = useDismissable(open, close, triggerRef);
-  const insideMore = MORE_NAV.some((item) => pathname.startsWith(item.path));
-
-  return (
-    <div ref={boxRef} className="relative">
-      <button
-        ref={triggerRef}
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        aria-haspopup="menu"
-        aria-controls={menuId}
-        className={cn(
-          'press relative inline-flex h-8 items-center gap-1 rounded-md px-2.5 text-[13px] transition-colors',
-          insideMore || open
-            ? 'bg-accent font-semibold text-foreground'
-            : 'text-muted-foreground hover:bg-accent/70 hover:text-foreground',
-        )}
-      >
-        <span>更多</span>
-        <ChevronDown className={cn('size-3.5 text-faint transition-transform duration-200', open && 'rotate-180')} />
-        {update?.available ? <span className="size-1.5 rounded-full bg-primary" aria-label="有新版本" /> : null}
-      </button>
-
-      {open ? (
-        <div
-          id={menuId}
-          role="menu"
-          aria-label="更多功能"
-          className="animate-popover-in origin-top-right absolute right-0 top-[calc(100%+8px)] z-50 w-60 rounded-lg bg-popover p-1.5 ring-1 ring-line-strong shadow-overlay"
-        >
-          <div className="space-y-0.5">
-            {MORE_NAV.map((item) => {
-              const Icon = item.icon;
-              const count = item.badge ? badges[item.badge] : 0;
-              return (
-                <NavLink
-                  key={item.path}
-                  to={item.path}
-                  role="menuitem"
-                  onClick={close}
-                  className={({ isActive }) => cn(
-                    'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] transition-colors',
-                    isActive
-                      ? 'bg-accent font-semibold text-foreground'
-                      : 'text-muted-foreground hover:bg-accent/70 hover:text-foreground',
-                  )}
-                >
-                  <Icon className="size-4 shrink-0" strokeWidth={1.8} />
-                  <span className="flex-1 truncate">{item.label}</span>
-                  {item.badge ? <CountPill count={count} tone={item.badge} /> : null}
-                  {item.path === UPDATE_PATH && update?.available ? (
-                    <span className="rounded-sm bg-primary/18 px-1.5 font-mono text-[11px] font-semibold text-primary-ink">
-                      v{update.latest}
-                    </span>
-                  ) : null}
-                </NavLink>
-              );
-            })}
-          </div>
-
-          <div className="mt-1.5 border-t border-border/80 px-2 pb-1 pt-2.5">
-            <div className="mb-1.5 flex items-center justify-between text-[11px] text-faint">
-              <span>界面主题</span>
-              {version ? <span className="font-mono">v{version.replace(/^v/, '')}</span> : null}
-            </div>
-            <ThemeToggle fill />
-            {authRequired ? (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => { close(); onLogout(); }}
-                className="press mt-2 flex w-full items-center justify-center gap-1.5 rounded-md py-1.5 text-xs text-muted-foreground hover:bg-destructive/12 hover:text-destructive-ink"
-              >
-                <LogOut className="size-3.5" />退出登录
-              </button>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-/** 移动端「更多」抽屉里的完整导航清单。 */
-function MobileDrawerContent({ badges, workerOnline, stalled, monitorStalled, configError, loaded, version, update, authRequired, onLogout, onNavigate }: {
-  badges: Record<BadgeKey, number>;
-  workerOnline: boolean;
-  stalled: string | null;
-  monitorStalled: boolean;
-  configError: string | null;
-  loaded: boolean;
-  version: string;
-  update?: IUpdateStatus;
-  authRequired: boolean;
-  onLogout: () => void;
-  onNavigate: () => void;
-}) {
-  const groups: Array<{ title: string; items: NavEntry[] }> = [
-    { title: '工作台', items: [TOP_NAV[0], MORE_NAV[0], TOP_NAV[1]] },
-    { title: '媒体与追剧', items: [TOP_NAV[2], TOP_NAV[3], MORE_NAV[1]] },
-    { title: '存储与系统', items: [TOP_NAV[4], TOP_NAV[5], MORE_NAV[2], MORE_NAV[3], MORE_NAV[4]] },
-  ];
-  return (
-    <div className="-mx-5 -my-5 flex h-[calc(100%+2.5rem)] flex-col">
-      <nav aria-label="全部页面" className="flex-1 overflow-y-auto px-3 py-3">
-        {groups.map((group) => (
-          <div key={group.title} className="mb-3 last:mb-0">
-            <div className="px-2.5 pb-1 text-[11px] font-medium text-faint">{group.title}</div>
-            <div className="space-y-0.5">
-              {group.items.map((item) => {
-                const Icon = item.icon;
-                const count = item.badge ? badges[item.badge] : 0;
-                return (
-                  <NavLink
-                    key={item.path}
-                    to={item.path}
-                    onClick={onNavigate}
-                    className={({ isActive }) => cn(
-                      'press flex items-center gap-2.5 rounded-md px-2.5 py-2.5 text-sm',
-                      isActive ? 'bg-accent font-semibold text-foreground' : 'text-foreground/85 hover:bg-accent/60',
-                    )}
-                  >
-                    <Icon className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.8} />
-                    <span className="flex-1 truncate">{item.label}</span>
-                    {item.badge ? <CountPill count={count} tone={item.badge} /> : null}
-                  </NavLink>
-                );
-              })}
-            </div>
-          </div>
-        ))}
-      </nav>
-      <div className="space-y-2.5 border-t border-border px-4 py-3.5">
-        {update?.available || isUpgrading(update) ? (
-          <NavLink
-            to={UPDATE_PATH}
-            onClick={onNavigate}
-            className="flex min-h-9 items-center gap-2 rounded-md bg-primary/15 px-3 py-1.5 text-xs font-semibold text-primary-ink"
-          >
-            {isUpgrading(update) ? <Loader2 className="size-3.5 animate-spin" /> : <ArrowUpCircle className="size-3.5" />}
-            <span>{isUpgrading(update) ? `正在升级到 v${update?.upgrade.state?.target}…` : `新版本 v${update?.latest} 可升级`}</span>
-          </NavLink>
-        ) : null}
-        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-          <span className="inline-flex items-center gap-2">
-            <span className={cn('size-2 rounded-full', !loaded ? 'bg-faint' : workerOnline && !stalled && !monitorStalled && !configError ? 'bg-success' : 'bg-warning')} />
-            <span>{!loaded ? '连接中' : !workerOnline ? '后台未运行' : stalled ? '有任务卡住' : monitorStalled ? '监控循环卡住' : configError ? '配置文件有误' : '后台运行中'}</span>
-          </span>
-          {version ? <span className="font-mono text-[11px] text-faint">v{version.replace(/^v/, '')}</span> : null}
-        </div>
-        {stalled ? (
-          <p className="rounded-md bg-destructive/12 px-2.5 py-1.5 text-xs text-destructive-ink">
-            任务 {stalled} 执行超时后仍未结束，请重启主进程（转存已发出的任务重启后只核验、不重发）。
-          </p>
-        ) : null}
-        {!stalled && monitorStalled ? (
-          <p className="rounded-md bg-destructive/12 px-2.5 py-1.5 text-xs text-destructive-ink">
-            后台监控循环长时间未响应，自动复查与冷却同步可能已暂停，请重启主进程。
-          </p>
-        ) : null}
-        {configError ? (
-          <p className="rounded-md bg-destructive/12 px-2.5 py-1.5 text-xs text-destructive-ink">{configError}</p>
-        ) : null}
-        <ThemeToggle fill />
-        {authRequired ? (
-          <button
-            type="button"
-            onClick={() => { onNavigate(); onLogout(); }}
-            className="press flex min-h-9 w-full items-center justify-center gap-1.5 rounded-md border border-border text-xs text-muted-foreground hover:text-destructive-ink"
-          >
-            <LogOut className="size-3.5" />退出登录
-          </button>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
 export const Layout = () => {
   const status = useShellStatus();
-  const [drawer, setDrawer] = useState(false);
   const [command, setCommand] = useState(false);
   const [submitOpen, setSubmitOpen] = useState(false);
   const [submitReq, setSubmitReq] = useState<SubmitDialogRequest>({});
   const [saveDirs, setSaveDirs] = useState<string[]>([]);
-  const openCommand = useCallback(() => { setDrawer(false); setCommand(true); }, []);
+  const openCommand = useCallback(() => setCommand(true), []);
   useCommandShortcut(openCommand);
   const update = useUpdateStatus();
-  // auth_required 由根路由 Root 请求一次后经 Outlet context 透传，避免 Layout 再发一次 /api/auth/status。
-  const outlet = useOutletContext<{ authRequired?: boolean } | undefined>();
   const { pathname } = useLocation();
-  const tabIndex = MOBILE_TABS.findIndex((t) => isNavActive(t.path, pathname));
+  const tabIndex = PRIMARY_NAV.findIndex((t) => isNavActive(t.path, pathname));
   const pullEnabled = useMediaQuery('(max-width: 1023px)');
   const { pull, refreshing, ready, threshold } = usePullToRefresh(pullEnabled);
 
   useEffect(() => subscribeSubmitDialog((req) => {
-    setDrawer(false);
     setCommand(false);
     setSubmitReq(req);
     setSubmitOpen(true);
@@ -554,23 +359,13 @@ export const Layout = () => {
       .catch(() => undefined);
   }, [submitOpen, saveDirs.length]);
 
-  const logout = async () => {
-    try {
-      await authApi.logout();
-      window.location.reload();
-    } catch (e) {
-      toast.error(errorMessage(e, '退出登录失败'));
-    }
-  };
-
-  const authRequired = Boolean(outlet?.authRequired);
   const versionTag = status.version ? `v${status.version.replace(/^v/, '')}` : '';
 
   return (
     <div className="flex min-h-screen flex-col text-foreground">
       <AppBackdrop path={status.backdrop} />
 
-      {/* 桌面顶部导航栏 */}
+      {/* 桌面顶部导航栏：极简 3 主入口（审片 / 影库 / 设置） */}
       <header className="glass-page glass-blur sticky top-0 z-30 hidden h-14 items-center justify-between gap-4 border-b border-border px-6 lg:flex">
         <div className="flex shrink-0 items-center gap-2.5">
           <NavLink to="/dashboard" className="flex items-center gap-2.5 outline-none">
@@ -593,8 +388,8 @@ export const Layout = () => {
           ) : null}
         </div>
 
-        <nav aria-label="主导航" className="flex items-center gap-1">
-          {TOP_NAV.map((item) => {
+        <nav aria-label="主导航" className="flex items-center gap-1.5">
+          {PRIMARY_NAV.map((item) => {
             const count = item.badge ? status.badges[item.badge] : 0;
             const active = isNavActive(item.path, pathname);
             return (
@@ -602,9 +397,9 @@ export const Layout = () => {
                 key={item.path}
                 to={item.path}
                 className={cn(
-                  'press relative inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-[13.5px] transition-colors',
+                  'press relative inline-flex h-8 items-center gap-1.5 rounded-md px-4 text-[13.5px] transition-colors',
                   active
-                    ? 'bg-accent font-semibold text-foreground after:absolute after:inset-x-3 after:-bottom-[13px] after:h-[2px] after:bg-primary'
+                    ? 'bg-accent font-semibold text-foreground after:absolute after:inset-x-4 after:-bottom-[13px] after:h-[2px] after:bg-primary'
                     : 'text-muted-foreground hover:bg-accent/65 hover:text-foreground',
                 )}
               >
@@ -613,13 +408,6 @@ export const Layout = () => {
               </NavLink>
             );
           })}
-          <MoreMenu
-            badges={status.badges}
-            version={status.version}
-            update={update.data}
-            authRequired={authRequired}
-            onLogout={() => void logout()}
-          />
         </nav>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -634,7 +422,7 @@ export const Layout = () => {
           <button
             type="button"
             onClick={() => openSubmitDialog({ tab: 'paste' })}
-            aria-label="添加链接或搜索 YYSUB 资源"
+            aria-label="粘贴链接或搜索 YYSUB 资源"
             className="press inline-flex h-8 items-center gap-1.5 rounded-md bg-primary/15 px-2.5 text-xs font-medium text-primary-ink hover:bg-primary/25"
           >
             <Plus className="size-3.5 shrink-0" />
@@ -644,10 +432,10 @@ export const Layout = () => {
             type="button"
             onClick={openCommand}
             aria-label={`搜索影视或跳转（${isMac ? '⌘' : 'Ctrl+'}K）`}
-            className="press inline-flex h-8 items-center gap-2.5 rounded-md bg-card px-2.5 text-xs text-muted-foreground shadow-btn hover:text-foreground"
+            className="press inline-flex h-8 items-center gap-2 rounded-md bg-card px-2.5 text-xs text-muted-foreground shadow-btn hover:text-foreground"
           >
             <Search className="size-3.5 shrink-0" />
-            <span className="hidden xl:inline">搜索或跳转</span>
+            <span className="hidden xl:inline">搜索</span>
             <kbd className="rounded-sm bg-muted px-1 py-0.5 font-mono text-[11px] leading-none text-faint">
               {isMac ? '⌘' : 'Ctrl'}K
             </kbd>
@@ -655,63 +443,39 @@ export const Layout = () => {
         </div>
       </header>
 
-      {/* 移动端顶栏 */}
-      <header className="glass-page glass-blur sticky top-0 z-30 flex h-[calc(3.5rem+env(safe-area-inset-top))] items-center justify-between border-b border-border px-4 pt-[env(safe-area-inset-top)] lg:hidden">
-        <NavLink to="/dashboard" className="flex items-center gap-2.5">
-          <BrandMark className="size-7" />
-          <span className="font-serif text-base font-bold tracking-[0.06em] text-foreground">REELAY</span>
-        </NavLink>
-        <div className="flex items-center gap-1">
+      {/* 移动端极简顶栏（无汉堡抽屉，聚焦高频动作） */}
+      <header className="glass-page glass-blur sticky top-0 z-30 flex h-[calc(3.25rem+env(safe-area-inset-top))] items-center justify-between border-b border-border/70 px-4 pt-[env(safe-area-inset-top)] lg:hidden">
+        <NavLink to="/dashboard" className="flex items-center gap-2">
+          <BrandMark className="size-6" />
+          <span className="font-serif text-[15px] font-bold tracking-[0.06em] text-foreground">REELAY</span>
           <span
             aria-label={!status.workerOnline ? '后台未运行' : status.stalled ? '有任务卡住' : status.monitorStalled ? '监控循环卡住' : status.configError ? '配置文件有误' : '后台运行中'}
             className={cn(
-              'mr-1 size-2 rounded-full',
+              'ml-0.5 size-2 rounded-full',
               !status.loaded ? 'bg-faint' : status.workerOnline && !status.stalled && !status.monitorStalled && !status.configError ? 'bg-success' : 'bg-warning',
             )}
           />
+        </NavLink>
+        <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={() => openSubmitDialog({ tab: 'paste' })}
-            aria-label="添加链接或搜索 YYSUB"
-            className="press grid size-9 place-items-center rounded-md text-primary-ink hover:bg-primary/15"
+            aria-label="粘贴链接或搜索资源"
+            className="press inline-flex h-8 items-center gap-1 rounded-full bg-primary/15 px-3 text-xs font-medium text-primary-ink hover:bg-primary/25"
           >
-            <Plus className="size-[19px]" />
+            <Plus className="size-3.5" />
+            <span>粘贴链接</span>
           </button>
           <button
             type="button"
             onClick={openCommand}
-            aria-label="搜索"
-            className="press grid size-9 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+            aria-label="全局搜索"
+            className="press grid size-8 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
           >
-            <Search className="size-[18px]" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setDrawer(true)}
-            aria-label={update.data?.available ? '更多功能（有新版本）' : '更多功能'}
-            className="press relative grid size-9 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-          >
-            <Menu className="size-[18px]" />
-            {update.data?.available ? <span className="absolute right-2 top-2 size-1.5 rounded-full bg-primary" /> : null}
+            <Search className="size-[17px]" />
           </button>
         </div>
       </header>
-
-      <Sheet open={drawer} onOpenChange={setDrawer} title="更多功能" side="left" className="p-0">
-        <MobileDrawerContent
-          badges={status.badges}
-          workerOnline={status.workerOnline}
-          stalled={status.stalled}
-          monitorStalled={status.monitorStalled}
-          configError={status.configError}
-          loaded={status.loaded}
-          version={status.version}
-          update={update.data}
-          authRequired={authRequired}
-          onLogout={() => void logout()}
-          onNavigate={() => setDrawer(false)}
-        />
-      </Sheet>
 
       <main className="min-w-0 flex-1">
         <ErrorBoundary FallbackComponent={ErrorFallback} resetKeys={[pathname]}>
@@ -723,7 +487,7 @@ export const Layout = () => {
       {pullEnabled ? (
         <div
           aria-hidden
-          className="pointer-events-none fixed inset-x-0 top-[calc(3.5rem+env(safe-area-inset-top))] z-20 flex justify-center lg:hidden"
+          className="pointer-events-none fixed inset-x-0 top-[calc(3.25rem+env(safe-area-inset-top))] z-20 flex justify-center lg:hidden"
           style={{
             transform: `translateY(${refreshing ? 14 : pull * 0.6 - 26}px)`,
             opacity: refreshing ? 1 : Math.min(1, pull / threshold),
@@ -739,16 +503,16 @@ export const Layout = () => {
         </div>
       ) : null}
 
-      {/* 移动端底部浮动 Dock（5 大核心直达入口） */}
-      <nav aria-label="快捷导航" className="glass-overlay glass-blur fixed inset-x-3 bottom-[calc(0.5rem+env(safe-area-inset-bottom))] z-30 grid grid-cols-5 rounded-xl p-1.5 shadow-overlay lg:hidden">
+      {/* 移动端底部浮动 Dock：对称 3 主入口（审片 / 影库 / 设置） */}
+      <nav aria-label="主导航" className="glass-overlay glass-blur fixed inset-x-4 bottom-[calc(0.5rem+env(safe-area-inset-bottom))] z-30 grid grid-cols-3 rounded-2xl p-1.5 shadow-overlay lg:hidden">
         {tabIndex >= 0 ? (
           <span
             aria-hidden
-            className="absolute inset-y-1.5 left-1.5 w-[calc((100%-0.75rem)/5)] rounded-lg bg-accent shadow-[inset_0_0_0_1px_var(--line)] transition-transform duration-300 ease-(--ease-out-strong)"
+            className="absolute inset-y-1.5 left-1.5 w-[calc((100%-0.75rem)/3)] rounded-xl bg-accent shadow-[inset_0_0_0_1px_var(--line)] transition-transform duration-300 ease-(--ease-out-strong)"
             style={{ transform: `translateX(${tabIndex * 100}%)` }}
           />
         ) : null}
-        {MOBILE_TABS.map((item) => {
+        {PRIMARY_NAV.map((item) => {
           const Icon = item.icon;
           const count = item.badge ? status.badges[item.badge] : 0;
           const active = isNavActive(item.path, pathname);
@@ -757,15 +521,15 @@ export const Layout = () => {
               key={item.path}
               to={item.path}
               className={cn(
-                'press relative flex flex-col items-center gap-0.5 rounded-lg py-2 text-[11px] font-medium',
+                'press relative flex flex-col items-center gap-0.5 rounded-xl py-2 text-[11.5px] font-medium',
                 active ? 'text-foreground' : 'text-muted-foreground',
               )}
             >
-              <Icon className={cn('size-5', active && 'text-primary-ink')} strokeWidth={active ? 2.1 : 1.8} />
-              {item.label}
+              <Icon className={cn('size-[21px]', active && 'text-primary-ink')} strokeWidth={active ? 2.1 : 1.75} />
+              <span>{item.label}</span>
               {count ? (
                 <span className={cn(
-                  'absolute left-1/2 top-1 ml-1.5 min-w-4 rounded-full px-1 text-center font-mono text-[11px] font-semibold leading-4',
+                  'absolute left-1/2 top-1 ml-2 min-w-4 rounded-full px-1 text-center font-mono text-[10.5px] font-semibold leading-4',
                   item.badge === 'failed'
                     ? 'bg-destructive text-destructive-foreground'
                     : 'bg-primary text-primary-foreground',

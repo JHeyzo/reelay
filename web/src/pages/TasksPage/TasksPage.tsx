@@ -6,6 +6,7 @@ import { taskApi } from '@/api/tasks';
 import { EmptyState } from '@/components/app/EmptyState';
 import { ErrorState, RefreshError } from '@/components/app/ErrorState';
 import { MediaCover } from '@/components/app/MediaCover';
+import { MediaHubTabs } from '@/components/app/MediaHubTabs';
 import { MediaMeta } from '@/components/app/MediaMeta';
 import { Page } from '@/components/app/Page';
 import { Segmented, SegmentCount } from '@/components/app/Segmented';
@@ -230,8 +231,7 @@ export default function TasksPage() {
 
   return (
     <Page
-      title="任务"
-      description="每条消息从接收到入库的完整记录。"
+      title="影库"
       actions={(
         <>
           <Button variant={selecting ? 'secondary' : 'outline'} size="sm" onClick={() => (selecting ? stopSelecting() : setSelecting(true))}>
@@ -241,6 +241,7 @@ export default function TasksPage() {
         </>
       )}
     >
+      <MediaHubTabs />
       {result && list.error ? <RefreshError error={`刷新失败：${list.error}`} onRetry={reload} /> : null}
       <div className="mb-4 flex flex-col gap-3 xl:flex-row xl:items-center">
         {/* 移动端自动折行展示全部状态，避免「失败」等异常筛选项被裁切隐藏 */}
