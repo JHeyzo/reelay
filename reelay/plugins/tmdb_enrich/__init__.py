@@ -36,6 +36,87 @@ def search_kinds(media_type: str | None, episodic: bool) -> list[str]:
     return ["movie", "tv"]
 
 
+def _extract_alt_title(ctx: PipelineContext) -> str:
+    """提取英文原名候选（优先站点结构化字段，其次正文中 《中文名》 (English Title) 括号写法）。"""
+    import re
+
+    p = ctx.parsed
+    if p:
+        for key in ("source_original_title", "original_title"):
+            val = str((p.raw_fields or {}).get(key) or "").strip()
+            if val:
+                return val
+    structured = (ctx.raw.extra or {}).get("structured_media") or {}
+    if isinstance(structured, dict):
+        val = str(structured.get("original_title") or "").strip()
+        if val:
+            return val
+    first_line = (ctx.raw.text or "").splitlines()[0] if (ctx.raw.text or "").strip() else ""
+    m = re.search(r"《[^》]+》\s*[（(]([A-Za-z0-9][^()（）]{1,80})[)）]", first_line)
+    return m.group(1).strip() if m else ""
+
+
+def _apply_site_fallback(ctx: PipelineContext, *, alt_title: str) -> None:
+    """TMDB 无数据时的兜底：先回填来源站点自带数据（YYSUB / BT影视），仍缺时免登录查一次 BT影视。"""
+    from ...core import runtime
+
+    p = ctx.parsed
+    if not p:
+        return
+    rf = p.raw_fields
+    source_label = str(rf.get("source_metadata_label") or "").strip()
+    applied_from = ""
+
+    # 1. 同源自带元数据（YYSUB / BT影视 详情页）
+    if not rf.get("poster_path") and rf.get("source_poster"):
+        rf["poster_path"] = rf["source_poster"]
+        applied_from = source_label or applied_from
+    if not rf.get("overview") and rf.get("source_overview"):
+        rf["overview"] = str(rf["source_overview"]).strip()[:500]
+        applied_from = source_label or applied_from
+    if not rf.get("original_title") and rf.get("source_original_title"):
+        rf["original_title"] = rf["source_original_title"]
+    if not rf.get("cast") and isinstance(rf.get("source_cast"), list) and rf["source_cast"]:
+        rf["cast"] = list(rf["source_cast"])[:6]
+        applied_from = source_label or applied_from
+    if not p.genres and isinstance(rf.get("source_genres"), list) and rf["source_genres"]:
+        p.genres = list(rf["source_genres"])[:6]
+        applied_from = source_label or applied_from
+
+    # 2. 仍缺简介或海报时，通过注册表能力免登录兜底反查 BT影视
+    if (not rf.get("overview") or not rf.get("poster_path")) and p.title:
+        try:
+            fallback = runtime.services().query_any(
+                "lookup_web_metadata",
+                p.title,
+                year=p.year,
+                original_title=alt_title,
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.debug("站点元数据兜底跳过：%s", exc)
+            fallback = None
+        if isinstance(fallback, dict):
+            fb_src = str(fallback.get("source") or "BT影视")
+            used = False
+            if not rf.get("poster_path") and fallback.get("poster"):
+                rf["poster_path"] = fallback["poster"]
+                used = True
+            if not rf.get("overview") and fallback.get("overview"):
+                rf["overview"] = str(fallback["overview"]).strip()[:500]
+                used = True
+            if not p.genres and isinstance(fallback.get("genres"), list) and fallback["genres"]:
+                p.genres = list(fallback["genres"])[:6]
+                used = True
+            if not rf.get("original_title") and fallback.get("original_title"):
+                rf["original_title"] = fallback["original_title"]
+            if used and not applied_from:
+                applied_from = fb_src
+
+    if applied_from:
+        rf["metadata_source"] = applied_from
+        ctx.log(f"TMDB 未命中，已使用 {applied_from} 站点基础数据补全展示信息")
+
+
 @register(kind="hook", stage="after_parse", order=50)
 class TmdbEnrich:
     name = "tmdb_enrich"
@@ -64,9 +145,11 @@ class TmdbEnrich:
 
         ns = ctx.ns("tmdb")
         ns.clear()
+        alt_title = _extract_alt_title(ctx)
         if not self._key:
             ns["matched"] = False
             ns["note"] = "未配 TMDB key，沿用识别出的标题"
+            await asyncio.to_thread(_apply_site_fallback, ctx, alt_title=alt_title)
             return True
 
         # 历史识别结果或人工输入也可能误把分享凭证填进标题，不能用原值发起外部查询。
@@ -81,21 +164,58 @@ class TmdbEnrich:
         timeout = runtime.get("tmdb.timeout", 10)
         hit, candidates = None, []
         unknown = p.media_type is None
+        # S00 且无正片集数（如 YYSUB 电影/特别篇）按非分集处理，允许先查电影再查剧集
+        has_positive_ep = bool(p.episodes) or (p.season is not None and p.season > 0)
+        kinds = search_kinds(p.media_type, has_positive_ep)
+        imdb_id = str(
+            (p.raw_fields or {}).get("imdb_id")
+            or ((ctx.raw.extra or {}).get("structured_media") or {}).get("imdb_id")
+            or ""
+        ).strip()
+
         try:
-            for kind in search_kinds(p.media_type, bool(p.episodes or p.season)):
+            # 1) 优先 IMDb ID 直查（最准，彻底绕开中文字幕组译名差异）
+            if imdb_id:
+                hit = await asyncio.to_thread(tmdb.find_by_imdb, imdb_id, language=language, timeout=timeout)
+
+            # 2) 中文片名查询
+            if not hit:
+                for kind in kinds:
+                    found, found_candidates = await asyncio.to_thread(
+                        tmdb.best_match, kind, title, p.year, language=language, timeout=timeout)
+                    if found and (hit is None or found["_score"] > hit["_score"]):
+                        hit, candidates = found, found_candidates
+                    elif not candidates:
+                        candidates = found_candidates
+                    if hit and not unknown:
+                        break
+
+            # 3) 未命中时用英文原名重试（并覆盖双库）
+            if not hit and alt_title and tmdb.normalize(alt_title) != tmdb.normalize(title):
+                retry_kinds = list(dict.fromkeys([*kinds, "movie", "tv"]))
+                for kind in retry_kinds:
+                    found, found_candidates = await asyncio.to_thread(
+                        tmdb.best_match, kind, alt_title, p.year, language=language, timeout=timeout)
+                    if found and (hit is None or found["_score"] > hit["_score"]):
+                        hit, candidates = found, found_candidates
+                    elif not candidates and found_candidates:
+                        candidates = found_candidates
+                    if hit:
+                        break
+
+            # 4) 中文名仅搜了单库且未命中时，对无正片集数（如 S00 电影）补搜另一库
+            if not hit and len(kinds) == 1 and not has_positive_ep:
+                other = "movie" if kinds[0] == "tv" else "tv"
                 found, found_candidates = await asyncio.to_thread(
-                    tmdb.best_match, kind, title, p.year, language=language, timeout=timeout)
-                if found and (hit is None or found["_score"] > hit["_score"]):
+                    tmdb.best_match, other, title, p.year, language=language, timeout=timeout)
+                if found:
                     hit, candidates = found, found_candidates
-                elif not candidates:
-                    candidates = found_candidates
-                if hit and not unknown:
-                    break  # 类型已知时按顺序取第一个可信匹配；类型未知时两边都比
         except Exception as exc:
             log.warning("TMDB 查询失败：%s", exc)
             ns["matched"] = False
             ns["error"] = type(exc).__name__
             runtime.observe("tmdb", "failed", type(exc).__name__)
+            await asyncio.to_thread(_apply_site_fallback, ctx, alt_title=alt_title)
             return True  # 失败不阻断
 
         runtime.observe("tmdb", "connected")
@@ -103,6 +223,7 @@ class TmdbEnrich:
         if not hit:
             ns["matched"] = False
             ctx.log(f"TMDB 无可信匹配「{title}」，保留原标题")
+            await asyncio.to_thread(_apply_site_fallback, ctx, alt_title=alt_title)
             return True
 
         # 回填规范元数据
@@ -113,11 +234,17 @@ class TmdbEnrich:
         if year:
             p.year = year
         ns.update(matched=True, tmdbid=hit.get("id"), kind=hit["_kind"], score=hit["_score"])
-        if unknown or (p.media_type == "movie" and hit["_kind"] == "tv"):
+        if unknown or (p.media_type == "movie" and hit["_kind"] == "tv") or (
+            p.media_type == "tv" and hit["_kind"] == "movie" and not has_positive_ep
+        ):
             p.media_type = hit["_kind"]  # 类型以 TMDB 条目为准；动画由类型 ID（16）分类
+            if hit["_kind"] == "movie":
+                p.season = None
+                p.episodes = []
             ctx.log(f"类型按 TMDB 条目定为{'剧集' if hit['_kind'] == 'tv' else '电影'}"
                     + ("，转存时以分享里的文件为准" if hit["_kind"] == "tv" else ""))
         p.raw_fields["tmdbid"] = hit.get("id")
+        p.raw_fields["metadata_source"] = "TMDB"
         if hit.get("poster_path"):
             p.raw_fields["poster_path"] = hit["poster_path"]  # 管理台卡片展示海报
         if hit.get("backdrop_path"):
@@ -128,6 +255,9 @@ class TmdbEnrich:
             p.raw_fields["original_title"] = original
         if (hit.get("overview") or "").strip():
             p.raw_fields["overview"] = hit["overview"].strip()[:500]
+        elif p.raw_fields.get("source_overview"):
+            # TMDB 命中但中文简介为空时，用站点中文简介兜底展示
+            p.raw_fields["overview"] = str(p.raw_fields["source_overview"]).strip()[:500]
         if type(hit.get("vote_average")) in (int, float) and hit["vote_average"] > 0:
             p.raw_fields["rating"] = round(float(hit["vote_average"]), 1)
         try:

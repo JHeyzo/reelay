@@ -108,6 +108,23 @@ class Services:
         method = self._registry.capability(capability, get_config()) if self._registry is not None else None
         return method(*args, **kwargs) if method else None
 
+    def query_any(self, capability: str, *args: Any, **kwargs: Any) -> Any:
+        """调用任意已注册扩展声明的能力（不要求后台定时开关启用，如按需站内搜片或元数据兜底）。"""
+        if self._registry is None:
+            return None
+        seen: set[int] = set()
+        for obj in self._registry.instances():
+            if id(obj) in seen:
+                continue
+            method_name = (getattr(obj, "provides", None) or {}).get(capability)
+            if not method_name:
+                continue
+            seen.add(id(obj))
+            fn = getattr(obj, method_name, None)
+            if fn is not None:
+                return fn(*args, **kwargs)
+        return None
+
     def query_all(self, capability: str, *args: Any, **kwargs: Any) -> list[Any]:
         """调用所有已启用的扩展声明的同一能力（单个扩展失败会被隔离并记日志）。"""
         if self._registry is None:

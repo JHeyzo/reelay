@@ -376,14 +376,25 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
   const rating = typeof rawFields.rating === 'number' && rawFields.rating > 0 ? rawFields.rating : null;
   const overview = typeof rawFields.overview === 'string' ? rawFields.overview.trim() : '';
   const originalTitle = typeof rawFields.original_title === 'string' ? rawFields.original_title.trim() : '';
+  const metadataSource = typeof rawFields.metadata_source === 'string' ? rawFields.metadata_source.trim() : '';
+  const parseCategory = typeof (detail?.context.meta?.parse as Record<string, unknown> | undefined)?.category === 'string'
+    ? String((detail?.context.meta?.parse as Record<string, unknown>).category)
+    : '';
   const cast = Array.isArray(rawFields.cast)
     ? rawFields.cast.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).slice(0, 6)
     : [];
   const genres = Array.isArray(parsed?.genres)
-    ? parsed.genres.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    ? parsed.genres.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((g) => g.replace('（剧集）', '').trim())
     : [];
   const sourceTitle = rawSourceTitle(detail?.context.raw.source);
   const editorExpanded = editing || dirty;
+  const capLabel = (cap: string) => {
+    if (cap === 'parse_fallback') {
+      if (parseCategory === 'unavailable') return '未配置 AI，已用规则识别';
+      if (parseCategory) return `AI 识别失败（${parseCategory}），已降级`;
+    }
+    return CONFIDENCE_CAP_LABELS[cap] ?? cap;
+  };
 
   return (
     <Sheet
@@ -449,7 +460,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
                     <span className="font-semibold tabular-nums text-foreground">{confPct}%</span>
                   </span>
                   {(meta.confidence?.caps ?? []).map((cap) => (
-                    <ToneBadge key={cap} tone="warning">{CONFIDENCE_CAP_LABELS[cap] ?? cap}</ToneBadge>
+                    <ToneBadge key={cap} tone="warning">{capLabel(cap)}</ToneBadge>
                   ))}
                 </div>
               ) : null}
@@ -464,7 +475,14 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
 
           {/* 剧情简介、类型与主演预览 */}
           {(overview || genres.length > 0 || cast.length > 0) ? (
-            <Section title="剧情概览">
+            <Section
+              title="剧情概览"
+              badge={metadataSource && metadataSource !== 'TMDB' ? (
+                <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                  资料来源：{metadataSource}
+                </span>
+              ) : null}
+            >
               {(genres.length > 0 || cast.length > 0) ? (
                 <div className="flex flex-wrap items-center gap-1.5">
                   {genres.map((genre) => (

@@ -1,14 +1,18 @@
 import { Check, ChevronLeft, ChevronRight, FolderInput, Inbox, Loader2, MoreHorizontal, Sparkles, Star, X } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { MediaCover } from '@/components/app/MediaCover';
 import { Sheet } from '@/components/app/Sheet';
-import { episodeLabel, friendlySourceName, mediaTypeLabel, relativeTime } from '@/lib/format';
+import { episodeLabel, friendlySourceName, mediaTypeLabel, posterUrl, relativeTime } from '@/lib/format';
 import { openSubmitDialog } from '@/lib/submitDialog';
 import { allows, type PostedAction } from '@/lib/taskActions';
 import type { IInboxItem } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import type { InboxTab } from '@/pages/InboxPage/inbox';
+
+type SwipeDir = 'next' | 'prev';
+
+const EXIT_DURATION_MS = 155;
 
 export function MobileSwipeDeck({
   tab,
@@ -41,30 +45,65 @@ export function MobileSwipeDeck({
 }) {
   const [dirSheetOpen, setDirSheetOpen] = useState(false);
   const [dragX, setDragX] = useState(0);
-  const touchStart = useRef<{ x: number; y: number; locked?: 'x' | 'y' } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [exitDir, setExitDir] = useState<SwipeDir | null>(null);
+  const [enterDir, setEnterDir] = useState<SwipeDir | null>(null);
+
+  const touchStart = useRef<{ x: number; y: number; time: number; locked?: 'x' | 'y' } | null>(null);
+  const exitTimer = useRef<number | null>(null);
 
   const item = items[selectedIndex] ?? items[0] ?? null;
   const total = items.length;
   const hasPrev = selectedIndex > 0;
   const hasNext = selectedIndex < total - 1;
 
+  useEffect(() => () => {
+    if (exitTimer.current !== null) window.clearTimeout(exitTimer.current);
+  }, []);
+
+  const triggerSwitch = (direction: SwipeDir) => {
+    if (exitDir !== null) return;
+    if (direction === 'next' && !hasNext) return;
+    if (direction === 'prev' && !hasPrev) return;
+    const targetIdx = direction === 'next' ? selectedIndex + 1 : selectedIndex - 1;
+    setDragging(false);
+    setDragX(0);
+    setExitDir(direction);
+    if (exitTimer.current !== null) window.clearTimeout(exitTimer.current);
+    exitTimer.current = window.setTimeout(() => {
+      exitTimer.current = null;
+      setExitDir(null);
+      setEnterDir(direction);
+      onSelectIndex(targetIdx);
+    }, EXIT_DURATION_MS);
+  };
+
   const onTouchStart = (e: React.TouchEvent) => {
-    if (total <= 1 || e.touches.length !== 1) return;
-    touchStart.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    if (total <= 1 || exitDir !== null || e.touches.length !== 1) return;
+    touchStart.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+      time: performance.now(),
+    };
   };
 
   const onTouchMove = (e: React.TouchEvent) => {
     const start = touchStart.current;
-    if (!start || e.touches.length !== 1) return;
+    if (!start || exitDir !== null || e.touches.length !== 1) return;
     const dx = e.touches[0].clientX - start.x;
     const dy = e.touches[0].clientY - start.y;
     if (!start.locked) {
       if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
       start.locked = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+      if (start.locked === 'x') {
+        setDragging(true);
+        setEnterDir(null);
+      }
     }
     if (start.locked === 'x') {
-      const resistance = (dx > 0 && !hasPrev) || (dx < 0 && !hasNext) ? 0.25 : 0.75;
-      setDragX(Math.max(-120, Math.min(120, dx * resistance)));
+      const blocked = (dx > 0 && !hasPrev) || (dx < 0 && !hasNext);
+      const nextX = blocked ? Math.max(-56, Math.min(56, dx * 0.28)) : Math.max(-220, Math.min(220, dx));
+      setDragX(nextX);
     }
   };
 
@@ -72,9 +111,20 @@ export function MobileSwipeDeck({
     const start = touchStart.current;
     touchStart.current = null;
     if (start?.locked === 'x') {
-      if (dragX <= -48 && hasNext) onSelectIndex(selectedIndex + 1);
-      else if (dragX >= 48 && hasPrev) onSelectIndex(selectedIndex - 1);
+      const elapsed = Math.max(16, performance.now() - start.time);
+      const velocity = Math.abs(dragX) / elapsed;
+      const shouldNext = hasNext && (dragX <= -54 || (dragX <= -24 && velocity >= 0.42));
+      const shouldPrev = hasPrev && (dragX >= 54 || (dragX >= 24 && velocity >= 0.42));
+      if (shouldNext) {
+        triggerSwitch('next');
+        return;
+      }
+      if (shouldPrev) {
+        triggerSwitch('prev');
+        return;
+      }
     }
+    setDragging(false);
     setDragX(0);
   };
 
@@ -113,7 +163,7 @@ export function MobileSwipeDeck({
             {tab === 'pending_approval' ? '当前全部审完啦' : '没有需要人工处理的异常'}
           </h2>
           <p className="mt-1.5 max-w-[260px] text-xs leading-5 text-muted-foreground">
-            新抓到的磁力或 115 分享需要确认时会自动出现在这里，你也可以随时粘贴链接入库。
+            新抓到的磁力或 115 分享需要确认时会自动出现在这里，你也可以随时搜片或粘贴链接直存 115。
           </p>
           <div className="mt-6 flex items-center gap-2.5">
             <button
@@ -148,6 +198,31 @@ export function MobileSwipeDeck({
   const canReject = allows(item.actions, 'reject');
   const canRetry = allows(item.actions, 'retry');
   const canDismiss = allows(item.actions, 'dismiss');
+
+  const backdropSrc = posterUrl(item.backdrop_path, 'w780');
+  const blurredPosterSrc = !backdropSrc ? posterUrl(item.poster_path, 'w342') : null;
+
+  const cardStyle: React.CSSProperties | undefined = exitDir
+    ? {
+        transform: `translate3d(${exitDir === 'next' ? '-105%' : '105%'}, 0, 0) rotate(${exitDir === 'next' ? '-4.5deg' : '4.5deg'}) scale(0.96)`,
+        opacity: 0,
+        transition: `transform ${EXIT_DURATION_MS}ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${EXIT_DURATION_MS}ms ease-out`,
+        willChange: 'transform, opacity',
+      }
+    : dragging
+      ? {
+          transform: `translate3d(${dragX}px, 0, 0) rotate(${dragX * 0.022}deg)`,
+          opacity: Math.max(0.72, 1 - Math.abs(dragX) / 560),
+          transition: 'none',
+          willChange: 'transform, opacity',
+        }
+      : {
+          transform: 'translate3d(0, 0, 0)',
+          opacity: 1,
+          transition: 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease-out',
+        };
+
+  const dragProgress = Math.min(1, Math.abs(dragX) / 60);
 
   return (
     <div className="flex flex-1 flex-col px-4 pt-3 pb-4 lg:hidden">
@@ -193,42 +268,70 @@ export function MobileSwipeDeck({
         </div>
       </div>
 
-      {/* 中央大海报单卡（撑满可用视口，支持触摸左右滑动） */}
+      {/* 中央大卡片（横剧照底图 + 完整 2:3 竖海报 + 完整剧情概览，丝滑左右切卡） */}
       <div
-        className="relative flex min-h-0 flex-1 flex-col touch-pan-y select-none"
+        className="relative flex min-h-0 flex-1 flex-col overflow-hidden touch-pan-y select-none"
         onTouchStart={onTouchStart}
         onTouchMove={onTouchMove}
         onTouchEnd={onTouchEnd}
+        onTouchCancel={onTouchEnd}
       >
+        {/* 拖拽方向浮层提示 */}
+        {dragging && dragX < -16 && hasNext ? (
+          <div
+            aria-hidden
+            style={{ opacity: dragProgress }}
+            className="pointer-events-none absolute right-3 top-1/2 z-20 -translate-y-1/2 rounded-full bg-background/85 px-2.5 py-1 text-[11px] font-semibold text-primary-ink shadow-md ring-1 ring-primary/35 backdrop-blur-md"
+          >
+            下一条 ›
+          </div>
+        ) : null}
+        {dragging && dragX > 16 && hasPrev ? (
+          <div
+            aria-hidden
+            style={{ opacity: dragProgress }}
+            className="pointer-events-none absolute left-3 top-1/2 z-20 -translate-y-1/2 rounded-full bg-background/85 px-2.5 py-1 text-[11px] font-semibold text-primary-ink shadow-md ring-1 ring-primary/35 backdrop-blur-md"
+          >
+            ‹ 上一条
+          </div>
+        ) : null}
+
         <div
-          className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border/90 bg-card shadow-raised transition-transform duration-150 ease-out"
-          style={dragX ? { transform: `translateX(${dragX}px) rotate(${dragX * 0.02}deg)` } : undefined}
+          key={item.task_id}
+          style={cardStyle}
+          className={cn(
+            'flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border/90 bg-card shadow-raised',
+            !dragging && !exitDir && enterDir === 'next' && 'animate-card-in-next',
+            !dragging && !exitDir && enterDir === 'prev' && 'animate-card-in-prev',
+          )}
         >
-          {/* 上半区：海报主视觉 + 片名与规格胶囊 */}
+          {/* 上半区：横版剧照头图 + 左下完整 2:3 竖海报 + 右侧标题与规格 */}
           <button
             type="button"
             onClick={() => onOpenDetail(item.task_id)}
-            className="relative flex h-[230px] shrink-0 flex-col justify-end overflow-hidden bg-secondary text-left sm:h-[260px]"
+            className="relative shrink-0 overflow-hidden bg-secondary px-4 pt-3.5 pb-4 text-left"
           >
-            {item.poster_path ? (
-              <MediaCover
-                title={item.title}
-                posterPath={item.poster_path}
-                mediaType={item.media_type}
-                quality="w500"
-                className="absolute inset-0 size-full object-cover"
+            {backdropSrc ? (
+              <img
+                src={backdropSrc}
+                alt=""
+                aria-hidden
+                className="pointer-events-none absolute inset-0 size-full object-cover object-center opacity-55"
+              />
+            ) : blurredPosterSrc ? (
+              <img
+                src={blurredPosterSrc}
+                alt=""
+                aria-hidden
+                className="pointer-events-none absolute inset-0 size-full scale-110 object-cover object-center opacity-40 blur-xl"
               />
             ) : (
-              <div className="absolute inset-0 flex flex-col items-center justify-center bg-[radial-gradient(ellipse_at_top,_color-mix(in_srgb,var(--primary)_26%,transparent),_transparent_68%),linear-gradient(160deg,#2a1f3d_0%,#14161f_55%,#0d0e13_100%)] pb-14">
-                <div className="grid size-16 place-items-center rounded-2xl border border-white/10 bg-white/5 font-serif text-2xl font-bold text-white/75 shadow-inner backdrop-blur-sm">
-                  {(item.title || '影').slice(0, 1)}
-                </div>
-              </div>
+              <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,_color-mix(in_srgb,var(--primary)_26%,transparent),_transparent_70%),linear-gradient(160deg,#2a1f3d_0%,#14161f_60%,#0d0e13_100%)]" />
             )}
-            <div className="absolute inset-0 bg-gradient-to-t from-card via-card/65 to-background/15" />
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-card via-card/70 to-background/30" />
 
-            {/* 左上角置信度/人工角标 + 右上角 TMDB 评分与时间 */}
-            <div className="absolute inset-x-3 top-3 flex items-center justify-between gap-2">
+            {/* 顶部角标：左推荐度 + 右评分与时间 */}
+            <div className="relative z-10 flex items-center justify-between gap-2">
               <span className={cn(
                 'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold backdrop-blur-md',
                 manual
@@ -251,40 +354,53 @@ export function MobileSwipeDeck({
               </div>
             </div>
 
-            {/* 底部片名 + 规格胶囊 */}
-            <div className="relative z-10 px-4 pb-3 pt-8">
-              <div className="flex items-baseline gap-2">
-                <h2 className="line-clamp-2 text-[20px] font-bold leading-tight text-foreground">
-                  {item.title || '尚未识别片名'}
-                </h2>
-                {item.year ? (
-                  <span className="shrink-0 font-mono text-xs font-medium text-muted-foreground">({item.year})</span>
-                ) : null}
-              </div>
+            {/* 主体图文：左完整 2:3 竖海报 + 右片名/原名/规格 */}
+            <div className="relative z-10 mt-4 flex items-end gap-3.5">
+              <MediaCover
+                title={item.title}
+                posterPath={item.poster_path}
+                mediaType={item.media_type}
+                quality="w342"
+                className="w-[82px] shrink-0 rounded-lg shadow-xl ring-1 ring-white/15"
+              />
+              <div className="min-w-0 flex-1 space-y-1.5 pb-0.5">
+                <div className="flex items-baseline gap-1.5">
+                  <h2 className="line-clamp-2 text-[19px] font-bold leading-snug text-foreground">
+                    {item.title || '尚未识别片名'}
+                  </h2>
+                  {item.year ? (
+                    <span className="shrink-0 font-mono text-xs font-medium text-muted-foreground">({item.year})</span>
+                  ) : null}
+                </div>
 
-              <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                {item.resolution ? (
-                  <span className="rounded-md bg-primary px-2 py-0.5 font-mono text-[11px] font-bold text-primary-foreground">
-                    {item.resolution}
-                  </span>
+                {item.original_title && item.original_title !== item.title ? (
+                  <p className="truncate text-[11.5px] text-muted-foreground">{item.original_title}</p>
                 ) : null}
-                {ep ? (
-                  <span className="rounded-md bg-accent/90 px-2 py-0.5 font-mono text-[11px] font-semibold text-foreground">
-                    {ep}
+
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  {item.resolution ? (
+                    <span className="rounded-md bg-primary px-2 py-0.5 font-mono text-[11px] font-bold text-primary-foreground">
+                      {item.resolution}
+                    </span>
+                  ) : null}
+                  {ep ? (
+                    <span className="rounded-md bg-accent/90 px-2 py-0.5 font-mono text-[11px] font-semibold text-foreground">
+                      {ep}
+                    </span>
+                  ) : (
+                    <span className="rounded-md bg-accent/90 px-2 py-0.5 text-[11px] font-medium text-foreground">
+                      {mediaTypeLabel(item.media_type)}
+                    </span>
+                  )}
+                  {item.size ? (
+                    <span className="rounded-md bg-background/80 px-2 py-0.5 font-mono text-[11px] text-foreground/90 ring-1 ring-border/80">
+                      {item.size}
+                    </span>
+                  ) : null}
+                  <span className="rounded-md bg-background/80 px-2 py-0.5 text-[11px] text-muted-foreground ring-1 ring-border/80">
+                    {friendlySourceName(item.source)}
                   </span>
-                ) : (
-                  <span className="rounded-md bg-accent/90 px-2 py-0.5 text-[11px] font-medium text-foreground">
-                    {mediaTypeLabel(item.media_type)}
-                  </span>
-                )}
-                {item.size ? (
-                  <span className="rounded-md bg-background/80 px-2 py-0.5 font-mono text-[11px] text-foreground/90 ring-1 ring-border/80">
-                    {item.size}
-                  </span>
-                ) : null}
-                <span className="rounded-md bg-background/80 px-2 py-0.5 text-[11px] text-muted-foreground ring-1 ring-border/80">
-                  {friendlySourceName(item.source)}
-                </span>
+                </div>
               </div>
             </div>
           </button>
@@ -316,9 +432,15 @@ export function MobileSwipeDeck({
                 </p>
               ) : (
                 <p className="text-xs leading-5 text-muted-foreground">
-                  暂无 TMDB 剧情简介，可点右下角查看原始信息。
+                  暂无剧情简介，可点右下角查看原始信息。
                 </p>
               )}
+
+              {item.metadata_source && item.metadata_source !== 'TMDB' ? (
+                <p className="mt-2 text-[11px] text-faint">
+                  资料来源：{item.metadata_source}（TMDB 暂未收录）
+                </p>
+              ) : null}
             </div>
 
             {/* 状态摘要 + 详情入口 */}
@@ -405,8 +527,8 @@ export function MobileSwipeDeck({
         <div className="mt-2.5 flex items-center justify-center gap-3 text-[11px] text-faint">
           <button
             type="button"
-            disabled={!hasPrev}
-            onClick={() => onSelectIndex(selectedIndex - 1)}
+            disabled={!hasPrev || exitDir !== null}
+            onClick={() => triggerSwitch('prev')}
             aria-label="上一条"
             className="press grid size-6 place-items-center rounded-full hover:bg-accent disabled:opacity-25"
           >
@@ -415,8 +537,8 @@ export function MobileSwipeDeck({
           <span>左右滑动切换下一条</span>
           <button
             type="button"
-            disabled={!hasNext}
-            onClick={() => onSelectIndex(selectedIndex + 1)}
+            disabled={!hasNext || exitDir !== null}
+            onClick={() => triggerSwitch('next')}
             aria-label="下一条"
             className="press grid size-6 place-items-center rounded-full hover:bg-accent disabled:opacity-25"
           >

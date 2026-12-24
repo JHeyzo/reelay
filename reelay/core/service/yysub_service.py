@@ -159,9 +159,19 @@ class YysubMixin(ServiceBase):
 
         detail_orig = ""
         detail_year: int | None = None
+        detail_imdb = ""
+        detail_poster = ""
+        detail_overview = ""
+        detail_genres: list[str] = []
+        detail_cast: list[str] = []
         try:
             detail = await asyncio.to_thread(client.fetch_detail, clean_rid)
             detail_orig, detail_year = detail.original_title, detail.year
+            detail_imdb = detail.imdb_id
+            detail_poster = detail.poster
+            detail_overview = detail.overview
+            detail_genres = list(detail.genres or [])
+            detail_cast = list(detail.cast or [])
         except Exception:  # noqa: BLE001
             pass
 
@@ -182,6 +192,12 @@ class YysubMixin(ServiceBase):
             resolved,
             season=effective_season,
             year=detail_year,
+            original_title=detail_orig,
+            imdb_id=detail_imdb,
+            poster=detail_poster,
+            overview=detail_overview,
+            genres=detail_genres,
+            cast=detail_cast,
         )
         task = await self.submit_message(
             text,

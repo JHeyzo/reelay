@@ -167,6 +167,100 @@ class BtbtlaSearchAndDirectSubmitTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     svc.store.close()
 
+    def test_legacy_yysub_fallback_task_dynamically_cleared(self):
+        from reelay.core.contracts import ParsedResource
+
+        ctx = PipelineContext(
+            raw=RawMessage(source="yysub", msg_id="old-1", text="《坏猴子》"),
+            parsed=ParsedResource(
+                is_media=True,
+                media_type="tv",
+                title="坏猴子",
+                year=2024,
+                season=2,
+                episodes=[1, 2],
+                confidence=0.4,
+                magnet=[{"url": "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "bm"}],
+            ),
+            meta={
+                "parse": {"fallback": True, "category": "unavailable"},
+                "tmdb": {"matched": True, "tmdbid": 130853},
+                "confidence": {"score": 0.4, "caps": ["parse_fallback"]},
+            },
+        )
+        score, caps, penalized, cat = confidence.effective(ctx)
+        self.assertFalse(penalized)
+        self.assertEqual(cat, "unavailable")
+        self.assertEqual(score, 1.0)
+        self.assertNotIn("parse_fallback", caps)
+
+    def test_yysub_s00_without_positive_episode_treated_as_movie(self):
+        from reelay.core import yysub, yysub_poller
+
+        res_list = yysub.YysubResourceList(rid="999", title="你能看到一切", category="电影")
+        item = yysub.YysubItem(
+            item_id="1",
+            format="WEB-2160P",
+            season=0,
+            episode=None,
+            name="You.Can.See.Everything.2026.2160p",
+            size="6.95 GiB",
+            has_magnet=True,
+            has_ed2k=False,
+        )
+        sm = yysub_poller.build_structured_media(
+            res_list,
+            [(item, "magnet:?xt=urn:btih:1111111111111111111111111111111111111111")],
+            season=0,
+            year=2026,
+            original_title="You Can See Everything",
+            imdb_id="tt1234567",
+            overview="站点自带剧情简介",
+        )
+        self.assertEqual(sm["media_type"], "movie")
+        self.assertIsNone(sm["season"])
+        self.assertEqual(sm["imdb_id"], "tt1234567")
+        self.assertEqual(sm["overview"], "站点自带剧情简介")
+
+    async def test_tmdb_missing_falls_back_to_btbtla_metadata(self):
+        from reelay.plugins.tmdb_enrich import TmdbEnrich
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch(
+                "reelay.plugins.web_sources.http_client.fetch_html",
+                return_value=SAMPLE_BT_SEARCH_HTML,
+            ):
+                svc = open_service(Path(tmp))
+                try:
+                    raw = RawMessage(
+                        source="@channel",
+                        msg_id="m-dune",
+                        text="《沙丘》 2021",
+                    )
+                    from reelay.core.contracts import ParsedResource
+
+                    ctx = PipelineContext(
+                        raw=raw,
+                        parsed=ParsedResource(
+                            is_media=True,
+                            media_type="movie",
+                            title="沙丘",
+                            year=2021,
+                            magnet=[{"url": "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "d"}],
+                        ),
+                    )
+                    hook = TmdbEnrich()
+                    with svc.pipeline.scope(ctx):
+                        await hook.run(ctx)
+                    self.assertEqual(ctx.parsed.raw_fields.get("metadata_source"), "BT影视")
+                    self.assertIn("厄拉科斯", ctx.parsed.raw_fields.get("overview", ""))
+                    self.assertEqual(
+                        ctx.parsed.raw_fields.get("poster_path"),
+                        "https://image.tmdb.org/t/p/w200/dune.jpg",
+                    )
+                finally:
+                    svc.store.close()
+
 
 if __name__ == "__main__":
     asyncio.run(unittest.main())

@@ -200,6 +200,22 @@ def _structured_parse(ctx: PipelineContext) -> ParsedResource | None:
     label = str(structured.get("source_label") or ctx.raw.source or "站点").strip()
     resource.confidence = 0.9
     resource.reason = f"结构化来源解析（{label}）"
+    resource.raw_fields["source_metadata_label"] = label
+    for src_key, dst_key in (
+        ("original_title", "source_original_title"),
+        ("imdb_id", "imdb_id"),
+        ("poster", "source_poster"),
+        ("overview", "source_overview"),
+    ):
+        val = str(structured.get(src_key) or "").strip()
+        if val:
+            resource.raw_fields[dst_key] = val
+    for src_key, dst_key in (("genres", "source_genres"), ("cast", "source_cast")):
+        vals = structured.get(src_key)
+        if isinstance(vals, list):
+            clean = [str(v).strip() for v in vals if isinstance(v, str) and v.strip()]
+            if clean:
+                resource.raw_fields[dst_key] = clean[:6]
     ctx.ns("parse")["structured"] = True
     return resource
 

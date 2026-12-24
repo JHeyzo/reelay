@@ -79,6 +79,10 @@ class YysubDetail:
     year: int | None = None
     imdb_id: str = ""
     category: str = ""
+    poster: str = ""
+    overview: str = ""
+    genres: list[str] = field(default_factory=list)
+    cast: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -353,6 +357,56 @@ def parse_resource_detail(html_text: str, rid: str) -> YysubDetail:
                 year = int(ym.group(1))
 
     imdb_match = _IMDB_RE.search(html_text)
+
+    # 海报图（imglink / fl-img / resource-img）
+    poster = ""
+    img_m = re.search(
+        r'class="[^"]*(?:imglink|fl-img|resource-img|img-box)[^"]*"[^>]*>.*?<img[^>]+(?:data-src|src)=["\']([^"\']+)["\']',
+        html_text[:15000],
+        re.S | re.I,
+    )
+    if img_m:
+        raw_src = html_lib.unescape(img_m.group(1)).strip()
+        if raw_src.startswith("//"):
+            poster = "https:" + raw_src
+        elif raw_src.startswith("/"):
+            poster = DEFAULT_BASE_URL.rstrip("/") + raw_src
+        elif raw_src.startswith(("http://", "https://")):
+            poster = raw_src
+
+    # 剧情简介（div.con / resource-desc / 剧情简介块）
+    overview = ""
+    for pattern in (
+        r'<div[^>]+class="[^"]*(?:resource-desc|con)[^"]*"[^>]*>(.*?)</div>',
+        r"(?:剧情简介|简介)[：:]\s*</(?:span|strong|h\d)>\s*<[^>]+>(.*?)</(?:div|p)>",
+    ):
+        ov_m = re.search(pattern, html_text, re.S | re.I)
+        if ov_m:
+            cand = _clean_text(ov_m.group(1))
+            if len(cand) >= 12:
+                overview = cand[:500]
+                break
+
+    # 类型标签
+    genres: list[str] = []
+    genre_m = re.search(r"类型[：:]\s*</span>\s*<strong[^>]*>(.*?)</strong>", html_text, re.S | re.I)
+    if genre_m:
+        for part in re.split(r"[/,，、\s]+", _clean_text(genre_m.group(1))):
+            val = part.strip()
+            if val and val not in genres:
+                genres.append(val)
+
+    # 主演列表
+    cast: list[str] = []
+    cast_m = re.search(r"主演[：:]\s*</span>\s*<strong[^>]*>(.*?)</strong>", html_text, re.S | re.I)
+    if not cast_m:
+        cast_m = re.search(r"主演[：:]\s*</span>(.*?)</li>", html_text, re.S | re.I)
+    if cast_m:
+        for part in re.split(r"[/,，、]+", _clean_text(cast_m.group(1))):
+            val = part.strip()
+            if val and val not in cast:
+                cast.append(val)
+
     return YysubDetail(
         rid=str(rid),
         title=title,
@@ -360,6 +414,10 @@ def parse_resource_detail(html_text: str, rid: str) -> YysubDetail:
         year=year,
         imdb_id=imdb_match.group(1) if imdb_match else "",
         category=category,
+        poster=poster,
+        overview=overview,
+        genres=genres[:6],
+        cast=cast[:6],
     )
 
 

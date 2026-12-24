@@ -20,11 +20,15 @@ FALLBACK_CAP = 0.4
 NO_TITLE_CAP = 0.3
 
 
+_STRUCTURED_SOURCES = {"yysub", "btbtla"}
+
+
 def is_fallback_penalized(ctx: PipelineContext) -> bool:
     """判断本次解析降级是否应按不可靠处理（封顶 40% 并提示 AI 识别降级）。
 
     仅在真正发生 AI 异常，或未配置 AI 且 TMDB 尚未确认匹配时惩罚；
-    若只是未配置 AI Key（category=unavailable）但正则结果已完整通过 TMDB 核验，则不误报为 AI 降级。
+    若只是未配置 AI Key（category=unavailable）但正则结果已完整通过 TMDB 核验，
+    或属于结构化资源站（YYSUB / BT影视）的存量历史任务，则不再误报为 AI 识别失败。
     """
     parse_meta = ctx.meta.get("parse", {})
     if not parse_meta.get("fallback"):
@@ -32,20 +36,37 @@ def is_fallback_penalized(ctx: PipelineContext) -> bool:
     p = ctx.parsed
     if not p:
         return True
+    category = str(parse_meta.get("category") or "")
     tmdb = ctx.meta.get("tmdb", {})
     tmdb_confirmed = (
         bool(tmdb.get("matched"))
         and not tmdb.get("note")
         and not tmdb.get("error")
     )
-    if (
-        parse_meta.get("category") == "unavailable"
-        and tmdb_confirmed
-        and bool(p.title and p.title.strip())
-        and p.media_type in ("movie", "tv", "anime")
-    ):
+    has_core = bool(p.title and p.title.strip()) and p.media_type in ("movie", "tv", "anime")
+    src = (ctx.raw.source or "").strip().lower()
+    if category == "unavailable" and has_core and (tmdb_confirmed or src in _STRUCTURED_SOURCES):
         return False
     return True
+
+
+def effective(ctx: PipelineContext) -> tuple[float, list[str], bool, str]:
+    """返回供展示层使用的最新 (score, caps, fallback_penalized, parse_category)。
+
+    若存量老任务在数据库中保留了旧版误标 ``parse_fallback``，则按当前规则实时重算，
+    免去用户升级后逐条手动点「重新识别」。
+    """
+    p = ctx.parsed
+    parse_meta = ctx.meta.get("parse", {}) or {}
+    category = str(parse_meta.get("category") or "")
+    penalized = is_fallback_penalized(ctx)
+    stored_caps = list((ctx.meta.get("confidence") or {}).get("caps") or [])
+    if p is None:
+        return 0.0, stored_caps, penalized, category
+    if not penalized and "parse_fallback" in stored_caps:
+        score, detail = assess(ctx)
+        return score, list(detail.get("caps") or []), False, category
+    return float(p.confidence), stored_caps, penalized, category
 
 
 def assess(ctx: PipelineContext) -> tuple[float, dict[str, Any]]:

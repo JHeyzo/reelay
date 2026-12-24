@@ -152,6 +152,23 @@ def best_match(kind: str, title: str, year: int | None, *, language: str,
     return None, summary
 
 
+def find_by_imdb(imdb_id: str, *, language: str, timeout: float) -> dict | None:
+    """按 IMDb ID（如 tt1234567）精确查找 TMDB 条目，避免中文字幕组译名差异导致漏匹配。"""
+    clean = (imdb_id or "").strip().lower()
+    if not re.fullmatch(r"tt\d{5,12}", clean):
+        return None
+
+    def load():
+        data = _request(f"/find/{clean}", {"external_source": "imdb_id", "language": language}, timeout=timeout)
+        for kind, key in (("movie", "movie_results"), ("tv", "tv_results")):
+            hits = data.get(key) or []
+            if hits and isinstance(hits[0], dict):
+                return {**hits[0], "_kind": kind, "_score": 1.0}
+        return None
+
+    return _cached(("find_imdb", clean, language), load)
+
+
 def details(kind: str, tmdb_id: int, *, language: str, timeout: float) -> dict:
     """条目的评分、语言与主演（前 5 位），一次请求（附带演职员）。通知卡片展示用。"""
     from .rules import LANGUAGES

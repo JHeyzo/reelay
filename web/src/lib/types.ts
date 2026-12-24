@@ -201,7 +201,9 @@ export interface IInboxItem {
   confidence: number;
   confidence_caps: string[];
   fallback: boolean;
+  parse_category?: string;
   tmdb_matched: boolean | null;
+  metadata_source?: string;
   poster_path: string | null;
   backdrop_path?: string | null;
   rating?: number | null;

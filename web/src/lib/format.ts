@@ -76,9 +76,10 @@ export function mediaTypeLabel(type?: string | null): string {
 export const percent = (value: number | null | undefined) =>
   value === null || value === undefined ? '—' : `${Math.round(value * 100)}%`;
 
-/** TMDB 或本地代理海报地址；没有路径时返回 null，由调用方显示生成封面。 */
+/** TMDB 或站点外部/本地代理海报地址；没有路径时返回 null，由调用方显示生成封面。 */
 export function posterUrl(path?: string | null, size: 'w92' | 'w185' | 'w342' | 'w500' | 'w780' = 'w342'): string | null {
   if (!path) return null;
+  if (path.startsWith('http://') || path.startsWith('https://')) return path;
   if (path.startsWith('/api/')) return appUrl(path);
   return `https://image.tmdb.org/t/p/${size}${path}`;
 }

@@ -90,19 +90,28 @@ def build_structured_media(
     *,
     season: int | None = None,
     year: int | None = None,
+    original_title: str = "",
+    imdb_id: str = "",
+    poster: str = "",
+    overview: str = "",
+    genres: list[str] | None = None,
+    cast: list[str] | None = None,
 ) -> dict[str, Any]:
-    """构建 YYSUB 结构化元数据，供解析器直接使用而无需走 LLM 猜测。"""
+    """构建 YYSUB 结构化元数据，供解析器与 TMDB/站点兜底补全使用。"""
     from .media import resolution_name
 
     cat = (res_list.category or "").strip()
-    episodes = sorted({item.episode for item, _ in resolved if item.episode is not None})
+    episodes = sorted({item.episode for item, _ in resolved if item.episode is not None and item.episode > 0})
     inferred_seasons = sorted({item.season for item, _ in resolved if item.season is not None})
     eff_season = season if season is not None else (inferred_seasons[0] if len(inferred_seasons) == 1 else None)
-    if "电影" in cat and not episodes and eff_season is None:
+    # YYSUB 中 season=0 且无正片集数（如 S00 电影/单集特别篇）按电影处理，避免 TMDB 只查剧集库漏匹配
+    is_movie_like = ("电影" in cat) or (eff_season == 0 and not episodes)
+    if is_movie_like and not episodes:
         media_type = "movie"
+        eff_season = None
     elif "动画" in cat or "动漫" in cat:
         media_type = "anime"
-    elif episodes or eff_season is not None or any(k in cat for k in ("剧", "TV", "tv")):
+    elif episodes or (eff_season is not None and eff_season > 0) or any(k in cat for k in ("剧", "TV", "tv")):
         media_type = "tv"
     else:
         media_type = "tv"
@@ -113,7 +122,7 @@ def build_structured_media(
         if resolution:
             break
     size = resolved[0][0].size if len(resolved) == 1 and resolved[0][0].size else None
-    return {
+    out: dict[str, Any] = {
         "title": (res_list.title or "").strip() or None,
         "media_type": media_type,
         "year": year,
@@ -123,6 +132,19 @@ def build_structured_media(
         "size": size,
         "source_label": "YYSUB",
     }
+    if original_title.strip():
+        out["original_title"] = original_title.strip()
+    if imdb_id.strip():
+        out["imdb_id"] = imdb_id.strip()
+    if poster.strip():
+        out["poster"] = poster.strip()
+    if overview.strip():
+        out["overview"] = overview.strip()[:500]
+    if genres:
+        out["genres"] = [g for g in genres if isinstance(g, str) and g.strip()][:6]
+    if cast:
+        out["cast"] = [c for c in cast if isinstance(c, str) and c.strip()][:6]
+    return out
 
 
 def _resolve_item_link(client: YysubClient, item: YysubItem, rid: str) -> str | None:
@@ -397,12 +419,32 @@ async def _poll_once_locked(
         if not resolved:
             continue
 
+        # 同一 rid 只拉一次详情页并持久化缓存，拿到英文原名、IMDb ID、海报与中文简介，既能救回 TMDB 匹配也能作站点兜底
+        detail_cache = store.state_get(STATE_PLUGIN, "detail_cache", {})
+        if not isinstance(detail_cache, dict):
+            detail_cache = {}
+        cached_detail = detail_cache.get(rid)
+        if not isinstance(cached_detail, dict):
+            try:
+                fetched = await asyncio.to_thread(client.fetch_detail, rid)
+                cached_detail = fetched.to_dict()
+                detail_cache[rid] = cached_detail
+                if len(detail_cache) > 500:
+                    for old_k in list(detail_cache.keys())[:-500]:
+                        detail_cache.pop(old_k, None)
+                store.state_set(STATE_PLUGIN, "detail_cache", detail_cache)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("YYSUB 补拉详情 %s 跳过：%s", rid, exc)
+                cached_detail = {}
+
+        eff_original = str(cached_detail.get("original_title") or meta.get("original_title") or "")
+        eff_year = cached_detail.get("year") or meta.get("year")
         text, urls = build_resource_message(
             res_list,
             resolved,
             season=effective_season,
-            original_title=str(meta.get("original_title") or ""),
-            year=meta.get("year"),
+            original_title=eff_original,
+            year=eff_year,
             base_url=base_url,
         )
         ids_sig = ",".join(sorted(item.item_id for item, _ in resolved))
@@ -411,7 +453,13 @@ async def _poll_once_locked(
             res_list,
             resolved,
             season=effective_season,
-            year=meta.get("year"),
+            year=eff_year,
+            original_title=eff_original,
+            imdb_id=str(cached_detail.get("imdb_id") or ""),
+            poster=str(cached_detail.get("poster") or ""),
+            overview=str(cached_detail.get("overview") or ""),
+            genres=list(cached_detail.get("genres") or []),
+            cast=list(cached_detail.get("cast") or []),
         )
         raw = RawMessage(
             source=source_name,

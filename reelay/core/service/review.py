@@ -61,6 +61,7 @@ class ReviewMixin(ServiceBase):
                 if ext_meta.get("unavailable")
                 else None
             )
+            eff_score, eff_caps, eff_fallback, eff_category = confidence.effective(ctx)
             items.append({
                 **{key: row[key] for key in ("task_id", "state", "source", "created_at", "updated_at", "error")},
                 "actions": self.task_actions(ctx, subs=subs, ignored_works=ignored_works),
@@ -72,18 +73,20 @@ class ReviewMixin(ServiceBase):
                 "share": {"status": share.get("status"), "note": share.get("note"), "videos": share.get("videos"),
                           "from_share": from_share, **({"kind": share["kind"]} if share.get("kind") else {})}
                 if share else None,
-                "confidence": p.confidence,
-                "confidence_caps": meta.get("confidence", {}).get("caps", []),
-                "fallback": confidence.is_fallback_penalized(ctx),
+                "confidence": eff_score,
+                "confidence_caps": eff_caps,
+                "fallback": eff_fallback,
+                "parse_category": eff_category,
                 "tmdb_matched": meta.get("tmdb", {}).get("matched"),
+                "metadata_source": p.raw_fields.get("metadata_source") or "",
                 "poster_path": p.raw_fields.get("poster_path"),
                 "backdrop_path": p.raw_fields.get("backdrop_path"),
                 "rating": p.raw_fields.get("rating"),
                 "overview": p.raw_fields.get("overview") or "",
                 "original_title": p.raw_fields.get("original_title") or "",
                 "genres": list(dict.fromkeys(
-                    [g for g in (p.genres or []) if isinstance(g, str) and g.strip()]
-                    + [GENRES[gid] for gid in (p.genre_ids or []) if gid in GENRES]
+                    [g.replace("（剧集）", "").strip() for g in (p.genres or []) if isinstance(g, str) and g.strip()]
+                    + [GENRES[gid].replace("（剧集）", "").strip() for gid in (p.genre_ids or []) if gid in GENRES]
                 )),
                 "cast": list(p.raw_fields.get("cast") or [])[:4],
                 "save_dir_alias": ctx.save_dir_alias,

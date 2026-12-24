@@ -217,10 +217,25 @@ class OverviewMixin(ServiceBase):
         return {"auto_dir": label, "auto_path": path if path != label else None}
 
     def get_task(self, task_id: str) -> dict[str, Any]:
+        from .. import confidence
+
         record = self.store.get_task_record(task_id)
         if not record:
             raise NotFoundError("任务不存在")
         ctx = self.store.get_task(task_id)
+        if ctx is not None:
+            eff_score, eff_caps, _, _ = confidence.effective(ctx)
+            ctx_dict = record.get("context")
+            if isinstance(ctx_dict, dict):
+                parsed_dict = ctx_dict.get("parsed")
+                if isinstance(parsed_dict, dict):
+                    parsed_dict["confidence"] = eff_score
+                meta_dict = ctx_dict.get("meta")
+                if isinstance(meta_dict, dict):
+                    conf_dict = meta_dict.get("confidence")
+                    if isinstance(conf_dict, dict):
+                        conf_dict["score"] = eff_score
+                        conf_dict["caps"] = eff_caps
         record["actions"] = self.task_actions(ctx)
         record.update(self._auto_target(ctx if record["state"] == TaskState.PENDING_APPROVAL.value else None))
         if record["state"] in (TaskState.FAILED.value, TaskState.NEED_MANUAL.value):

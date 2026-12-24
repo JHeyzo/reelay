@@ -195,6 +195,43 @@ class BtbtlaAdapter(SiteAdapter):
         published_at = fields.get("种子时间") or entry.published_at
         is_clean = bool(_CLEAN_HINT_RE.search(release_title) or _CLEAN_HINT_RE.search(entry.raw_title))
 
+        poster = ""
+        pic_m = re.search(
+            r'class="[^"]*module-item-pic[^"]*"[^>]*>.*?<img[^>]+(?:data-src|src)=["\']([^"\']+)["\']',
+            html_text[:8000],
+            re.S | re.I,
+        )
+        if pic_m:
+            poster = html.unescape(pic_m.group(1)).strip()
+            if poster.startswith("/"):
+                poster = urllib.parse.urljoin(base_url.rstrip("/") + "/", poster.lstrip("/"))
+
+        overview = ""
+        ov_m = re.search(
+            r'class="[^"]*(?:video-info-content|vod_content)[^"]*"[^>]*>(.*?)</div>',
+            html_text,
+            re.S | re.I,
+        )
+        if ov_m:
+            ov_clean = re.sub(r"<a[^>]*>.*?</a>", "", ov_m.group(1), flags=re.S | re.I)
+            overview = _strip_html(ov_clean)[:500]
+
+        genres: list[str] = []
+        aux_m = re.search(r'class="[^"]*video-info-aux[^"]*"[^>]*>(.*?)</div>\s*</div>', html_text[:8000], re.S | re.I)
+        if aux_m:
+            for g in re.findall(r"<a[^>]*>([^<]+)</a>", aux_m.group(1), re.I):
+                val = _strip_html(g)
+                if val and not val.isdigit() and val not in ("Movie", "TV") and val not in genres:
+                    genres.append(val)
+
+        cast: list[str] = []
+        raw_cast = fields.get("主演") or ""
+        if raw_cast:
+            for name in re.split(r"[/,，、]+", raw_cast):
+                n = name.strip()
+                if n and n not in cast:
+                    cast.append(n)
+
         return ResolvedItem(
             site=self.site_id,
             site_label=self.label,
@@ -214,6 +251,12 @@ class BtbtlaAdapter(SiteAdapter):
             published_at=published_at,
             has_watermark=entry.has_watermark,
             is_clean_edition=is_clean,
+            extra={
+                **({"poster": poster} if poster else {}),
+                **({"overview": overview} if overview else {}),
+                **({"genres": genres[:6]} if genres else {}),
+                **({"cast": cast[:6]} if cast else {}),
+            },
         )
 
     def parse_search(self, html_text: str, base_url: str) -> list[dict]:

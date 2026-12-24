@@ -93,6 +93,7 @@ class WebSourcesPlugin:
         "search_web_source": "search_site",
         "web_source_resource": "fetch_site_resource",
         "resolve_web_source_items": "resolve_site_items",
+        "lookup_web_metadata": "lookup_metadata",
     }
 
     def __init__(self) -> None:
@@ -100,6 +101,7 @@ class WebSourcesPlugin:
         self._next_poll_at: float = 0.0
         self._detail_spacing_sec: float = DETAIL_SPACING_SEC
         self._fetcher = http_client.fetch_html
+        self._meta_cache: dict[tuple[str, int | None], tuple[float, dict[str, Any] | None]] = {}
 
     def _effective_config(self) -> dict[str, Any]:
         cfg = runtime.get_config()
@@ -597,6 +599,84 @@ class WebSourcesPlugin:
                 },
             },
         }
+
+    def lookup_metadata(
+        self,
+        title: str,
+        *,
+        year: int | None = None,
+        original_title: str = "",
+    ) -> dict[str, Any] | None:
+        """TMDB 未命中时的免登录兜底：按严格片名一致性反查 BT影视，补全海报、剧情简介与类型。"""
+        import re
+        import urllib.parse
+        from difflib import SequenceMatcher
+
+        clean_title = (title or "").strip()
+        if not clean_title:
+            return None
+        cache_key = (tmdb.normalize(clean_title), year)
+        now = time.monotonic()
+        cached = self._meta_cache.get(cache_key)
+        if cached and now - cached[0] < 24 * 3600:
+            return dict(cached[1]) if cached[1] is not None else None
+
+        adapter, base_url, use_proxy, timeout, root_cfg = self._site_fetch_params("btbtla")
+        parse_search = getattr(adapter, "parse_search", None)
+        if parse_search is None:
+            return None
+
+        wanted_norms = [tmdb.normalize(q) for q in (clean_title, original_title) if q and tmdb.normalize(q)]
+        best: tuple[float, dict[str, Any]] | None = None
+        for query_text in dict.fromkeys(q.strip() for q in (clean_title, original_title) if q and q.strip()):
+            try:
+                url = f"{base_url}/search/{urllib.parse.quote(query_text)}"
+                html_text = self._fetcher(url, timeout=min(timeout, 8.0), use_proxy=use_proxy, cfg=root_cfg)
+                candidates = parse_search(html_text, base_url)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("BT影视 元数据兜底查询「%s」失败：%s", query_text, exc)
+                continue
+            for item in candidates:
+                cand_title = str(item.get("title") or "").strip()
+                # 去掉「第一季」「第2季」后缀比对作品主名
+                cand_base = re.sub(r"\s*第[一二三四五六七八九十\d]+季\s*$", "", cand_title).strip()
+                cand_norm = tmdb.normalize(cand_base or cand_title)
+                if not cand_norm:
+                    continue
+                sim = max((SequenceMatcher(None, w, cand_norm).ratio() for w in wanted_norms), default=0.0)
+                if cand_norm in wanted_norms:
+                    sim = 1.0
+                item_year = item.get("year")
+                if year and item_year and abs(int(year) - int(item_year)) > 1:
+                    continue
+                if sim < 0.88:
+                    continue
+                score = sim + (0.05 if year and item_year == year else 0.0)
+                if best is None or score > best[0]:
+                    best = (score, item)
+            if best and best[0] >= 1.0:
+                break
+
+        result: dict[str, Any] | None = None
+        if best is not None:
+            hit = best[1]
+            raw_cat = str(hit.get("category") or "")
+            genres = [g.strip() for g in re.split(r"[,，/、]+", raw_cat) if g.strip()][:6]
+            result = {
+                "source": "BT影视",
+                "poster": str(hit.get("poster") or "").strip(),
+                "overview": str(hit.get("overview") or "").strip()[:500],
+                "genres": genres,
+                "original_title": str(hit.get("original_title") or "").strip(),
+                "year": hit.get("year"),
+            }
+            if not result["poster"] and not result["overview"]:
+                result = None
+
+        if len(self._meta_cache) > 512:
+            self._meta_cache.clear()
+        self._meta_cache[cache_key] = (now, result)
+        return dict(result) if result is not None else None
 
     # ------------------------------------------------------------------ #
     # 管理台动作（ui_actions）

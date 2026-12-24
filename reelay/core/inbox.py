@@ -83,10 +83,11 @@ def facts(ctx: PipelineContext, *, stored: dict | list, versions: dict, subscrib
     meta = ctx.meta
     pairs = sorted(set(planned_pairs(ctx))) if p and p.title else []
     episodic = is_episodic(p, meta.get("tmdb"), pairs=pairs)
+    eff_score, eff_caps, eff_fallback, eff_category = confidence.effective(ctx)
     out: dict[str, Any] = {
         "title": p.title, "media_type": p.media_type, "version": version_label(p),
-        "confidence": p.confidence, "caps": meta.get("confidence", {}).get("caps", []),
-        "fallback": confidence.is_fallback_penalized(ctx), "tmdb_matched": meta.get("tmdb", {}).get("matched"),
+        "confidence": eff_score, "caps": eff_caps,
+        "fallback": eff_fallback, "parse_category": eff_category, "tmdb_matched": meta.get("tmdb", {}).get("matched"),
         "subscribed": subscribed,
     }
     share = meta.get("share") or {}
@@ -174,6 +175,11 @@ def rule_text(f: dict, act: str) -> str:
         if f.get("unavailable_reconfirm"):
             return "本地影视库当前索引不可用，无法核对库中是否已有相同或更高版本，请确认是否忽略核对仍要转存"
         if f["fallback"]:
+            cat = str(f.get("parse_category") or "")
+            if cat == "unavailable":
+                return "未配置 AI 且 TMDB 暂未确认，片名与集数请核对"
+            if cat:
+                return f"AI 识别失败（{cat}），已降级规则识别，请核对片名与集数"
             return "AI 识别降级，片名与集数需要你核对"
         if "tmdb_unmatched" in f["caps"]:
             return "TMDB 没有可信匹配，片名可能不准"

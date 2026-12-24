@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { friendlySourceName, rawSourceTitle } from './format';
+import { friendlySourceName, posterUrl, rawSourceTitle } from './format';
 
 describe('source label helpers', () => {
   it('maps channel ids to friendly source names', () => {
@@ -17,5 +17,11 @@ describe('source label helpers', () => {
     expect(rawSourceTitle('手动提交')).toBe('手动提交内容');
     expect(rawSourceTitle('@movie_channel')).toBe('Telegram 原始消息');
     expect(rawSourceTitle('telegram:@movie', true)).toBe('Telegram 原始消息节选');
+  });
+
+  it('passes through full external poster URLs alongside TMDB relative paths', () => {
+    expect(posterUrl('https://ftp.yysub.cc/poster.webp')).toBe('https://ftp.yysub.cc/poster.webp');
+    expect(posterUrl('/abc.jpg', 'w342')).toBe('https://image.tmdb.org/t/p/w342/abc.jpg');
+    expect(posterUrl(null)).toBeNull();
   });
 });

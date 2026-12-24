@@ -74,6 +74,7 @@ class SiteAdapter(ABC):
                 "group_key": group_key,
                 "structured_media": {
                     "title": item.show_title or item.release_title,
+                    "original_title": (item.aliases.split("/")[0].strip() if item.aliases else "") or None,
                     "media_type": item.media_type,
                     "year": item.year,
                     "season": item.season,
@@ -81,6 +82,10 @@ class SiteAdapter(ABC):
                     "resolution": item.resolution,
                     "size": item.size_text or None,
                     "source_label": item.site_label or item.site,
+                    **({"poster": item.extra["poster"]} if item.extra.get("poster") else {}),
+                    **({"overview": item.extra["overview"]} if item.extra.get("overview") else {}),
+                    **({"genres": item.extra["genres"]} if item.extra.get("genres") else {}),
+                    **({"cast": item.extra["cast"]} if item.extra.get("cast") else {}),
                 },
             },
         )
