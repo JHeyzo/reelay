@@ -163,7 +163,7 @@ export function MobileSwipeDeck({
       {/* 顶栏：审片 (1/3) + 批量 */}
       <div className="mb-3 flex items-center justify-between gap-2">
         <div className="flex items-baseline gap-2">
-          <h1 className="text-xl font-bold tracking-tight text-foreground">
+          <h1 className="font-serif text-[22px] font-bold tracking-[0.01em] text-foreground">
             审片
           </h1>
           <span className="font-mono text-xs font-medium text-muted-foreground tabular-nums">

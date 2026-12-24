@@ -20,8 +20,8 @@ function LoadingState() {
 }
 
 /** 设置页与插件页的外壳：加载与错误提示、「重新加载」，以及有未保存修改时贴底的保存条。 */
-export function ConfigFrame({ draft, title, description, dirtyLabels, onSave, children }: {
-  draft: ConfigDraft; title: string; description: ReactNode;
+export function ConfigFrame({ draft, title, description, hideHeader, dirtyLabels, onSave, children }: {
+  draft: ConfigDraft; title: string; description?: ReactNode; hideHeader?: boolean;
   /** 有改动的分区名，显示在保存条上。 */
   dirtyLabels: string[];
   onSave: () => void;
@@ -37,6 +37,7 @@ export function ConfigFrame({ draft, title, description, dirtyLabels, onSave, ch
     <Page
       title={title}
       description={description}
+      hideHeader={hideHeader}
       className={data && dirty ? 'pb-[calc(11.5rem+env(safe-area-inset-bottom))] lg:pb-28' : undefined}
       actions={data ? (
         <>
@@ -47,9 +48,13 @@ export function ConfigFrame({ draft, title, description, dirtyLabels, onSave, ch
           ) : null}
           <Button
             variant="outline" size="sm" disabled={busy || dirty}
-            title={dirty ? '请先保存或放弃修改' : undefined} onClick={() => void draft.reload()}
+            aria-label="重新加载设置"
+            title={dirty ? '请先保存或放弃修改' : '重新加载'}
+            onClick={() => void draft.reload()}
+            className="size-8 rounded-full p-0 sm:h-8 sm:w-auto sm:rounded-md sm:px-3"
           >
-            <RefreshCw />重新加载
+            <RefreshCw className="size-3.5" />
+            <span className="hidden sm:inline">重新加载</span>
           </Button>
         </>
       ) : undefined}

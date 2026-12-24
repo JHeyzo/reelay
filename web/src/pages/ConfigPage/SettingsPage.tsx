@@ -74,16 +74,16 @@ function PresetModeCard({
   const currentPreset = STRATEGY_PRESETS.find((p) => p.id === current);
 
   return (
-    <div className="rounded-2xl border border-border/80 bg-card/85 p-4 shadow-sm">
+    <div className="rounded-2xl border border-border/80 bg-card/85 p-3.5 shadow-sm sm:p-4">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-[13.5px] font-semibold text-foreground">
-          <span className="size-2 shrink-0 rounded-full bg-success shadow-[0_0_8px_color-mix(in_srgb,var(--success)_60%,transparent)]" />
+        <div className="flex items-center gap-2 text-[13px] font-semibold text-foreground">
+          <span className="size-2 shrink-0 rounded-full bg-primary shadow-[0_0_8px_color-mix(in_srgb,var(--primary)_60%,transparent)]" />
           <span>当前运行模式：{currentPreset ? currentPreset.label : '自定义'}</span>
         </div>
         {busy ? <Loader2 className="size-3.5 animate-spin text-muted-foreground" /> : null}
       </div>
 
-      <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <div className="mt-2.5 grid grid-cols-2 gap-2 sm:mt-3 sm:grid-cols-4">
         {STRATEGY_PRESETS.map((preset) => {
           const active = current === preset.id;
           return (
@@ -95,11 +95,11 @@ function PresetModeCard({
               className={cn(
                 'press flex flex-col items-start rounded-xl border px-3 py-2 text-left transition-colors disabled:opacity-60',
                 active
-                  ? 'border-success/60 bg-success/16 text-foreground shadow-sm'
-                  : 'border-border/80 bg-secondary/60 text-muted-foreground hover:bg-accent hover:text-foreground',
+                  ? 'border-primary/65 bg-primary/14 text-foreground shadow-sm'
+                  : 'border-border/80 bg-secondary/55 text-muted-foreground hover:bg-accent hover:text-foreground',
               )}
             >
-              <span className={cn('text-xs font-semibold', active && 'text-success-ink')}>
+              <span className={cn('text-xs font-semibold', active && 'text-primary-ink')}>
                 {preset.label}
               </span>
               <span className="mt-0.5 line-clamp-1 text-[11px] text-faint">
@@ -463,15 +463,14 @@ export default function SettingsPage() {
     }
   };
 
+  const mobileSubPage = !isDesktop && Boolean(activeSection && activeMeta);
+
   return (
     <ConfigFrame
       draft={draft}
       title="设置"
-      description={
-        activeMeta && !isDesktop
-          ? activeMeta.subtitle
-          : '运行模式与快捷开关点完立即生效；进入子页修改表单后点保存即可。'
-      }
+      hideHeader={mobileSubPage}
+      description={isDesktop ? '运行模式与快捷开关点完立即生效；进入子页修改表单后点保存即可。' : undefined}
       dirtyLabels={dirtyLabels}
       onSave={() => void draft.save('设置已保存并生效')}
     >
@@ -481,7 +480,7 @@ export default function SettingsPage() {
           {!isDesktop ? (
             activeSection && activeMeta ? (
               <div className="space-y-4">
-                <div className="glass-page glass-blur sticky top-[calc(3.25rem+env(safe-area-inset-top))] z-20 -mx-4 flex items-center justify-between gap-2 border-b border-border/80 px-4 py-2.5">
+                <div className="glass-page glass-blur sticky top-[calc(3.25rem+env(safe-area-inset-top))] z-20 -mx-4 -mt-3.5 flex items-center justify-between gap-2 border-b border-border/80 px-4 py-2.5">
                   <button
                     type="button"
                     onClick={() => selectSection(null)}
@@ -508,7 +507,7 @@ export default function SettingsPage() {
                 {renderActiveSection(activeSection)}
               </div>
             ) : (
-              <div className="space-y-4 pb-6">
+              <div className="space-y-3.5 pb-4">
                 {/* 1. 当前运行模式 4 档总控 */}
                 <PresetModeCard
                   config={config}
@@ -524,13 +523,13 @@ export default function SettingsPage() {
                     <button
                       type="button"
                       onClick={() => selectSection('channel_tg')}
-                      className="press flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-accent/40"
+                      className="press flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors hover:bg-accent/40"
                     >
-                      <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-secondary text-primary-ink">
+                      <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/12 text-primary-ink">
                         <Radio className="size-4" />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="text-sm font-medium text-foreground">Telegram 频道</div>
+                        <div className="text-[13.5px] font-medium text-foreground">Telegram 频道</div>
                         <div className="mt-0.5 truncate text-xs text-muted-foreground">
                           {tgCount > 0 ? `${tgCount} 个频道监听中` : '点击添加 TG 频道与账号'}
                         </div>
@@ -542,17 +541,17 @@ export default function SettingsPage() {
                     </button>
 
                     {/* BT影视 (btbtla) */}
-                    <div className="flex items-center gap-3 px-4 py-3.5">
+                    <div className="flex items-center gap-3 px-3.5 py-3">
                       <button
                         type="button"
                         onClick={() => selectSection('channel_bt')}
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                       >
-                        <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-secondary text-primary-ink">
+                        <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/12 text-primary-ink">
                           <Globe className="size-4" />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="text-sm font-medium text-foreground">BT影视 (btbtla)</div>
+                          <div className="text-[13.5px] font-medium text-foreground">BT影视 (btbtla)</div>
                           <div className="mt-0.5 truncate text-xs text-muted-foreground">
                             {btEnabled
                               ? `已开启${btRule.saveTo ? ` · 存至 ${btRule.saveTo}` : ' · 定时抓磁力'}`
@@ -569,17 +568,17 @@ export default function SettingsPage() {
                     </div>
 
                     {/* YYSUB 字幕组 */}
-                    <div className="flex items-center gap-3 px-4 py-3.5">
+                    <div className="flex items-center gap-3 px-3.5 py-3">
                       <button
                         type="button"
                         onClick={() => selectSection('channel_yysub')}
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                       >
-                        <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-secondary text-primary-ink">
+                        <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/12 text-primary-ink">
                           <Tv className="size-4" />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="text-sm font-medium text-foreground">YYSUB 字幕组</div>
+                          <div className="text-[13.5px] font-medium text-foreground">YYSUB 字幕组</div>
                           <div className="mt-0.5 truncate text-xs text-muted-foreground">
                             {yyEnabled
                               ? `${data.secrets.yysub_cookie?.set ? 'Cookie 已就绪' : '待填 Cookie'}${yyRule.saveTo ? ` · 存至 ${yyRule.saveTo}` : ''}`
@@ -599,9 +598,9 @@ export default function SettingsPage() {
                     <button
                       type="button"
                       onClick={() => { setTgSub('rules'); selectSection('channel_tg'); }}
-                      className="press flex w-full items-center gap-2.5 px-4 py-3 text-left text-xs font-medium text-primary-ink transition-colors hover:bg-accent/40"
+                      className="press flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-xs font-medium text-primary-ink transition-colors hover:bg-accent/40"
                     >
-                      <Plus className="size-4" />
+                      <Plus className="size-3.5" />
                       <span>接入新 Telegram 频道</span>
                     </button>
                   </div>
@@ -614,13 +613,13 @@ export default function SettingsPage() {
                     <button
                       type="button"
                       onClick={() => selectSection('storage_115')}
-                      className="press flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-accent/40"
+                      className="press flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors hover:bg-accent/40"
                     >
-                      <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-secondary text-primary-ink">
+                      <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/12 text-primary-ink">
                         <HardDrive className="size-4" />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="text-sm font-medium text-foreground">115 网盘</div>
+                        <div className="text-[13.5px] font-medium text-foreground">115 网盘</div>
                         <div className="mt-0.5 truncate text-xs text-muted-foreground">扫码登录、保存目录与限速</div>
                       </div>
                       <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
@@ -630,17 +629,17 @@ export default function SettingsPage() {
                       </span>
                     </button>
 
-                    <div className="flex items-center gap-3 px-4 py-3.5">
+                    <div className="flex items-center gap-3 px-3.5 py-3">
                       <button
                         type="button"
                         onClick={() => selectSection('organizer')}
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                       >
-                        <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-secondary text-primary-ink">
+                        <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/12 text-primary-ink">
                           <FolderCog className="size-4" />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="text-sm font-medium text-foreground">文件自动整理</div>
+                          <div className="text-[13.5px] font-medium text-foreground">文件自动整理</div>
                           <div className="mt-0.5 truncate text-xs text-muted-foreground">重命名归档、分类落盘与本地去重</div>
                         </div>
                       </button>
@@ -660,13 +659,13 @@ export default function SettingsPage() {
                     <button
                       type="button"
                       onClick={() => selectSection('advanced_system')}
-                      className="press flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-accent/40"
+                      className="press flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors hover:bg-accent/40"
                     >
-                      <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-secondary text-primary-ink">
+                      <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/12 text-primary-ink">
                         <SlidersHorizontal className="size-4" />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="text-sm font-medium text-foreground">高级与系统</div>
+                        <div className="text-[13.5px] font-medium text-foreground">高级与系统</div>
                         <div className="mt-0.5 truncate text-xs text-muted-foreground">AI / 代理、外观主题、日志更新与专家微调</div>
                       </div>
                       <ChevronRight className="size-4 shrink-0 text-faint" />
