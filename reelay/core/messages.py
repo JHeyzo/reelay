@@ -337,23 +337,23 @@ def problem_reason(ctx: PipelineContext, event: str | None = None) -> tuple[str,
             missing = partial["missing"]
             return (f"转存只到了 {partial['landed']}/{partial['expected']} 个文件，多次复查都没有变化",
                     [f"缺 {len(missing)} 个文件：", *missing[:5], *([f"…等 {len(missing)} 个"] if len(missing) > 5 else [])],
-                    "可以按已到的文件继续入库，或放弃并删除")
+                    "可以按已到的文件继续入库，或取消任务")
         record = storage.get("auto_recheck") or {}
         if ctx.parsed and not ctx.parsed.share_code and (ctx.parsed.ed2k or ctx.parsed.magnet):  # 电驴/磁力：115 云下载
             result = str(record.get("result") or "")
             if record.get("gave_up"):
                 return ("115 云下载 24 小时内都没有下完", [result] if result else [],
-                        "可能没人做源；到 115 云下载里看看，下完后点「核验转存」，或放弃并删除")
+                        "可能没人做源；到 115 云下载里看看，下完后点「核验转存」，或取消任务")
             if record.get("notified"):
                 return ("115 云下载多次复查都没有进展", [result] if result else [],
-                        "后台仍在复查；冷门资源下载慢，可以再等等，或放弃并删除")
+                        "后台仍在复查；冷门资源下载慢，可以再等等，或取消任务")
             return "已交给 115 云下载，还没下完", [], "后台会定时复查，下完后自动入库；也可以点「核验转存」"
         if record.get("gave_up"):
-            return "后台 24 小时的自动复查都没有核验通过", [], "系统不会自动重发；到网盘确认后点「核验转存」，或放弃并删除"
+            return "后台 24 小时的自动复查都没有核验通过", [], "系统不会自动重发；到网盘确认后点「核验转存」，或取消任务"
         if record.get("notified"):  # 连续几次核验结果一样，提前提醒（见 Worker.recheck_transfers）
             result = str(record.get("result") or "").removesuffix("，请核验")
             return ("转存请求发出后，多次复查结果都没有变化", [result] if result else [],
-                    "系统不会自动重发，后台仍在复查；到网盘确认后点「核验转存」，或放弃并删除")
+                    "系统不会自动重发，后台仍在复查；到网盘确认后点「核验转存」，或取消任务")
         return "转存请求发出后没有确认结果", [], "系统不会自动重发；确认网盘情况后点「核验转存」"
     if event == "organize_failed":
         conflict = organize.get("pending_conflict")
@@ -553,7 +553,7 @@ def problem_buttons(ctx: PipelineContext) -> Buttons:
         # 只到了一部分时可按已到的继续；也可以放弃（删除暂存目录）
         partial = storage.get("partial")
         items = [*([(f"✅ 按已到的 {partial['landed']} 个继续", callback("ap", tid))] if partial else []),
-                 ("🔍 核验转存", callback("rc", tid)), ("🗑 放弃并删除", callback("cf", tid, "abandon"))]
+                 ("🔍 核验转存", callback("rc", tid)), ("🗑 取消任务", callback("cf", tid, "abandon"))]
     elif storage.get("landed"):
         items = ([("🗑 删除转存文件", callback("cf", tid, "skip")), ("♻️ 覆盖保存", callback("cf", tid, "replace"))]
                  if (ctx.meta.get("organize") or {}).get("pending_conflict") else [("📂 重新整理", callback("ro", tid))])
@@ -570,11 +570,11 @@ def problem_buttons(ctx: PipelineContext) -> Buttons:
 CONFLICT_CHOICES = {
     "skip": ("删除转存文件", "保留库里的文件，本次转存的这份移进回收站"),
     "replace": ("覆盖保存", "库里原有的文件移进回收站，换成本次转存的这份"),
-    "abandon": ("放弃并删除", "暂存目录连同已到的文件移进回收站，任务改为忽略"),
+    "abandon": ("取消任务", "停止云下载并将暂存目录连同已到的文件移进回收站，任务改为忽略"),
 }
 
 
 def confirm_buttons(task_id: str, choice: str) -> Buttons:
-    """删除转存文件 / 覆盖保存 / 放弃并删除会删文件：先点一次出确认，再点才执行。"""
+    """删除转存文件 / 覆盖保存 / 取消任务会删暂存文件：先点一次出确认，再点才执行。"""
     return [[(f"⚠️ 确认{CONFLICT_CHOICES[choice][0]}", callback("cy", task_id, choice)),
              ("↩ 返回", callback("pb", task_id))]]

@@ -28,17 +28,17 @@ export function announceSubscription(
     }
   };
   toast.success(`已订阅《${show.title}》第 ${show.season} 季，之后的新集会自动转存`, pending.length ? {
-    description: `待审批里还有 ${pending.length} 条属于这部剧`,
+    description: `审片里还有 ${pending.length} 条属于这部剧`,
     action: { label: `一并转存 ${pending.length} 条`, onClick: () => { void approve(); } },
     duration: 10000,
   } : undefined);
 }
 
-/** 「不再接收」会影响后续所有同名/同 TMDB 作品的消息并一并忽略同作品待审批条目，执行前确认。 */
+/** 「不再接收」会影响后续所有同名/同 TMDB 作品的消息并一并清理审片中的同作品任务，执行前确认。 */
 export function confirmIgnoreWork(title: string | null | undefined): Promise<boolean> {
   return confirmDialog({
     title: `不再接收《${title || '这部作品'}》？`,
-    description: '之后再收到这部作品的消息会直接过滤忽略，待审批里同一部作品的条目也会一并忽略。随时可在「追剧订阅 → 不再接收」里恢复。',
+    description: '之后再收到这部作品的消息会直接过滤忽略，审片里同一部作品的待确认与待人工任务也会一并取消。随时可在「影库 → 追剧 → 不再接收」里恢复。',
     confirmText: '确认不再接收',
     destructive: true,
   });
@@ -49,7 +49,7 @@ export function announceIgnoredWork(work: { title: string }, rejected: string[],
   const others = currentTaskId ? rejected.filter((id) => id !== currentTaskId).length : rejected.length;
   toast.success(`已不再接收《${work.title}》，后续消息将直接过滤`, {
     description: others > 0
-      ? `待审批里另有 ${others} 条同一作品已一并忽略；可在「追剧订阅 → 不再接收」恢复`
-      : '随时可在「追剧订阅 → 不再接收」恢复',
+      ? `审片里另有 ${others} 条同一作品已一并清理；可在「影库 → 追剧 → 不再接收」恢复`
+      : '随时可在「影库 → 追剧 → 不再接收」恢复',
   });
 }

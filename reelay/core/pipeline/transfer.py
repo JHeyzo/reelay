@@ -306,6 +306,12 @@ class _TransferMixin(_DeliveryMixin):
                 # 重新登录后从这里继续只读核验，不消耗重试次数
                 await self._fail(ctx, f"转存核验暂停：{exc}", retry_from=TaskState.QUEUED)
                 return None
+            latest = self.store.get_task(ctx.task_id)
+            latest_storage = (latest.meta.get("storage") or {}) if latest else {}
+            if latest and (latest.state == TaskState.SKIPPED or latest_storage.get("abandon")):
+                if latest_storage.get("abandon") and latest_storage.get("phase") == "receiving":
+                    await self._abandon(latest, storage)
+                return None
             ctx.state = TaskState.NEED_MANUAL
             # 只到了一部分（到的都对得上）：记下进度，管理台可选「按已到的文件继续」
             partial = getattr(exc, "partial", None)

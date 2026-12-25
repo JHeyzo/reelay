@@ -20,18 +20,20 @@ function LoadingState() {
 }
 
 /** 设置页与插件页的外壳：加载与错误提示、「重新加载」，以及有未保存修改时贴底的保存条。 */
-export function ConfigFrame({ draft, title, description, hideHeader, dirtyLabels, onSave, children }: {
+export function ConfigFrame({ draft, title, description, hideHeader, dirtyLabels, onSave, onReload, children }: {
   draft: ConfigDraft; title: string; description?: ReactNode; hideHeader?: boolean;
   /** 有改动的分区名，显示在保存条上。 */
   dirtyLabels: string[];
   onSave: () => void;
+  onReload?: () => Promise<unknown> | void;
   children: ReactNode;
 }) {
-  const { data, dirty, busy, loadError, errors } = draft;
+  const { data, dirty, busy, reloading, loadError, errors } = draft;
   const errorRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (errors.length) errorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }, [errors]);
+  const handleReload = () => void draft.reload({ after: onReload });
 
   return (
     <Page
@@ -47,21 +49,21 @@ export function ConfigFrame({ draft, title, description, hideHeader, dirtyLabels
             </span>
           ) : null}
           <Button
-            variant="outline" size="sm" disabled={busy || dirty}
+            variant="outline" size="sm" disabled={busy || reloading || dirty}
             aria-label="重新加载设置"
-            title={dirty ? '请先保存或放弃修改' : '重新加载'}
-            onClick={() => void draft.reload()}
+            title={dirty ? '请先保存或放弃修改' : '刷新设置与连接状态'}
+            onClick={handleReload}
             className="size-8 rounded-full p-0 sm:h-8 sm:w-auto sm:rounded-md sm:px-3"
           >
-            <RefreshCw className="size-3.5" />
-            <span className="hidden sm:inline">重新加载</span>
+            <RefreshCw className={`size-3.5 ${reloading ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">{reloading ? '刷新中…' : '重新加载'}</span>
           </Button>
         </>
       ) : undefined}
     >
       {loadError ? (
         <Notice tone="danger" icon={CircleAlert} title="设置加载失败" className="mb-5"
-          action={<Button size="sm" variant="outline" className="bg-card" onClick={() => void draft.reload()}>重试</Button>}>
+          action={<Button size="sm" variant="outline" className="bg-card" onClick={handleReload}>重试</Button>}>
           {loadError}
         </Notice>
       ) : null}

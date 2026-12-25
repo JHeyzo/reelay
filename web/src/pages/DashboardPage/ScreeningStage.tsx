@@ -401,7 +401,7 @@ export function ScreeningStage({
                   disabled={busy}
                   className="text-destructive-ink not-disabled:hover:bg-destructive/12"
                   onClick={onIgnoreWork}
-                  title="忽略整部作品，之后收到该作品的消息直接过滤，且一并忽略待审批中的同作品条目"
+                  title="忽略整部作品，之后收到该作品的消息直接过滤，且一并清理审片中的同作品任务"
                 >
                   <Ban className="size-3.5" />
                   <span>不再接收</span>
@@ -485,10 +485,10 @@ export function EmptyScreeningStage({ dashboard }: { dashboard: IDashboard | nul
           <span>QUEUE CLEAR · {dashboard ? (modeLabels[dashboard.mode] ?? dashboard.mode) : '同步中'}</span>
         </div>
         <h1 className="mt-4 font-serif text-2xl font-bold tracking-[0.01em] text-foreground sm:text-3xl">
-          检片台已全部清空
+          审片队列已全部清空
         </h1>
         <p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">
-          所有需要确认或人工核验的资源都已处理完毕。Telegram 监听持续运行中，收到新资源后会实时推送到左侧片条队列。
+          所有需要确认或人工核验的资源都已处理完毕。各资源渠道持续运行中，收到新资源后会实时推送到左侧队列。
         </p>
 
         {dashboard ? (

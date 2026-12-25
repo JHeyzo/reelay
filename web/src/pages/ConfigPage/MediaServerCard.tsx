@@ -11,7 +11,7 @@ import { Switch } from '@/components/ui/switch';
 import type { ISecretStatus } from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
 import { obj, text, type Obj } from '@/lib/values';
-import { SecretField } from './SecretField';
+import { MaskedInput, SecretField } from './SecretField';
 
 /** Jellyfin / Emby 观看记录检测设置卡：测试连接后可直接点选用户，配置片尾容错阈值。 */
 export function MediaServerCard({
@@ -111,7 +111,7 @@ export function MediaServerCard({
           </Field>
 
           <Field label="服务器地址" hint="填写容器可访问的局域网或反代地址，如 http://192.168.1.10:8096">
-            <Input
+            <MaskedInput
               value={baseUrl}
               placeholder="http://192.168.1.10:8096"
               onChange={(e) => setField('media_server', 'base_url', e.target.value)}
@@ -187,7 +187,7 @@ export function MediaServerCard({
                 })}
               </div>
             ) : null}
-            <Input
+            <MaskedInput
               value={userId}
               placeholder="留空自动识别，或点上方用户胶囊选择"
               onChange={(e) => setField('media_server', 'user_id', e.target.value)}

@@ -194,7 +194,7 @@ export function BasicTab({ config, catalog, update, setField, dirNames, remember
             <SwitchRow
               title="Bot 通知"
               description={defaults.bot_notify === false
-                ? '不推送审批卡片与入库通知，在管理台「待审批」处理；转存或整理出问题时仍会提醒'
+                ? '不推送审批卡片与入库通知，在管理台「审片」处理；转存或整理出问题时仍会提醒'
                 : '通过控制 Bot 推送审批卡片（可直接在 Telegram 确认）与入库通知'}
               checked={defaults.bot_notify !== false}
               onCheckedChange={v => setField('defaults', 'bot_notify', v)}

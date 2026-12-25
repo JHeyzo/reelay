@@ -22,7 +22,7 @@ export const STRATEGY_PRESETS: StrategyPreset[] = [
     id: 'smart_auto',
     label: '智能自动',
     shortDesc: '准的自动收',
-    detail: '高置信度与追剧更新自动入库，拿不准的仍交到「审片」给你确认。',
+    detail: 'TG 频道高置信度资源与全部追剧更新自动入库；BT影视 / YYSUB 全站新片及拿不准的仍交到「审片」给你确认。',
   },
   {
     id: 'only_4k',

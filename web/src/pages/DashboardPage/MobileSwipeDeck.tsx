@@ -1,5 +1,5 @@
 import {
-  Check, ChevronLeft, ChevronRight, Copy, FolderInput, Inbox, Loader2, MoreHorizontal, Search, ShieldCheck, Sparkles, Star, Trash2, X,
+  Ban, Check, ChevronLeft, ChevronRight, Copy, FolderInput, Inbox, Loader2, MoreHorizontal, Search, ShieldCheck, Sparkles, Star, Trash2, X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -32,6 +32,7 @@ export function MobileSwipeDeck({
   busy,
   onOpenDetail,
   onAct,
+  onIgnoreWork,
 }: {
   tab: InboxTab;
   pendingCount: number;
@@ -46,6 +47,7 @@ export function MobileSwipeDeck({
   busy: boolean;
   onOpenDetail: (taskId: string) => void;
   onAct: (item: IInboxItem, action: PostedAction, opts?: { dir?: string }) => void;
+  onIgnoreWork: (item: IInboxItem) => void;
 }) {
   const [dirSheetOpen, setDirSheetOpen] = useState(false);
   const [copiedTaskId, setCopiedTaskId] = useState<string | null>(null);
@@ -213,6 +215,7 @@ export function MobileSwipeDeck({
   const canAcceptPartial = allows(item.actions, 'accept_partial');
   const canReorganize = allows(item.actions, 'reorganize');
   const canResolveConflict = allows(item.actions, 'resolve_conflict');
+  const canIgnoreWork = allows(item.actions, 'ignore_work');
   const searchTitle = (item.title ?? '').trim();
 
   const backdropSrc = posterUrl(item.backdrop_path, 'w780');
@@ -246,7 +249,7 @@ export function MobileSwipeDeck({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 pt-2.5 pb-1.5 lg:hidden">
-      {/* 顶栏：审片 (1/3) + 批量 */}
+      {/* 顶栏：审片 (1/3) + 批量 + 不再接收 + 更多 */}
       <div className="mb-2.5 flex shrink-0 items-center justify-between gap-2">
         <div className="flex items-baseline gap-2">
           <h1 className="font-serif text-[21px] font-bold tracking-[0.01em] text-foreground">
@@ -277,6 +280,18 @@ export function MobileSwipeDeck({
           >
             批量
           </Link>
+          {canIgnoreWork ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onIgnoreWork(item)}
+              aria-label="不再接收这部作品"
+              title="不再接收：拉黑这部作品并清理审片中同作品任务"
+              className="press grid size-8 place-items-center rounded-full border border-destructive/30 bg-destructive/10 text-destructive-ink transition-colors hover:bg-destructive/20 disabled:opacity-50"
+            >
+              <Ban className="size-3.5" />
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={() => onOpenDetail(item.task_id)}

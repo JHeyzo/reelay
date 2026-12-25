@@ -78,7 +78,7 @@ export function RecognitionTab({ config, setField }: {
         </Panel>
 
         <Panel icon={Layers} title="版本偏好"
-          description="同一集有多个版本时，待审批推荐哪一个、洗版时是否替换，都按这里比较：字幕 → 清晰度 → HDR → 音轨 → 片源 → 体积。"
+          description="同一集有多个版本时，审片推荐哪一个、洗版时是否替换，都按这里比较：字幕 → 清晰度 → HDR → 音轨 → 片源 → 体积。"
           bodyClassName="p-4 sm:p-5">
           <div className="space-y-4">
             <Field label="优先的字幕" hint="按点选顺序排优先级；都不选表示不看字幕。">
@@ -139,11 +139,11 @@ export function RecognitionTab({ config, setField }: {
             <SwitchRow title="转人工前先让 AI 试一次"
               description="分享里的文件名认不出集号或季号、同一集有多个文件、多个正片候选时，先让 AI 给方案；方案按同一套规则校验，不过才转人工。"
               checked={aiSection.assist !== false} onCheckedChange={v => setField('ai', 'assist', v)} />
-            <SwitchRow title="待审批显示建议"
-              description="每条待审批附上建议（批准 / 忽略 / 需要你看一下）与理由；建议由规则决定，AI 只负责把理由写通顺。"
+            <SwitchRow title="审片显示建议"
+              description="每条审片卡片附上建议（批准 / 忽略 / 需要你看一下）与理由；建议由规则决定，AI 只负责把理由写通顺。"
               checked={aiSection.advice !== false} onCheckedChange={v => setField('ai', 'advice', v)} />
             <div>
-              <p className="mb-1.5 text-[13px] font-medium">建议改为 AI 处理的门槛</p>
+              <p className="mb-1.5 text-[13px] font-medium">建议改为自动处理的门槛</p>
               <div className="grid gap-3 sm:grid-cols-3">
                 <Field label="至少确认过（次）">
                   <Input type="number" min={5} max={500} className="bg-card tabular-nums" value={text(suggest.min_decisions)}
@@ -158,7 +158,7 @@ export function RecognitionTab({ config, setField }: {
                     onChange={e => setSuggest('max_correct_rate', e.target.value === '' ? '' : Number(e.target.value) / 100)} />
                 </Field>
               </div>
-              <p className="mt-1.5 text-xs leading-5 text-muted-foreground">达到门槛的来源会在「监听来源」和检片台里提示；只是建议，由你决定是否切换。</p>
+              <p className="mt-1.5 text-xs leading-5 text-muted-foreground">达到门槛的来源会在「Telegram 频道」和审片页里提示；只是建议，由你决定是否切换。</p>
             </div>
           </div>
         </Panel>

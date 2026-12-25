@@ -16,7 +16,7 @@ export const ACTION_ENDPOINT: Record<PostedAction, TaskEndpoint> = {
 export const ACTION_DONE: Record<PostedAction, string> = {
   approve: '已确认，开始转存', reject: '已忽略这条资源', dismiss: '已忽略这个任务', retry: '已重新排队',
   reparse: '已回到识别队列', reorganize: '已回到整理队列', resolve_conflict: '已回到整理队列',
-  reconcile: '已排队核验转存', accept_partial: '已排队：按已到的文件继续整理', abandon: '已排队：放弃并删除暂存目录',
+  reconcile: '已排队核验转存', accept_partial: '已排队：按已到的文件继续整理', abandon: '已排队取消任务并清理暂存目录',
 };
 
 export interface ActionOptions {

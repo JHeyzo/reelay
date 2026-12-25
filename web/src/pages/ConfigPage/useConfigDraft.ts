@@ -16,6 +16,7 @@ export function useConfigDraft(keys: string[]) {
   const [data, setData] = useState<IConfigResponse | null>(null);
   const [config, setConfig] = useState<Obj>({});
   const [busy, setBusy] = useState(false);
+  const [reloading, setReloading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [errors, setErrors] = useState<string[]>([]);
   /** 目录编号 → 显示名（网盘路径或刚在弹窗里选的目录）。 */
@@ -38,9 +39,20 @@ export function useConfigDraft(keys: string[]) {
       .catch((e: unknown) => { if (active) setLoadError(errorMessage(e, '配置加载失败')); });
     return () => { active = false; };
   }, [apply]);
-  const reload = async () => {
+  const reload = async (opts?: { silent?: boolean; after?: () => Promise<unknown> | void }) => {
+    setReloading(true);
     setLoadError('');
-    try { apply(await configApi.get()); } catch (e) { setLoadError(errorMessage(e, '配置加载失败')); }
+    try {
+      const [fresh] = await Promise.all([configApi.get(), opts?.after?.()]);
+      apply(fresh);
+      if (!opts?.silent) toast.success('设置已刷新');
+    } catch (e) {
+      const msg = errorMessage(e, '配置加载失败');
+      setLoadError(msg);
+      if (!opts?.silent) toast.error(msg);
+    } finally {
+      setReloading(false);
+    }
   };
 
   const changed = (path: string) => data !== null && !equal(getPath(config, path), getPath(data.config, path));
@@ -150,7 +162,7 @@ export function useConfigDraft(keys: string[]) {
   };
 
   return {
-    data, config, setConfig, update, setField, restore, changed, dirtyKeys, dirty, busy, loadError, errors,
+    data, config, setConfig, update, setField, restore, changed, dirtyKeys, dirty, busy, reloading, loadError, errors,
     reload, save, applySections, toggleExtension, setSecrets,
     dirNames, rememberDir: (id: string, name: string) => setDirNames((prev) => ({ ...prev, [id]: name })),
     pendingSecrets, setPendingSecret,

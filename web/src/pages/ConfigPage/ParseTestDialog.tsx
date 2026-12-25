@@ -21,7 +21,7 @@ const SAMPLE = '📺 示例剧名 (2026) S01E01 ✨4K WEB-DL\n💾 大小：1.2 
 /** 每种决策在这里的说明（标签与色调见 DECISION_META）。 */
 const DECISION_HINTS: Record<string, string> = {
   save: '符合当前规则，会直接进入转存。',
-  ask: '会进入「待审批」，等你确认后再转存。',
+  ask: '会进入「审片」，等你确认后再转存。',
   skip: '不符合当前规则，会被忽略，不会转存。',
 };
 

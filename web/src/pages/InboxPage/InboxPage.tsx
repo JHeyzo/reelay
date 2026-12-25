@@ -45,7 +45,7 @@ export default function InboxPage() {
   const [params, setParams] = useSearchParams();
   const tab: InboxTab = params.get('tab') === 'need_manual' ? 'need_manual' : 'pending_approval';
   const setTab = (next: InboxTab) => setParams(next === 'pending_approval' ? {} : { tab: next }, { replace: true });
-  const inbox = useAsync(fetchInbox, [], '读取待审批列表失败');
+  const inbox = useAsync(fetchInbox, [], '读取批量审片列表失败');
   const { reload, mutate } = inbox;
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<InboxSort>('newest');
@@ -295,7 +295,7 @@ export default function InboxPage() {
 
       {!data ? (
         inbox.error ? (
-          <ErrorState title="读取待审批列表失败" error={inbox.error} onRetry={reload} retrying={inbox.loading} />
+          <ErrorState title="读取批量审片列表失败" error={inbox.error} onRetry={reload} retrying={inbox.loading} />
         ) : (
           <div className="grid gap-4 xl:grid-cols-2">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-40 rounded-xl" />)}</div>
         )

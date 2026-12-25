@@ -645,7 +645,7 @@ export default function SubscriptionsPage() {
             </div>
           ) : (
             <div className="rounded-lg bg-card px-5 py-10 text-center text-sm text-muted-foreground shadow-card">
-              还没有订阅。在检片台点「追这部剧」，或在上方输入剧名快速添加。
+              还没有订阅。在审片页点「追这部剧」，或在上方输入剧名快速添加。
             </div>
           )}
 
@@ -818,7 +818,7 @@ export default function SubscriptionsPage() {
                   ) : null}
                 </>
               ) : (
-                <p className="py-1 text-xs leading-5 text-muted-foreground">暂无屏蔽作品。在检片台、任务详情或 Telegram 审批卡片点「不再接收」后会记录在这里。</p>
+                <p className="py-1 text-xs leading-5 text-muted-foreground">暂无屏蔽作品。在审片、任务详情或 Telegram 审批卡片点「不再接收」后会记录在这里。</p>
               )}
             </div>
           </section>

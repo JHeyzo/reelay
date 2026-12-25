@@ -58,7 +58,7 @@ describe('announceSubscription', () => {
       action: { label: string; onClick: () => void };
       duration: number;
     };
-    expect(options.description).toBe('待审批里还有 3 条属于这部剧');
+    expect(options.description).toBe('审片里还有 3 条属于这部剧');
     expect(options.action.label).toBe('一并转存 3 条');
 
     // 连续点击两次只应发送一次 batch 请求
@@ -103,15 +103,15 @@ describe('announceIgnoredWork', () => {
     toastSuccess.mockReset();
   });
 
-  it('统计除当前任务外一并忽略的同作品待审批数量', () => {
+  it('统计除当前任务外一并清理的同作品审片任务数量', () => {
     announceIgnoredWork({ title: '测试剧' }, ['t1', 't2', 't3'], 't1');
     expect(toastSuccess).toHaveBeenCalledWith('已不再接收《测试剧》，后续消息将直接过滤', {
-      description: '待审批里另有 2 条同一作品已一并忽略；可在「追剧订阅 → 不再接收」恢复',
+      description: '审片里另有 2 条同一作品已一并清理；可在「影库 → 追剧 → 不再接收」恢复',
     });
 
     announceIgnoredWork({ title: '测试电影' }, ['m1'], 'm1');
     expect(toastSuccess).toHaveBeenLastCalledWith('已不再接收《测试电影》，后续消息将直接过滤', {
-      description: '随时可在「追剧订阅 → 不再接收」恢复',
+      description: '随时可在「影库 → 追剧 → 不再接收」恢复',
     });
   });
 });

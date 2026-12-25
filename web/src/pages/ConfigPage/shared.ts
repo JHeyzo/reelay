@@ -13,7 +13,7 @@ export const APPROVAL_HINTS: Record<string, string> = {
 /** 来源单独设置布尔选项：开 / 关（未设置时跟随默认）。 */
 export const BOOLEAN_OPTIONS = [{ value: 'on', label: '开' }, { value: 'off', label: '关' }];
 export const booleanValue = (v: unknown) => (v === undefined || v === null ? '' : v ? 'on' : 'off');
-export const SUBSCRIPTIONS_ONLY_HINT = '开启后只处理有效订阅的作品与季，需 TMDB 匹配。未订阅、订阅已取消或结束、无法确认属于订阅的资源直接忽略，不进入待审批。仅提醒的订阅也算有效；匹配后仍遵守过滤、置信度和审批规则。';
+export const SUBSCRIPTIONS_ONLY_HINT = '开启后只处理有效订阅的作品与季，需 TMDB 匹配。未订阅、订阅已取消或结束、无法确认属于订阅的资源直接忽略，不进入审片。仅提醒的订阅也算有效；匹配后仍遵守过滤、置信度和审批规则。';
 export const SUBSCRIPTIONS_ONLY_SHORT = '开启后仅处理有效订阅剧集，未订阅资源直接忽略。';
 
 export const SLOT_ORDER = ['source', 'parser', 'decision', 'storage'];
@@ -166,4 +166,24 @@ export function dirNamesFrom(config: Obj, paths: Record<string, string>): Record
     if (path !== undefined && text(cid) !== '0') names[text(cid)] = pathLabel(path) || '根目录';
   }
   return names;
+}
+
+/** 把敏感 URL / IP / 账号 ID 脱敏展示，截图或浏览设置页时不裸露隐私，又保留基本轮廓便于辨认。 */
+export function maskSensitiveValue(raw: string): string {
+  const s = raw.trim();
+  if (!s) return '';
+  const urlMatch = s.match(/^(https?|socks5h?|socks5|socks4):\/\/([^/?#]+)(.*)$/i);
+  if (urlMatch) {
+    const [, scheme, authority, rest] = urlMatch;
+    const atIdx = authority.lastIndexOf('@');
+    const hostPort = atIdx >= 0 ? authority.slice(atIdx + 1) : authority;
+    const portMatch = hostPort.match(/(:[0-9]{2,5})$/);
+    const port = portMatch ? portMatch[1] : '';
+    const authMask = atIdx >= 0 ? '•••@' : '';
+    const pathMask = rest && rest !== '/' ? '/•••' : '';
+    return `${scheme}://${authMask}••••••••${port}${pathMask}`;
+  }
+  if (s.length <= 4) return '••••';
+  if (s.length <= 8) return `${s.slice(0, 2)}••••`;
+  return `${s.slice(0, 3)}••••••${s.slice(-2)}`;
 }

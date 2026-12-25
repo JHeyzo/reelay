@@ -27,10 +27,24 @@ class ReviewMixin(ServiceBase):
         items = []
         rows = self.store.list_task_contexts([TaskState(state)], limit=limit)
         pending = state == TaskState.PENDING_APPROVAL.value
+        if not pending:
+            # 后台自动复查会把待人工任务临时拉进 QUEUED 排队核验；若此时用户批量清理，
+            # 不应让它从待人工列表中暂时“隐身”并在几秒后又弹回来。
+            existing_ids = {r["task_id"] for r, _ in rows}
+            for qrow, qctx in self.store.list_task_contexts([TaskState.QUEUED], limit=limit):
+                qstorage = qctx.meta.get("storage") or {}
+                if (
+                    qrow["task_id"] not in existing_ids
+                    and qstorage.get("phase") == "receiving"
+                    and qstorage.get("manifest")
+                    and qstorage.get("auto_recheck_run")
+                    and not qstorage.get("abandon")
+                ):
+                    rows.append(({**qrow, "state": TaskState.NEED_MANUAL.value}, qctx))
         context = self._advice_context([ctx for _, ctx in rows]) if pending else None
         dir_paths = self.pipeline.dir_paths()
         subs = context["subs"] if context is not None else None
-        ignored_works = self.store.ignored_works() if pending else None
+        ignored_works = self.store.ignored_works()
         for row, ctx in rows:
             p = ctx.parsed or ParsedResource()
             meta = ctx.meta

@@ -9,7 +9,7 @@ import { toast } from 'sonner';
 import { authApi } from '@/api/auth';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
-import { useDashboard } from '@/hooks/useDashboard';
+import { refreshDashboard, useDashboard } from '@/hooks/useDashboard';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { cn, errorMessage } from '@/lib/utils';
 import { obj, type Obj } from '@/lib/values';
@@ -485,6 +485,7 @@ export default function SettingsPage() {
       description={isDesktop ? '运行模式与快捷开关点完立即生效；进入子页修改表单后点保存即可。' : undefined}
       dirtyLabels={dirtyLabels}
       onSave={() => void draft.save('设置已保存并生效')}
+      onReload={refreshDashboard}
     >
       {data ? (
         <>

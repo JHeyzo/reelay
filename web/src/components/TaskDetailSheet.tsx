@@ -375,7 +375,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
               disabled={busy}
               onClick={() => void ignoreWork()}
               className={dangerBtn}
-              title="忽略整部作品，之后收到该作品的消息直接过滤，且一并忽略待审批中的同作品条目"
+              title="忽略整部作品，之后收到该作品的消息直接过滤，且一并清理审片中的同作品任务"
             >
               <Ban />不再接收
             </Button>
@@ -571,8 +571,8 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
                 </p>
                 <p className="text-xs leading-5 text-muted-foreground">
                   {cloudRecheck.active
-                    ? `已自动复查 ${cloudRecheck.count} 次${cloudRecheck.next_at ? ` · 下次复查 ${relativeTime(cloudRecheck.next_at)}` : ''}。你无需守着；如果不想等，可直接点下方「换源重搜」挑其他版本，或点「放弃并删除」。`
-                    : '建议点下方「换源重搜」挑其他资源，或「放弃并删除」清理暂存目录。'}
+                    ? `已自动复查 ${cloudRecheck.count} 次${cloudRecheck.next_at ? ` · 下次复查 ${relativeTime(cloudRecheck.next_at)}` : ''}。你无需守着；如果不想等，可直接点下方「换源重搜」挑其他版本，或点「取消任务」。`
+                    : '建议点下方「换源重搜」挑其他资源，或点「取消任务」清理暂存目录。'}
                 </p>
               </div>
             </div>

@@ -269,7 +269,7 @@ export function InboxCard({ item, dirs, dirPaths, selected, busy, onToggle, onOp
             variant="ghost"
             disabled={busy}
             onClick={onIgnoreWork}
-            title="忽略整部作品，之后收到该作品的消息直接过滤，且一并忽略待审批中的同作品条目"
+            title="忽略整部作品，之后收到该作品的消息直接过滤，且一并清理审片中的同作品任务"
             aria-label="不再接收"
             className={cn(ghostDanger, 'shrink-0')}
           >

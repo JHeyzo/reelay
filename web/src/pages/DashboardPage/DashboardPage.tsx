@@ -151,7 +151,7 @@ export default function DashboardPage() {
     deskFlightRef.current = flight;
     return flight;
   }, []);
-  const desk = useAsync(loadDesk, [], '读取检片台数据失败');
+  const desk = useAsync(loadDesk, [], '读取审片数据失败');
   const { reload, mutate } = desk;
   useEffect(() => { reloadDeskRef.current = reload; }, [reload]);
   const [pickedTab, setPickedTab] = useState<InboxTab | null>(null);
@@ -482,6 +482,7 @@ export default function DashboardPage() {
           busy={currentItem ? busy.has(currentItem.task_id) : false}
           onOpenDetail={(id) => setOpenId(id)}
           onAct={(target, action, opts) => void act(target, action, opts)}
+          onIgnoreWork={(target) => void ignoreWork(target)}
         />
       )}
 

@@ -361,11 +361,12 @@ class FollowMixin(ServiceBase):
         return found
 
     async def ignore_work(self, task_id: str) -> dict[str, Any]:
-        """不再接收这条资源对应的作品，并忽略待审批里同一部作品的任务（含这条）。"""
+        """不再接收这条资源对应的作品，并一并清理待审批、待人工及排队中的同作品任务（含这条）。"""
         ctx = self._require_context(task_id)
         entry = ignored.entry_for(ctx.parsed, ctx.meta.get("tmdb", {}))
         work = self.store.add_ignored_work(ignored.key(entry), entry)
-        rejected = []
+        rejected: list[str] = []
+        abandoned: list[str] = []
         for _, other in self.store.list_task_contexts([TaskState.PENDING_APPROVAL], 1000):
             if other.task_id == task_id or ignored.match([work], other.parsed, other.meta.get("tmdb", {})):
                 try:
@@ -373,7 +374,27 @@ class FollowMixin(ServiceBase):
                     rejected.append(other.task_id)
                 except ConflictError:
                     pass  # 期间已被处理
-        return {"work": work, "rejected": rejected}
+        for _, other in self.store.list_task_contexts([TaskState.NEED_MANUAL, TaskState.QUEUED], 1000):
+            if other.task_id != task_id and not ignored.match([work], other.parsed, other.meta.get("tmdb", {})):
+                continue
+            storage = other.meta.get("storage") or {}
+            try:
+                if storage.get("phase") == "receiving" and storage.get("manifest"):
+                    if not storage.get("abandon"):
+                        await self.abandon_transfer(other.task_id)
+                        rejected.append(other.task_id)
+                        abandoned.append(other.task_id)
+                elif other.state == TaskState.NEED_MANUAL and not storage.get("landed"):
+                    await self.dismiss(other.task_id)
+                    rejected.append(other.task_id)
+                elif other.state == TaskState.QUEUED and not storage.get("manifest") and not storage.get("landed"):
+                    other.state = TaskState.SKIPPED
+                    other.log("已不再接收该作品，取消排队中的转存任务")
+                    self._update(other, expected=TaskState.QUEUED)
+                    rejected.append(other.task_id)
+            except ConflictError:
+                pass  # 期间状态已变
+        return {"work": work, "rejected": rejected, "abandoned": abandoned}
 
     async def unignore_work(self, item: dict[str, Any]) -> None:
         self.store.remove_ignored_work(self.find_ignored(item)["id"])

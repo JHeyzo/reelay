@@ -227,6 +227,12 @@ class TaskOpsMixin(ServiceBase):
         """这条任务现在允许的人工操作（管理台按它显示按钮）；判断与各操作自己的检查一致。"""
         state, storage = ctx.state, ctx.meta.get("storage") or {}
         unknown_transfer = storage.get("phase") == "receiving" and bool(storage.get("manifest"))
+        rechecking = (
+            state == TaskState.QUEUED
+            and unknown_transfer
+            and bool(storage.get("auto_recheck_run"))
+            and not storage.get("abandon")
+        )
         out: list[str] = []
         if state == TaskState.PENDING_APPROVAL:
             out += ["approve", "reject"]
@@ -234,7 +240,8 @@ class TaskOpsMixin(ServiceBase):
                 active_subs = self.store.subscriptions() if subs is None else subs
                 if not subscriptions.subscribed(active_subs, ctx):
                     out.append("subscribe")
-        if state in (TaskState.PENDING_APPROVAL, TaskState.SKIPPED, TaskState.DONE, TaskState.FAILED) \
+        if (state in (TaskState.PENDING_APPROVAL, TaskState.NEED_MANUAL, TaskState.SKIPPED, TaskState.DONE, TaskState.FAILED)
+                or rechecking) \
                 and ctx.parsed and ctx.parsed.is_media and not ctx.parsed.is_ad \
                 and ctx.parsed.title and ctx.parsed.title.strip():
             active_ignored = self.store.ignored_works() if ignored_works is None else ignored_works
@@ -242,10 +249,10 @@ class TaskOpsMixin(ServiceBase):
                 out.append("ignore_work")
         if state == TaskState.FAILED:
             out.append("retry")
-        if state == TaskState.NEED_MANUAL:
+        if state == TaskState.NEED_MANUAL or rechecking:
             if unknown_transfer:
                 out += ["reconcile", *(["accept_partial"] if storage.get("partial") else []), "abandon"]
-            elif storage.get("landed"):
+            elif state == TaskState.NEED_MANUAL and storage.get("landed"):
                 out.append("reorganize")
                 if (ctx.meta.get("organize") or {}).get("pending_conflict"):
                     out.append("resolve_conflict")
@@ -449,14 +456,21 @@ class TaskOpsMixin(ServiceBase):
         self._update(ctx, expected=TaskState.NEED_MANUAL)
 
     async def abandon_transfer(self, task_id: str) -> None:
-        """放弃这次转存：删除暂存目录（进 115 回收站）后忽略任务。由 Worker 执行并读回确认。"""
-        ctx = self._require_unknown_transfer(task_id)
+        """取消这次转存任务：停止云下载并将暂存目录（进 115 回收站）清理后忽略任务。由 Worker 执行并读回确认。"""
+        ctx = self._require_context(task_id)
         storage = ctx.ns("storage")
+        prev_state = ctx.state
+        valid_manual = prev_state == TaskState.NEED_MANUAL
+        valid_rechecking = prev_state == TaskState.QUEUED and not storage.get("abandon")
+        if not (valid_manual or valid_rechecking) or storage.get("phase") != "receiving" \
+                or not storage.get("manifest"):
+            raise ConflictError("只有转存结果未知且有清单的任务可以取消")
         storage.pop("accept_partial", None)
+        storage.pop("auto_recheck_run", None)
         storage["abandon"] = True
         ctx.state = TaskState.QUEUED
-        ctx.log("管理端选择放弃这次转存，删除暂存目录后忽略")
-        self._update(ctx, expected=TaskState.NEED_MANUAL)
+        ctx.log("管理端选择取消任务：停止云下载并清理暂存目录")
+        self._update(ctx, expected=prev_state)
 
     async def reconcile_transfer(self, task_id: str) -> None:
         ctx = self._require_unknown_transfer(task_id)

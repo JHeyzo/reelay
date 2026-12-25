@@ -158,11 +158,11 @@ class TestTemplates(unittest.TestCase):
         ctx = tv()
         ctx.state = TaskState.NEED_MANUAL
         ctx.meta["storage"] = {"phase": "receiving", "manifest": {"files": []}}
-        self.assertEqual(messages.problem_buttons(ctx), [[("🔍 核验转存", "rc:t1"), ("🗑 放弃并删除", "cf:t1:abandon")]])
+        self.assertEqual(messages.problem_buttons(ctx), [[("🔍 核验转存", "rc:t1"), ("🗑 取消任务", "cf:t1:abandon")]])
         ctx.meta["storage"]["partial"] = {"landed": 18, "expected": 20, "missing": ["a", "b"]}
         ctx.parsed.raw_fields["tmdbid"] = 7
         self.assertEqual(messages.problem_buttons(ctx), [[("✅ 按已到的 18 个继续", "ap:t1"), ("🔍 核验转存", "rc:t1")],
-                                                         [("🗑 放弃并删除", "cf:t1:abandon"),
+                                                         [("🗑 取消任务", "cf:t1:abandon"),
                                                           ("🎬 TMDB 详情", "https://www.themoviedb.org/tv/7")]])
         del ctx.parsed.raw_fields["tmdbid"]
         ctx.meta["storage"] = {"phase": "stored", "landed": [{"id": "9"}]}
@@ -207,7 +207,7 @@ class TestDelivery(unittest.IsolatedAsyncioTestCase):
                                               [("⛔ 不再接收", "blk:t1"), ("🎬 TMDB 详情", "https://www.themoviedb.org/tv/7")]])
         self.assertIn("核验转存", sent[1]["text"])
         self.assertIn("<code>t1</code>", sent[1]["text"])
-        self.assertEqual(sent[1]["buttons"], [[("🔍 核验转存", "rc:t1"), ("🗑 放弃并删除", "cf:t1:abandon")]])
+        self.assertEqual(sent[1]["buttons"], [[("🔍 核验转存", "rc:t1"), ("🗑 取消任务", "cf:t1:abandon")]])
 
     async def test_bot_sends_posters_and_falls_back_to_text(self):
         calls = []

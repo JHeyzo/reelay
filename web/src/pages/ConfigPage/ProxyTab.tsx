@@ -12,12 +12,12 @@ import type { ISecretStatus } from '@/lib/types';
 import { errorMessage } from '@/lib/utils';
 import { obj, text, type Obj } from '@/lib/values';
 import { SwitchRow } from './fields';
-import { SecretField } from './SecretField';
+import { MaskedInput, SecretField } from './SecretField';
 import { normalizeUrl } from './shared';
 
 const SERVICES = [
   { key: 'telegram', title: 'Telegram', description: '监听来源、控制 Bot、终端里的登录（python -m reelay.login）与读取 telegra.ph 页面。' },
-  { key: 'tmdb', title: 'TMDB', description: '补全片名与海报，追剧订阅找剧与缺集追更。' },
+  { key: 'tmdb', title: 'TMDB', description: '补全片名与海报，追剧找剧与缺集追更。' },
   { key: 'ai', title: 'AI 服务', description: '用国内的 AI 服务或本地模型时可以关掉。' },
   { key: 'github', title: 'GitHub', description: '检查新版本（插件「版本更新检查」）。' },
 ];
@@ -64,7 +64,7 @@ export function ProxyTab({ config, saved, setField, secrets, onSecrets, pendingS
           <div className="space-y-4">
             <Field label="代理地址"
               hint="留空不使用代理。需要认证时写成 http://用户名@地址:端口，密码填在下面。Docker 部署时 127.0.0.1 指容器自己，代理在宿主机或局域网里的其他设备上时填它的局域网地址。">
-              <Input className="bg-card" placeholder="http://192.168.1.2:7890" value={text(proxy.url)}
+              <MaskedInput placeholder="http://192.168.1.2:7890" value={text(proxy.url)}
                 onChange={e => setField('proxy', 'url', e.target.value)} />
             </Field>
             {moved && url ? (

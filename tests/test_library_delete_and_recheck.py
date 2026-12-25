@@ -366,6 +366,74 @@ class BroadcastSafetyAndYysubProxyTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 svc.store.close()
 
+    async def test_need_manual_and_rechecking_tasks_support_ignore_work_and_abandon(self):
+        from reelay.core.contracts import ParsedResource, PipelineContext, RawMessage, TaskState
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = open_service(Path(tmp))
+            try:
+                # 1) 构造一条处于 NEED_MANUAL 且有磁力 manifest 的任务
+                manual = PipelineContext(
+                    task_id="manual-2026",
+                    raw=RawMessage(source="btbtla", msg_id="m-manual", text="2026 S01E01-E03"),
+                    parsed=ParsedResource(
+                        is_media=True, media_type="tv", title="2026", year=2026,
+                        season=1, episodes=[1, 2, 3],
+                        magnet=[{"url": "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "2026"}],
+                        raw_fields={"tmdbid": 202601},
+                    ),
+                    state=TaskState.NEED_MANUAL,
+                )
+                manual.ns("storage").update(
+                    phase="receiving",
+                    manifest={"staging_cid": 11, "to_cid": 22, "cloud_kind": "magnet", "files": [{"id": "aa"}]},
+                )
+                svc.store.accept_task(manual)
+                svc.store.save_task(manual)
+
+                # 2) 构造一条正在后台自动复查（QUEUED + auto_recheck_run）的同作品任务
+                recheck = PipelineContext(
+                    task_id="recheck-2026",
+                    raw=RawMessage(source="btbtla", msg_id="m-recheck", text="2026 S01E04"),
+                    parsed=ParsedResource(
+                        is_media=True, media_type="tv", title="2026", year=2026,
+                        season=1, episodes=[4],
+                        magnet=[{"url": "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "2026.e04"}],
+                        raw_fields={"tmdbid": 202601},
+                    ),
+                    state=TaskState.QUEUED,
+                )
+                recheck.ns("storage").update(
+                    phase="receiving",
+                    auto_recheck_run=True,
+                    manifest={"staging_cid": 33, "to_cid": 22, "cloud_kind": "magnet", "files": [{"id": "bb"}]},
+                )
+                svc.store.accept_task(recheck)
+                svc.store.save_task(recheck)
+
+                # 待人工列表必须同时包含正在自动复查的任务，且都开放 ignore_work 与 abandon
+                inbox_res = svc.inbox("need_manual")
+                by_id = {item["task_id"]: item for item in inbox_res["items"]}
+                self.assertIn("manual-2026", by_id)
+                self.assertIn("recheck-2026", by_id)
+                self.assertIn("ignore_work", by_id["manual-2026"]["actions"])
+                self.assertIn("ignore_work", by_id["recheck-2026"]["actions"])
+                self.assertIn("abandon", by_id["recheck-2026"]["actions"])
+
+                # 点「不再接收」会拉黑作品，并一并取消待人工与正在复查的同作品任务
+                res = await svc.ignore_work("manual-2026")
+                self.assertEqual(res["work"]["title"], "2026")
+                self.assertIn("manual-2026", res["abandoned"])
+                self.assertIn("recheck-2026", res["abandoned"])
+                after_manual = svc.store.get_task("manual-2026")
+                after_recheck = svc.store.get_task("recheck-2026")
+                self.assertTrue(after_manual.meta["storage"].get("abandon"))
+                self.assertTrue(after_recheck.meta["storage"].get("abandon"))
+                # 标记 abandon 后，不再出现在待人工列表里
+                self.assertEqual(svc.inbox("need_manual")["items"], [])
+            finally:
+                svc.store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

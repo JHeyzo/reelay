@@ -561,7 +561,7 @@ class Worker:
             if now - since > RECHECK_WINDOW_SEC:
                 ns["auto_recheck"] = {**record, "since": since, "gave_up": True}
                 ctx.log(
-                    "24 小时内 115 磁力云下载仍未完成（疑似死种或无速度），已停止自动蹲守，可「换源重搜」或「放弃并删除」"
+                    "24 小时内 115 磁力云下载仍未完成（疑似死种或无速度），已停止自动蹲守，可「换源重搜」或「取消任务」"
                     if is_magnet
                     else "24 小时内自动复查都没有核验通过，停止自动复查，请到网盘确认后处理"
                 )

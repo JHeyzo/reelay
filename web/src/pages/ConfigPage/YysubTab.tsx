@@ -106,7 +106,7 @@ export function YysubTab({ config, saved, setField, update, onGoRules, secrets, 
   return (
     <div className="space-y-5">
       <Notice tone="info" icon={Info}>
-        YYSUB 数据源与 Telegram 监听并行运行：开启后自动盯首页「最后更新 / 今日播出」与播出表，并按「追剧订阅」自动站内搜剧绑定，无需手动找 list 编号；随时可点顶栏「+ 添加 → YYSUB 搜剧」按片名搜剧入库。
+        YYSUB 数据源与 Telegram 监听并行运行：开启后自动盯首页「最后更新 / 今日播出」与播出表，并按「影库 → 追剧」自动站内搜剧绑定，无需手动找 list 编号；随时可点顶栏搜索图标按片名搜剧入库。
       </Notice>
 
       <div className="grid gap-5 xl:grid-cols-2 xl:items-start">
@@ -168,7 +168,7 @@ export function YysubTab({ config, saved, setField, update, onGoRules, secrets, 
         </Panel>
 
         <Panel icon={Film} title="自动巡检与清晰度偏好"
-          description="自动巡检抓到的新资源会进入 Reelay 主流水线，默认沿用「基础 → 默认处理方式」，也可以一键创建独立来源规则单独控制目录、自动放行或仅处理订阅。"
+          description="自动巡检抓到的新资源默认进入「审片」等你确认，命中追剧的新集会自动入库；也可在上方专属规则里单独调整目录与放行方式。"
           bodyClassName="p-4 sm:p-5">
           <div className="space-y-4">
             <div className="grid gap-2">
@@ -180,12 +180,12 @@ export function YysubTab({ config, saved, setField, update, onGoRules, secrets, 
                 description="像监听 TG 频道一样自动发现全站最新更新的热门剧集与电影。"
                 checked={yysub.watch_home !== false}
                 onCheckedChange={(v) => setField('yysub', 'watch_home', v)} />
-              <SwitchRow title="按追剧订阅自动搜剧追更"
-                description="自动为 Reelay 里未完结的「追剧订阅」反查 YYSUB 编号并定时查新集。"
+              <SwitchRow title="按追剧列表自动搜剧追更"
+                description="自动为 Reelay「影库 → 追剧」里未完结的剧反查 YYSUB 编号并定时查新集。"
                 checked={yysub.watch_subscriptions !== false}
                 onCheckedChange={(v) => setField('yysub', 'watch_subscriptions', v)} />
               <SwitchRow title="经网络代理访问 YYSUB"
-                description="复用「设置 → 网络代理」中填写的代理服务器；直连正常时保持关闭即可。"
+                description="复用「设置 → 高级与系统 → 网络代理」中填写的代理服务器；直连正常时保持关闭即可。"
                 checked={yysub.use_proxy === true}
                 onCheckedChange={(v) => setField('yysub', 'use_proxy', v)} />
             </div>

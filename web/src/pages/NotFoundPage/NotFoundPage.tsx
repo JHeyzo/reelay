@@ -14,7 +14,7 @@ export default function NotFoundPage() {
       <p className="mt-1.5 max-w-sm text-sm leading-6 text-muted-foreground">链接可能输错了，或者页面已经被移动。</p>
       <div className="mt-6 flex flex-wrap justify-center gap-2">
         <Button asChild>
-          <Link to="/dashboard"><LayoutDashboard />回到检片台</Link>
+          <Link to="/dashboard"><LayoutDashboard />回到审片</Link>
         </Button>
         {window.history.length > 1 ? (
           <Button variant="outline" className="bg-card" onClick={() => navigate(-1)}><ArrowLeft />返回上一页</Button>

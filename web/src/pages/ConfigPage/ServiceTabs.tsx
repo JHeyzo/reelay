@@ -14,7 +14,7 @@ import { CHOICE_LABELS, LOG_LEVELS, REASONING_EFFORTS } from '@/lib/status';
 import type { ISecretStatus } from '@/lib/types';
 import { errorMessage } from '@/lib/utils';
 import { numberOrBlank, obj, text, type Obj } from '@/lib/values';
-import { PasswordField, SecretField } from './SecretField';
+import { MaskedInput, PasswordField, SecretField } from './SecretField';
 import { formatModelError, normalizeUrl } from './shared';
 
 type SetField = (key: string, name: string, value: unknown) => void;
@@ -231,7 +231,7 @@ export function ServicesTab({ config, saved, setField, secrets, onSecrets, pendi
           <SecretField name="llm_api_key" secrets={secrets} onSaved={onSecrets} placeholder="sk-…"
             hint="未设置时识别改用规则，并且每条都转给你确认。" />
           <Field label="接口地址" hint="留空使用 OpenAI 官方地址；第三方或自建网关填到 /v1 为止。">
-            <Input className="bg-card" placeholder="https://api.openai.com/v1" value={text(llm.base_url)}
+            <MaskedInput placeholder="https://api.openai.com/v1" value={text(llm.base_url)}
               onChange={e => setField('llm', 'base_url', e.target.value)} />
           </Field>
           {llmMoved ? (
@@ -248,7 +248,7 @@ export function ServicesTab({ config, saved, setField, secrets, onSecrets, pendi
         </div>
       </Panel>
 
-      <Panel icon={Film} title="TMDB" description="识别后补全规范片名、类型与海报；追剧订阅找剧与缺集追更也会用到。" bodyClassName="p-4 sm:p-5">
+      <Panel icon={Film} title="TMDB" description="识别后补全规范片名、类型与海报；追剧找剧与缺集追更也会用到。" bodyClassName="p-4 sm:p-5">
         <div className="space-y-4">
           <SecretField name="tmdb_api_key" secrets={secrets} onSaved={onSecrets}
             hint="v3 API Key 或 v4 Read Access Token（eyJ 开头）均可；未设置时沿用 AI 识别的片名。" />
@@ -256,7 +256,7 @@ export function ServicesTab({ config, saved, setField, secrets, onSecrets, pendi
             hint={tmdbMoved && secrets.tmdb_api_key?.set
               ? <span className="text-warning-ink">地址改了：已保存的 TMDB 密钥属于原来的地址，保存设置时会被清除，之后需要重新填写。</span>
               : '留空使用官方地址；国内网络连不上时可在「网络代理」里设置代理，或改用 https://api.tmdb.org/3、自己的反向代理。'}>
-            <Input className="bg-card" placeholder="https://api.themoviedb.org/3" value={text(tmdb.base_url)}
+            <MaskedInput placeholder="https://api.themoviedb.org/3" value={text(tmdb.base_url)}
               onChange={e => setField('tmdb', 'base_url', e.target.value)} />
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -301,7 +301,7 @@ export function TelegramTab({ config, setField, secrets, onSecrets }: { config: 
             <SecretField name="control_bot_token" secrets={secrets} onSaved={onSecrets} placeholder="123456:ABC…"
               hint="向 @BotFather 创建 Bot 后获得。" />
             <Field label="机主 Telegram ID" hint="你自己的数字 ID，给 @userinfobot 发消息可得；留空不启用控制 Bot。">
-              <Input className="bg-card tabular-nums" inputMode="numeric" value={text(telegram.owner_id)}
+              <MaskedInput className="tabular-nums" inputMode="numeric" value={text(telegram.owner_id)}
                 onChange={e => setField('telegram', 'owner_id', e.target.value.trim())} />
             </Field>
           </div>

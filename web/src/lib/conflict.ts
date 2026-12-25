@@ -28,14 +28,14 @@ export function confirmConflict(choice: ConflictChoice, conflict: IOrganizeConfl
   });
 }
 
-/** 放弃转存：暂存目录连同已到的文件移进 115 回收站，任务改为忽略。 */
+/** 取消任务：停止 115 云下载，将暂存目录连同已到文件移进 115 回收站，任务改为忽略。 */
 export function confirmAbandon(title: string | null | undefined, partial?: ITransferPartial | null): Promise<boolean> {
   return confirmDialog({
-    title: `放弃《${title ?? '这条资源'}》的这次转存？`,
-    description: '暂存目录连同已到的文件移进 115 回收站，任务改为忽略。',
+    title: `取消《${title ?? '这条资源'}》的任务？`,
+    description: '将停止 115 云下载并把独占暂存目录（含已下载文件）移入 115 回收站，不影响影库已入库成品。',
     details: partial ? [{ label: '已到', value: `${partial.landed} / ${partial.expected} 个文件` },
       { label: '没到', value: partial.missing.join('\n') }] : undefined,
-    confirmText: '放弃并删除',
+    confirmText: '确认取消任务',
     destructive: true,
   });
 }
