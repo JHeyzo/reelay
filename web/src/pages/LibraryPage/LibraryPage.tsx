@@ -482,9 +482,10 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
             disabled={deleting !== null || subscribing}
             onClick={() => void handleDelete(true)}
             className="border-destructive/40 text-destructive-ink not-disabled:hover:bg-destructive/12 not-disabled:hover:text-destructive-ink"
+            title="将 115 网盘中对应的视频文件移入回收站，并清除本地入库记录"
           >
             {deleting === 'cloud' ? <Loader2 className="animate-spin" /> : <Trash2 />}
-            删除入库
+            删除 115 文件
           </Button>
         </div>
       ) : null}

@@ -300,106 +300,7 @@ export function WebSourcesEditor({
 
   return (
     <div className="space-y-5">
-      {/* 运行状态与手动操作 */}
-      <div className="rounded-lg border border-border/70 bg-card/70 p-3.5 space-y-3">
-        <EditorHeading
-          title="抓取状态"
-          description={
-            status?.last_poll_at
-              ? `上次抓取：${relativeTime(status.last_poll_at)}（${fullTime(status.last_poll_at)}）`
-              : '尚未执行过抓取；开启插件并保存配置后将按间隔自动轮询，也可手动触发一次。'
-          }
-          action={
-            <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" size="sm" variant="outline" disabled={fetching} onClick={handleFetchNow}>
-                <RefreshCw className={cn('size-3.5', fetching && 'animate-spin')} />
-                {fetching ? '抓取中…' : '立即抓取一次'}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                disabled={resetting || fetching}
-                onClick={handleReset}
-                title="清空水位线和优选账本，便于重新测试抓取"
-              >
-                <RotateCcw className="size-3.5" />
-                重置记录
-              </Button>
-            </div>
-          }
-        />
-
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 text-xs">
-          <div className="rounded-md bg-muted/50 px-2.5 py-2">
-            <div className="text-muted-foreground">累计推送</div>
-            <div className="mt-0.5 text-sm font-semibold">{totalSubmitted} 条</div>
-          </div>
-          <div className="rounded-md bg-muted/50 px-2.5 py-2">
-            <div className="text-muted-foreground">优选拦截</div>
-            <div className="mt-0.5 text-sm font-semibold">{totalDedup} 条</div>
-          </div>
-          <div className="rounded-md bg-muted/50 px-2.5 py-2">
-            <div className="text-muted-foreground">延迟暂存</div>
-            <div className="mt-0.5 text-sm font-semibold">{status?.pending_count ?? 0} 组</div>
-          </div>
-          <div className="rounded-md bg-muted/50 px-2.5 py-2">
-            <div className="text-muted-foreground">7 天版本账本</div>
-            <div className="mt-0.5 text-sm font-semibold">{status?.tracked_groups ?? 0} 组</div>
-          </div>
-        </div>
-
-        {siteErrors.length > 0 ? (
-          <div className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive space-y-1">
-            {siteErrors.map((s) => (
-              <div key={s.site_id} className="flex items-start gap-1.5">
-                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-                <span>{s.label} 最近抓取失败：{s.last_error}</span>
-              </div>
-            ))}
-          </div>
-        ) : null}
-
-        {status?.recent_items?.length ? (
-          <div className="space-y-1.5 pt-1">
-            <div className="text-xs font-medium text-muted-foreground">最近推送进入管线的资源</div>
-            <div className="space-y-1">
-              {status.recent_items.slice(0, 5).map((item) => (
-                <div
-                  key={`${item.site}:${item.entry_id}`}
-                  className="flex items-center justify-between gap-2 rounded-md bg-muted/40 px-2.5 py-1.5 text-xs"
-                >
-                  <div className="min-w-0 flex-1 truncate">
-                    <span className="font-medium">{item.title}</span>
-                    {item.resolution ? (
-                      <span className="ml-1.5 rounded bg-primary/10 px-1 py-0.5 text-[10px] text-primary">
-                        {item.resolution}
-                      </span>
-                    ) : null}
-                    {item.size ? <span className="ml-1.5 text-muted-foreground">{item.size}</span> : null}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
-                    <span>{relativeTime(item.submitted_at)}</span>
-                    {item.detail_url ? (
-                      <a
-                        href={item.detail_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-primary hover:underline"
-                        title="打开原页面"
-                      >
-                        <ExternalLink className="size-3.5" />
-                      </a>
-                    ) : null}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : null}
-      </div>
-
-      {/* 站点列表 */}
+      {/* 1. 站点列表与添加资源站（最高频，直接首屏可见） */}
       <div className="space-y-3">
         <EditorHeading
           title="已接入的网页资源站"
@@ -581,7 +482,7 @@ export function WebSourcesEditor({
         </div>
       </div>
 
-      {/* 过滤与优选设置 */}
+      {/* 2. 画质与抓取过滤 */}
       <div className="space-y-3">
         <EditorHeading
           title="画质与抓取过滤"
@@ -723,6 +624,105 @@ export function WebSourcesEditor({
             </div>
           ) : null}
         </div>
+      </div>
+
+      {/* 3. 运行状态与手动触发（放在配置区下方，不遮挡首屏站点管理） */}
+      <div className="rounded-lg border border-border/70 bg-card/70 p-3.5 space-y-3">
+        <EditorHeading
+          title="抓取状态与最近推送"
+          description={
+            status?.last_poll_at
+              ? `上次抓取：${relativeTime(status.last_poll_at)}（${fullTime(status.last_poll_at)}）`
+              : '尚未执行过抓取；开启插件并保存配置后将按间隔自动轮询，也可手动触发一次。'
+          }
+          action={
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" size="sm" variant="outline" disabled={fetching} onClick={handleFetchNow}>
+                <RefreshCw className={cn('size-3.5', fetching && 'animate-spin')} />
+                {fetching ? '抓取中…' : '立即抓取一次'}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={resetting || fetching}
+                onClick={handleReset}
+                title="清空水位线和优选账本，便于重新测试抓取"
+              >
+                <RotateCcw className="size-3.5" />
+                重置记录
+              </Button>
+            </div>
+          }
+        />
+
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 text-xs">
+          <div className="rounded-md bg-muted/50 px-2.5 py-2">
+            <div className="text-muted-foreground">累计推送</div>
+            <div className="mt-0.5 text-sm font-semibold">{totalSubmitted} 条</div>
+          </div>
+          <div className="rounded-md bg-muted/50 px-2.5 py-2">
+            <div className="text-muted-foreground">优选拦截</div>
+            <div className="mt-0.5 text-sm font-semibold">{totalDedup} 条</div>
+          </div>
+          <div className="rounded-md bg-muted/50 px-2.5 py-2">
+            <div className="text-muted-foreground">延迟暂存</div>
+            <div className="mt-0.5 text-sm font-semibold">{status?.pending_count ?? 0} 组</div>
+          </div>
+          <div className="rounded-md bg-muted/50 px-2.5 py-2">
+            <div className="text-muted-foreground">7 天版本账本</div>
+            <div className="mt-0.5 text-sm font-semibold">{status?.tracked_groups ?? 0} 组</div>
+          </div>
+        </div>
+
+        {siteErrors.length > 0 ? (
+          <div className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive space-y-1">
+            {siteErrors.map((s) => (
+              <div key={s.site_id} className="flex items-start gap-1.5">
+                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                <span>{s.label} 最近抓取失败：{s.last_error}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+
+        {status?.recent_items?.length ? (
+          <div className="space-y-1.5 pt-1">
+            <div className="text-xs font-medium text-muted-foreground">最近推送进入管线的资源</div>
+            <div className="space-y-1">
+              {status.recent_items.slice(0, 5).map((item) => (
+                <div
+                  key={`${item.site}:${item.entry_id}`}
+                  className="flex items-center justify-between gap-2 rounded-md bg-muted/40 px-2.5 py-1.5 text-xs"
+                >
+                  <div className="min-w-0 flex-1 truncate">
+                    <span className="font-medium">{item.title}</span>
+                    {item.resolution ? (
+                      <span className="ml-1.5 rounded bg-primary/10 px-1 py-0.5 text-[10px] text-primary">
+                        {item.resolution}
+                      </span>
+                    ) : null}
+                    {item.size ? <span className="ml-1.5 text-muted-foreground">{item.size}</span> : null}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
+                    <span>{relativeTime(item.submitted_at)}</span>
+                    {item.detail_url ? (
+                      <a
+                        href={item.detail_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-primary hover:underline"
+                        title="打开原页面"
+                      >
+                        <ExternalLink className="size-3.5" />
+                      </a>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </div>
     </div>
   );

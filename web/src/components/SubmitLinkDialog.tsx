@@ -469,21 +469,23 @@ export function SubmitLinkDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="flex max-h-[88vh] flex-col overflow-hidden sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            {tab === 'search' ? <Search className="size-4 text-primary-ink" /> : <Link2 className="size-4 text-primary-ink" />}
-            {tab === 'search' ? (replaceTask ? '换源重搜 · 直存 115' : '聚合搜片 · 直存 115') : '粘贴资源链接'}
+      <DialogContent className="flex max-h-[88dvh] flex-col gap-2.5 overflow-hidden p-4 sm:max-h-[88vh] sm:max-w-xl sm:gap-3.5 sm:p-6">
+        <DialogHeader className="shrink-0 text-left">
+          <DialogTitle className="flex items-center gap-2 pr-6 text-base sm:text-lg">
+            {tab === 'search' ? <Search className="size-4 shrink-0 text-primary-ink" /> : <Link2 className="size-4 shrink-0 text-primary-ink" />}
+            <span className="truncate">{tab === 'search' ? (replaceTask ? '换源重搜 · 直存 115' : '聚合搜片 · 直存 115') : '粘贴资源链接'}</span>
           </DialogTitle>
-          <DialogDescription>
-            {tab === 'search'
-              ? '跨已启用资源站聚合检索，选好版本/集数后直接进入 115 转存队列，无需审片。'
-              : '支持磁力 / 电驴 / 115 分享或资源站作品网址，提交后自动识别。'}
-          </DialogDescription>
+          {!(tab === 'search' && resource) ? (
+            <DialogDescription className="text-xs leading-5 sm:text-sm">
+              {tab === 'search'
+                ? '跨已启用资源站聚合检索，选好版本/集数后直接进入 115 转存队列，无需审片。'
+                : '支持磁力 / 电驴 / 115 分享或资源站作品网址，提交后自动识别。'}
+            </DialogDescription>
+          ) : null}
         </DialogHeader>
 
-        <Tabs value={tab} onValueChange={(v) => setTab(v as 'search' | 'paste')} className="flex min-h-0 flex-1 flex-col">
-          <TabsList className="grid w-full grid-cols-2">
+        <Tabs value={tab} onValueChange={(v) => setTab(v as 'search' | 'paste')} className="flex min-h-0 flex-1 flex-col gap-2">
+          <TabsList className="grid w-full shrink-0 grid-cols-2">
             <TabsTrigger value="search" className="gap-1.5">
               <Search className="size-3.5" />
               聚合搜片
@@ -495,27 +497,26 @@ export function SubmitLinkDialog({
           </TabsList>
 
           {replaceTask ? (
-            <div className="mt-2.5 rounded-lg border border-primary/25 bg-primary/8 px-3 py-2 text-xs leading-5 text-foreground/90">
+            <div className="shrink-0 truncate rounded-lg border border-primary/25 bg-primary/8 px-2.5 py-1.5 text-[11.5px] leading-4 text-foreground/90">
               <span className="font-semibold text-primary-ink">换源重搜</span>
-              <span className="text-muted-foreground"> · 《{replaceTask.title}》选好新源提交后，将自动关闭原审片任务并清理旧暂存。</span>
+              <span className="text-muted-foreground"> · 选定新源后自动关闭原任务并清暂存</span>
             </div>
           ) : null}
 
           {ownedEpisodes && ownedSummary ? (
-            <div className="mt-2.5 rounded-lg border border-primary/25 bg-primary/8 px-3 py-2 text-xs leading-5 text-foreground/90">
-              <span className="font-semibold text-primary-ink">影库补集模式</span>
-              <span className="text-muted-foreground"> · 《{ownedEpisodes.title}》已收录：</span>
+            <div className="shrink-0 rounded-lg border border-primary/25 bg-primary/8 px-2.5 py-1.5 text-[11.5px] leading-4 text-foreground/90">
+              <span className="font-semibold text-primary-ink">影库补集</span>
+              <span className="text-muted-foreground"> · 已收录 </span>
               <span className="font-mono font-medium">{ownedSummary}</span>
-              <span className="text-muted-foreground">（也可切「粘贴链接」直接补链接）</span>
             </div>
           ) : null}
 
           {/* Tab 1: 统一双源聚合搜片 */}
-          <TabsContent value="search" className="mt-3 flex min-h-0 flex-1 flex-col gap-3">
+          <TabsContent value="search" className="mt-0.5 flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden data-[state=inactive]:hidden sm:mt-1 sm:gap-3">
             {!resource ? (
               <>
                 <form
-                  className="flex gap-2"
+                  className="flex shrink-0 gap-2"
                   onSubmit={(e) => {
                     e.preventDefault();
                     void runSearch(query, source);
@@ -611,7 +612,7 @@ export function SubmitLinkDialog({
                 </div>
 
                 {/* 统一搜索结果列表 */}
-                <div className="min-h-[240px] flex-1 overflow-y-auto rounded-xl border bg-background/40 p-2">
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-xl border bg-background/40 p-2 sm:min-h-[220px]">
                   {loadingRes ? (
                     <div className="flex h-48 items-center justify-center gap-2 text-sm text-muted-foreground">
                       <LoaderCircle className="size-4 animate-spin" />
@@ -701,7 +702,7 @@ export function SubmitLinkDialog({
             ) : (
               /* 第二步：两家完全统一的选版本 / 选集页 */
               <>
-                <div className="space-y-2">
+                <div className="shrink-0 space-y-2">
                   {/* 第一行：返回 + 完整片名与来源徽标（不再被右侧按钮挤成单字） */}
                   <div className="flex items-start gap-2">
                     <Button
@@ -768,7 +769,7 @@ export function SubmitLinkDialog({
 
                 {/* 统一选季 + 画质筛选胶囊 */}
                 {(resource.seasons.length > 0 || resource.resolutions.length > 1) ? (
-                  <div className="space-y-1.5">
+                  <div className="shrink-0 space-y-1.5">
                     {resource.seasons.length > 0 ? (
                       <div className="flex flex-wrap gap-1.5">
                         {resource.seasons.map((s) => (
@@ -821,10 +822,10 @@ export function SubmitLinkDialog({
                   </div>
                 ) : null}
 
-                {/* 统一可勾选资源列表 */}
-                <div className="min-h-[200px] flex-1 overflow-y-auto rounded-xl border bg-background/40 p-1.5">
+                {/* 统一可勾选资源列表：min-h-0 允许任意屏幕高度下自由收缩并内部滚动，绝不挤飞底部提交按钮 */}
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-xl border bg-background/40 p-1.5">
                   {visibleItems.length === 0 ? (
-                    <div className="flex h-40 items-center justify-center text-sm text-muted-foreground">
+                    <div className="flex h-36 items-center justify-center text-sm text-muted-foreground">
                       当前筛选条件下没有可选版本
                     </div>
                   ) : (
@@ -902,8 +903,8 @@ export function SubmitLinkDialog({
                   )}
                 </div>
 
-                {/* 统一底部：115 保存目录 + 直接收进 115 按钮 */}
-                <div className="flex flex-col gap-2.5 border-t pt-3 sm:flex-row sm:items-center sm:justify-between">
+                {/* 统一底部：115 保存目录 + 直接收进 115 按钮（固定贴底，绝不被挤出可视区） */}
+                <div className="flex shrink-0 flex-col gap-2 border-t pt-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-2.5 sm:pt-3">
                   <div className="min-w-0 sm:w-52">
                     {dirOptions.length > 0 ? (
                       <Select
@@ -920,7 +921,7 @@ export function SubmitLinkDialog({
                     type="button"
                     disabled={busy || picked.size === 0}
                     onClick={() => void submitDirectTo115()}
-                    className="w-full sm:w-auto"
+                    className="w-full shrink-0 sm:w-auto"
                   >
                     {busy ? <LoaderCircle className="size-4 animate-spin" /> : <Plus className="size-4" />}
                     {busy ? '正在解析并转存…' : `直接收进 115（已选 ${picked.size} 条）`}
@@ -931,7 +932,7 @@ export function SubmitLinkDialog({
           </TabsContent>
 
           {/* Tab 2: 粘贴链接入库 */}
-          <TabsContent value="paste" className="mt-3 space-y-4">
+          <TabsContent value="paste" className="mt-1 min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain data-[state=inactive]:hidden sm:mt-2 sm:space-y-4">
             <Field label="资源内容或链接">
               <Textarea
                 value={text}

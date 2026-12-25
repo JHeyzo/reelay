@@ -287,7 +287,7 @@ export default function SettingsPage() {
     if (ok) toast.success(`${label}入库策略已保存并生效`);
   };
 
-  /** 即时开关网页资源站（同时同步插件与站点开关）。 */
+  /** 即时开关网页资源站（只操作 plugins.web_sources.enabled 与 sites 下的站点）。 */
   const toggleBtbtla = async (enabled: boolean) => {
     if (!data || busy) return;
     if (dirty) {
@@ -296,8 +296,17 @@ export default function SettingsPage() {
     }
     const plugins = { ...obj(data.config.plugins) };
     const ws = { ...obj(plugins.web_sources) };
-    const bt = { ...obj(ws.btbtla), enabled };
-    const nextPlugins = { ...plugins, web_sources: { ...ws, enabled, btbtla: bt } };
+    delete ws.btbtla; // 清理历史误写到顶层的冗余键
+    const sites = { ...obj(ws.sites) };
+    if (enabled && Object.keys(sites).length > 0) {
+      const anyEnabled = Object.values(sites).some(
+        (v) => v && typeof v === 'object' && !Array.isArray(v) && (v as Obj).enabled !== false,
+      );
+      if (!anyEnabled && sites.btbtla && typeof sites.btbtla === 'object') {
+        sites.btbtla = { ...obj(sites.btbtla), enabled: true };
+      }
+    }
+    const nextPlugins = { ...plugins, web_sources: { ...ws, enabled, sites } };
     const ok = await draft.applySections({ plugins: nextPlugins }, data.revision);
     if (ok) toast.success(`网页资源站已${enabled ? '开启' : '关闭'}并立即生效`);
   };
@@ -341,8 +350,9 @@ export default function SettingsPage() {
   const plugins = obj(config.plugins);
   const wsCfg = obj(plugins.web_sources);
   const btEnabled = wsCfg.enabled === true;
-  const wsEnabledSites = Object.entries(wsCfg).filter(
-    ([, val]) => val && typeof val === 'object' && !Array.isArray(val) && (val as Obj).enabled !== false,
+  const wsSitesObj = obj(wsCfg.sites);
+  const wsEnabledSites = Object.values(wsSitesObj).filter(
+    (val) => val && typeof val === 'object' && !Array.isArray(val) && (val as Obj).enabled !== false,
   ).length;
   const yyEnabled = obj(config.yysub).enabled === true;
   const orgEnabled = obj(plugins.organizer).enabled !== false;
@@ -378,18 +388,18 @@ export default function SettingsPage() {
       case 'channel_bt':
         return (
           <div className="space-y-4">
+            <BtbtlaSettingsSection
+              config={config}
+              saved={data.config}
+              update={update}
+              initialAddOpen={openAddWebSite}
+            />
             <ChannelQuickRuleCard
               channelKey="btbtla"
               channelLabel="网页资源站"
               config={config}
               busy={busy}
               onUpdateSources={(next) => void handleQuickSourcesUpdate('网页资源站', next)}
-            />
-            <BtbtlaSettingsSection
-              config={config}
-              saved={data.config}
-              update={update}
-              initialAddOpen={openAddWebSite}
             />
           </div>
         );
