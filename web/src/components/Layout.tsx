@@ -469,7 +469,7 @@ export const Layout = () => {
           <button
             type="button"
             onClick={() => openSubmitDialog({ tab: 'search' })}
-            aria-label="聚合搜片（BT影视 / YYSUB）"
+            aria-label="聚合搜片"
             className="press grid size-8 place-items-center rounded-full bg-secondary/80 text-foreground hover:bg-accent"
           >
             <Search className="size-[16px]" />

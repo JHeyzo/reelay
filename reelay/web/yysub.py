@@ -65,10 +65,14 @@ def router(service) -> APIRouter:
     async def poll_now():
         return await service.yysub_poll_now()
 
+    @api.get("/api/search/sources")
+    async def media_sources():
+        return {"sources": await service.media_sources()}
+
     @api.get("/api/search")
     async def media_search(
         q: str = Query(default="", max_length=200),
-        source: str = Query(default="all", max_length=20),
+        source: str = Query(default="all", max_length=64),
     ):
         return await service.media_search(q, source=source)
 

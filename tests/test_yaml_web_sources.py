@@ -1,9 +1,11 @@
 """通用资源站 YAML 模板引擎（data/sites/*.yaml）单元测试。"""
 from __future__ import annotations
 
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from reelay.core import config as config_mod, paths
 from reelay.plugins.web_sources.adapters import all_adapters, yaml_load_errors
@@ -481,6 +483,232 @@ class TestYamlWebSources(unittest.TestCase):
         with patch("reelay.providers.storage.p115.list_dir", side_effect=_always_missing):
             # 不应抛异常，直接按已清理完成返回
             storage._abandon_sync(stage=999, parent=888, cleanup_parent=True)
+
+    def test_p115_trash_files_and_prune_removes_shell_dirs_with_nfo_only_and_protects_custom_category(self):
+        from reelay.providers.storage.p115 import P115Storage
+
+        deleted_batches: list[list[int]] = []
+        # TV 目录树：500(剧集) -> 510(剧名) [含 tvshow.nfo] -> 511(Season 01) [含 S01E01.mkv + S01E01.nfo]
+        # 电影目录树：600(我的私藏分类) -> 610(电影名) [含 movie.mkv + poster.jpg]
+        attrs = {
+            901: {"id": 901, "name": "S01E01.mkv", "parent_id": 511, "is_dir": False},
+            511: {"id": 511, "name": "Season 01", "parent_id": 510, "is_dir": True},
+            510: {"id": 510, "name": "测试剧 (2025)", "parent_id": 500, "is_dir": True},
+            500: {"id": 500, "name": "剧集", "parent_id": 0, "is_dir": True},
+            902: {"id": 902, "name": "movie.mkv", "parent_id": 610, "is_dir": False},
+            610: {"id": 610, "name": "测试电影 (2025)", "parent_id": 600, "is_dir": True},
+            600: {"id": 600, "name": "我的私藏分类", "parent_id": 0, "is_dir": True},
+        }
+        tree: dict[int, list[dict]] = {
+            511: [
+                {"id": 901, "name": "S01E01.mkv", "is_dir": False},
+                {"id": 911, "name": "S01E01.nfo", "is_dir": False},
+            ],
+            510: [
+                {"id": 511, "name": "Season 01", "is_dir": True},
+                {"id": 912, "name": "tvshow.nfo", "is_dir": False},
+                {"id": 913, "name": "poster.jpg", "is_dir": False},
+            ],
+            610: [
+                {"id": 902, "name": "movie.mkv", "is_dir": False},
+                {"id": 921, "name": "poster.jpg", "is_dir": False},
+            ],
+            600: [{"id": 610, "name": "测试电影 (2025)", "is_dir": True}],
+        }
+
+        class _FakeAuth:
+            has_cookie = True
+            has_oauth = False
+
+            def delete(self, ids: list[int]) -> None:
+                deleted_batches.append(list(ids))
+                for fid in ids:
+                    for children in tree.values():
+                        children[:] = [c for c in children if int(c["id"]) != int(fid)]
+
+        class _FakeDrive:
+            def get_attr(self, fid: int) -> dict:
+                return attrs[int(fid)]
+
+        storage = P115Storage(auth=_FakeAuth())
+        storage.library = lambda: _FakeDrive()  # type: ignore[method-assign]
+        storage._require_client = lambda: object()  # type: ignore[method-assign]
+
+        with patch("reelay.providers.storage.p115.list_dir", side_effect=lambda _c, cid: list(tree.get(int(cid), []))):
+            res = storage.trash_files_and_prune(["901", "902"], stop_cids={"500"}, sample_ids=["901", "902"])
+
+        self.assertEqual(res["trashed"], ["901", "902"])
+        # 511(Season 01)、510(测试剧)、610(测试电影) 仅剩 .nfo/.jpg 均应被清理；
+        # 600(我的私藏分类) 非季目录上层，绝不误删
+        self.assertEqual(set(res["pruned_dirs"]), {"511", "510", "610"})
+        self.assertNotIn("600", res["pruned_dirs"])
+
+    def test_yysub_media_probe_checks_all_12_items_without_truncating_at_8(self):
+        from reelay.core.bootstrap import open_service
+
+        async def _run():
+            with tempfile.TemporaryDirectory() as tmp:
+                svc = open_service(Path(tmp))
+                try:
+                    ids = [f"item{i}" for i in range(12)]
+
+                    class _FakeClient:
+                        def fetch_link(self, tid: str, way: str = "magnet", rid: str | None = None) -> str:
+                            idx = int(tid.replace("item", ""))
+                            return f"magnet:?xt=urn:btih:{idx:040x}"
+
+                    def _fake_probe(hashes: list[str]):
+                        return (
+                            {h: {"seeders": 15, "leechers": 2, "status": "hot"} for h in hashes},
+                            2,
+                        )
+
+                    with (
+                        patch.object(svc, "_yysub_client", return_value=_FakeClient()),
+                        patch("reelay.core.tracker_probe.probe_infohashes", side_effect=_fake_probe),
+                    ):
+                        res = await svc.media_probe("yysub", "42", ids)
+                    self.assertEqual(len(res["results"]), 12)
+                    self.assertEqual(set(res["results"].keys()), set(ids))
+                    self.assertEqual(res["trackers_ok"], 2)
+                finally:
+                    svc.store.close()
+
+        asyncio.run(_run())
+
+    def test_custom_yaml_site_with_search_integrates_search_resource_probe_and_submit(self):
+        from reelay.core import paths
+        from reelay.core.bootstrap import open_service
+        from reelay.core.contracts import TaskState
+        from reelay.plugins.web_sources import adapters
+
+        yaml_text = """
+id: custom_hub
+label: 自定义测试站
+base_url: https://hub.example.org
+mode: html
+default_enabled: true
+listing:
+  path: /latest
+  link_pattern: '<a href="(?P<url>/item/(?P<id>\\d+))">(?P<title>[^<]+)</a>'
+search:
+  path: /search?q={query}
+detail:
+  title_pattern: '<h1>([^<]+)</h1>'
+"""
+        search_html = '<div><a href="/item/7788">沙丘 2021 4K REMUX</a></div>'
+        detail_html = (
+            "<h1>沙丘</h1>"
+            '<a href="magnet:?xt=urn:btih:1111111111111111111111111111111111111111&dn=Dune.2021.2160p.mkv">4K</a>'
+            '<a href="magnet:?xt=urn:btih:2222222222222222222222222222222222222222&dn=Dune.2021.1080p.mkv">1080p</a>'
+        )
+
+        async def _run():
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                sdir = tmp_path / "sites"
+                sdir.mkdir(parents=True, exist_ok=True)
+                (sdir / "custom_hub.yaml").write_text(yaml_text, encoding="utf-8")
+
+                def _fake_fetch(url: str, **kwargs) -> str:
+                    if "/search?q=" in url:
+                        return search_html
+                    if "/item/7788" in url:
+                        return detail_html
+                    raise AssertionError(f"unexpected url: {url}")
+
+                with (
+                    patch.object(paths, "DATA", tmp_path),
+                    patch("reelay.plugins.web_sources.http_client.fetch_html", side_effect=_fake_fetch),
+                ):
+                    adapters.reload_yaml_adapters()
+                    try:
+                        svc = open_service(tmp_path)
+                        try:
+                            sources = await svc.media_sources()
+                            source_ids = [s["id"] for s in sources]
+                            self.assertIn("custom_hub", source_ids)
+
+                            searched = await svc.media_search("沙丘", source="custom_hub")
+                            self.assertEqual(len(searched["items"]), 1)
+                            self.assertEqual(searched["items"][0]["source"], "custom_hub")
+                            self.assertEqual(searched["items"][0]["id"], "7788")
+
+                            resource = await svc.media_resource("custom_hub", "7788")
+                            self.assertEqual(resource["source"], "custom_hub")
+                            self.assertEqual(len(resource["items"]), 2)
+                            self.assertIn("2160p", resource["resolutions"])
+                            self.assertIn("1080p", resource["resolutions"])
+
+                            item_ids = [it["item_id"] for it in resource["items"]]
+                            with patch(
+                                "reelay.core.tracker_probe.probe_infohashes",
+                                side_effect=lambda hs: ({h: {"seeders": 25, "leechers": 3, "status": "hot"} for h in hs}, 2),
+                            ):
+                                probed = await svc.media_probe("custom_hub", "7788", item_ids)
+                            self.assertEqual(set(probed["results"].keys()), set(item_ids))
+
+                            task = await svc.media_submit("custom_hub", "7788", [item_ids[0]])
+                            self.assertEqual(task["state"], TaskState.QUEUED.value)
+                            self.assertEqual(task["context"]["raw"]["source"], "custom_hub")
+                        finally:
+                            svc.store.close()
+                    finally:
+                        adapters.reload_yaml_adapters()
+
+        asyncio.run(_run())
+
+    def test_lookup_metadata_skips_btbtla_when_site_disabled(self):
+        from reelay.core import runtime
+        from reelay.plugins.web_sources import WebSourcesPlugin
+
+        plugin = WebSourcesPlugin()
+        called = False
+
+        def _should_not_fetch(*args, **kwargs):
+            nonlocal called
+            called = True
+            return ""
+
+        plugin._fetcher = _should_not_fetch
+        cfg = {"plugins": {"web_sources": {"sites": {"btbtla": {"enabled": False}}}}}
+        with runtime.scope(cfg=cfg):
+            res = plugin.lookup_metadata("沙丘", year=2021)
+        self.assertIsNone(res)
+        self.assertFalse(called)
+
+    def test_web_sources_http_client_bounds_size_and_direct_bypasses_env_proxy(self):
+        import io
+        from reelay.plugins.web_sources import http_client
+
+        # 超限响应体直接报错，防止内存暴涨
+        with self.assertRaises(ValueError):
+            http_client._read_bounded(io.BytesIO(b"x" * 1024), limit=512)
+
+        # use_proxy=False 时走 _DIRECT_OPENER（显式绕过 HTTP_PROXY 环境变量）
+        class _FakeResp:
+            headers = type("H", (), {"get_content_charset": lambda self: "utf-8"})()
+
+            def __init__(self, data: bytes) -> None:
+                self._buf = io.BytesIO(data)
+
+            def read(self, n: int = -1) -> bytes:
+                return self._buf.read(n)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with (
+            patch.object(http_client._DIRECT_OPENER, "open", return_value=_FakeResp(b"<html>ok</html>")) as mock_direct,
+            patch("urllib.request.urlopen") as mock_env_urlopen,
+        ):
+            text = http_client.fetch_html("https://example.com/test", use_proxy=False)
+        self.assertEqual(text, "<html>ok</html>")
+        mock_direct.assert_called_once()
+        mock_env_urlopen.assert_not_called()
 
 
 if __name__ == "__main__":

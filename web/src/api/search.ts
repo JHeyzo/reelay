@@ -1,8 +1,15 @@
 import type { ITaskDetail } from '@/lib/types';
 import { get, post, query } from './request';
 
-export type MediaSearchSource = 'all' | 'btbtla' | 'yysub';
-export type ConcreteMediaSource = 'btbtla' | 'yysub';
+export type MediaSearchSource = string;
+export type ConcreteMediaSource = string;
+
+export interface IMediaSearchSourceOption {
+  id: string;
+  label: string;
+  custom?: boolean;
+  enabled?: boolean;
+}
 
 export interface IMediaSearchItem {
   source: ConcreteMediaSource;
@@ -67,6 +74,8 @@ export interface IMediaProbeResp {
 }
 
 export const mediaSearchApi = {
+  sources: () =>
+    get<{ sources: IMediaSearchSourceOption[] }>('search/sources'),
   search: (q: string, source: MediaSearchSource = 'all') =>
     get<IMediaSearchResp>(`search${query({ q, source })}`),
   resource: (source: ConcreteMediaSource, id: string) =>

@@ -200,6 +200,51 @@ class YamlSiteAdapter(SiteAdapter):
             field_name="detail.clean_edition_pattern",
         )
 
+        # 可选：站内搜索规则（配置 search.path 后自动接入管理台「聚合搜片 / 换源重搜」）
+        search = spec.get("search") if isinstance(spec.get("search"), dict) else {}
+        self.search_path = str(search.get("path") or search.get("url") or "").strip()
+        search_mode = str(search.get("mode") or mode).strip().lower()
+        if self.search_path and search_mode not in ("rss", "html"):
+            raise ValueError(f"站点 {site_id} 的 search.mode 必须是 rss 或 html")
+        self.search_mode = search_mode
+        self.search_item_split = str(search.get("item_split")) if search.get("item_split") is not None else self.item_split
+        self.search_link_re = (
+            _compile_optional(search.get("link_pattern"), field_name="search.link_pattern")
+            if search.get("link_pattern")
+            else self.link_re
+        )
+        if self.search_path and self.search_mode == "html" and self.search_link_re is None:
+            raise ValueError(f"HTML 搜索站点 {site_id} 必须配置 search.link_pattern 或 listing.link_pattern")
+        self.search_size_re = (
+            _compile_optional(search.get("size_pattern"), field_name="search.size_pattern")
+            if search.get("size_pattern")
+            else self.listing_size_re
+        )
+        self.search_time_re = (
+            _compile_optional(search.get("time_pattern"), field_name="search.time_pattern")
+            if search.get("time_pattern")
+            else self.listing_time_re
+        )
+        self.search_watermark_re = (
+            _compile_optional(search.get("watermark_pattern"), field_name="search.watermark_pattern")
+            if search.get("watermark_pattern")
+            else self.watermark_re
+        )
+        self._search_entries: dict[str, FeedEntry] = {}
+
+    @property
+    def supports_search(self) -> bool:
+        return bool(self.search_path)
+
+    def build_search_url(self, base_url: str, query: str) -> str:
+        encoded = urllib.parse.quote((query or "").strip())
+        path = self.search_path.replace("{query}", encoded) if "{query}" in self.search_path else (
+            f"{self.search_path}{'&' if '?' in self.search_path else '?'}q={encoded}"
+        )
+        if re.match(r"^https?://", path, re.I):
+            return path
+        return base_url.rstrip("/") + "/" + path.lstrip("/")
+
     def build_headers(self) -> dict[str, str]:
         headers = dict(self.custom_headers)
         if self.cookie_env:
@@ -222,7 +267,73 @@ class YamlSiteAdapter(SiteAdapter):
             return self._parse_rss_listing(html_text, base_url)
         return self._parse_html_listing(html_text, base_url)
 
-    def _parse_rss_listing(self, xml_text: str, base_url: str) -> list[FeedEntry]:
+    def parse_search(self, html_text: str, base_url: str) -> list[dict[str, Any]]:
+        """解析站内搜索结果页，返回与聚合搜片完全同构的影视条目列表，并缓存条目上下文供点选拉取下载链。"""
+        if not html_text:
+            return []
+        if self.search_mode == "rss":
+            entries = self._parse_rss_listing(
+                html_text,
+                base_url,
+                size_re=self.search_size_re,
+                watermark_re=self.search_watermark_re,
+            )
+        else:
+            entries = self._parse_html_listing(
+                html_text,
+                base_url,
+                item_split=self.search_item_split,
+                link_re=self.search_link_re,
+                size_re=self.search_size_re,
+                time_re=self.search_time_re,
+                watermark_re=self.search_watermark_re,
+            )
+        if len(self._search_entries) > 256:
+            self._search_entries.clear()
+        out: list[dict[str, Any]] = []
+        for entry in entries[:40]:
+            self._search_entries[entry.entry_id] = entry
+            parsed = parse_rules.regex_fields(entry.raw_title)
+            season = parsed.get("season") if isinstance(parsed.get("season"), int) else None
+            episodes = [int(ep) for ep in (parsed.get("episodes") or []) if isinstance(ep, int)]
+            res_hint = resolution_name(entry.raw_title) or (
+                str(parsed.get("resolution")) if parsed.get("resolution") else ""
+            )
+            year: int | None = None
+            m_yr = _YEAR_FALLBACK_RE.search(entry.raw_title)
+            if m_yr:
+                year = int(m_yr.group(1))
+            media_type = "tv" if (season is not None or episodes) else (
+                self.default_media_types[0] if len(self.default_media_types) == 1 else "movie"
+            )
+            subtitle = " · ".join(p for p in (res_hint, entry.size_text, entry.published_at) if p)
+            out.append({
+                "source": self.site_id,
+                "id": entry.entry_id,
+                "title": entry.raw_title,
+                "original_title": "",
+                "year": year,
+                "media_type": media_type,
+                "category": self.label,
+                "poster": "",
+                "subtitle": subtitle,
+                "overview": str(entry.extra.get("description") or "")[:200],
+            })
+        return out
+
+    def get_cached_search_entry(self, entry_id: str) -> FeedEntry | None:
+        return self._search_entries.get(entry_id)
+
+    def _parse_rss_listing(
+        self,
+        xml_text: str,
+        base_url: str,
+        *,
+        size_re: re.Pattern[str] | None = None,
+        watermark_re: re.Pattern[str] | None = None,
+    ) -> list[FeedEntry]:
+        eff_size_re = size_re if size_re is not None else self.listing_size_re
+        eff_wm_re = watermark_re if watermark_re is not None else self.watermark_re
         try:
             root = ET.fromstring(xml_text.strip())
         except ET.ParseError as exc:
@@ -266,7 +377,7 @@ class YamlSiteAdapter(SiteAdapter):
                 infohash_re=self.infohash_re,
             )
 
-            size_text = _first_match(self.listing_size_re, desc)
+            size_text = _first_match(eff_size_re, desc)
             if not size_text and enclosure_len.isdigit() and int(enclosure_len) > 0:
                 mb = int(enclosure_len) / (1024 * 1024)
                 size_text = f"{mb / 1024:.2f} GB" if mb >= 1024 else f"{mb:.0f} MB"
@@ -275,7 +386,7 @@ class YamlSiteAdapter(SiteAdapter):
                 if m_sz:
                     size_text = m_sz.group(1)
 
-            has_wm = bool(self.watermark_re and self.watermark_re.search(f"{raw_title} {desc}"))
+            has_wm = bool(eff_wm_re and eff_wm_re.search(f"{raw_title} {desc}"))
             entries.append(
                 FeedEntry(
                     site=self.site_id,
@@ -294,15 +405,31 @@ class YamlSiteAdapter(SiteAdapter):
             )
         return entries
 
-    def _parse_html_listing(self, html_text: str, base_url: str) -> list[FeedEntry]:
-        assert self.link_re is not None
+    def _parse_html_listing(
+        self,
+        html_text: str,
+        base_url: str,
+        *,
+        item_split: str | None = None,
+        link_re: re.Pattern[str] | None = None,
+        size_re: re.Pattern[str] | None = None,
+        time_re: re.Pattern[str] | None = None,
+        watermark_re: re.Pattern[str] | None = None,
+    ) -> list[FeedEntry]:
+        eff_link_re = link_re if link_re is not None else self.link_re
+        assert eff_link_re is not None
+        eff_split = self.item_split if item_split is None else item_split
+        eff_size_re = size_re if size_re is not None else self.listing_size_re
+        eff_time_re = time_re if time_re is not None else self.listing_time_re
+        eff_wm_re = watermark_re if watermark_re is not None else self.watermark_re
+
         root = base_url.rstrip("/")
-        chunks = html_text.split(self.item_split)[1:] if self.item_split else [html_text]
+        chunks = html_text.split(eff_split)[1:] if eff_split else [html_text]
         entries: list[FeedEntry] = []
         seen: set[str] = set()
 
         for chunk in chunks:
-            matches = [self.link_re.search(chunk)] if self.item_split else list(self.link_re.finditer(chunk))
+            matches = [eff_link_re.search(chunk)] if eff_split else list(eff_link_re.finditer(chunk))
             for m in matches:
                 if not m:
                     continue
@@ -317,10 +444,10 @@ class YamlSiteAdapter(SiteAdapter):
                     continue
                 seen.add(entry_id)
 
-                scope = chunk if self.item_split else html_text[max(0, m.start() - 200): m.end() + 600]
-                size_text = _first_match(self.listing_size_re, scope)
-                pub = _first_match(self.listing_time_re, scope)
-                has_wm = bool(self.watermark_re and self.watermark_re.search(scope))
+                scope = chunk if eff_split else html_text[max(0, m.start() - 200): m.end() + 600]
+                size_text = _first_match(eff_size_re, scope)
+                pub = _first_match(eff_time_re, scope)
+                has_wm = bool(eff_wm_re and eff_wm_re.search(scope))
                 entries.append(
                     FeedEntry(
                         site=self.site_id,
@@ -333,6 +460,160 @@ class YamlSiteAdapter(SiteAdapter):
                     )
                 )
         return entries
+
+    def _extract_all_links(self, text: str) -> list[tuple[str, str]]:
+        """从页面中提取全部去重后的 (kind, url) 列表（kind 为 magnet 或 ed2k）。"""
+        blob = html.unescape(text or "")
+        found: list[tuple[str, str]] = []
+        seen: set[str] = set()
+
+        mag_pat = self.magnet_re or _DEFAULT_MAGNET_RE
+        for m in mag_pat.finditer(blob):
+            val = (m.group(1) if (m.lastindex and m.lastindex >= 1) else m.group(0)).strip()
+            if not val:
+                continue
+            key = val.split("&", 1)[0].lower()
+            if key not in seen:
+                seen.add(key)
+                found.append(("magnet", val))
+
+        if not found and self.infohash_re is not None:
+            for m in self.infohash_re.finditer(blob):
+                h = (m.group(1) if (m.lastindex and m.lastindex >= 1) else m.group(0)).strip()
+                if re.fullmatch(r"[0-9a-fA-F]{40}|[A-Za-z2-7]{32}", h):
+                    url = f"magnet:?xt=urn:btih:{h.lower()}"
+                    key = url.lower()
+                    if key not in seen:
+                        seen.add(key)
+                        found.append(("magnet", url))
+
+        ed2k_pat = self.ed2k_re or _DEFAULT_ED2K_RE
+        for m in ed2k_pat.finditer(blob):
+            val = (m.group(1) if (m.lastindex and m.lastindex >= 1) else m.group(0)).strip()
+            if val and val not in seen:
+                seen.add(val)
+                found.append(("ed2k", val))
+
+        return found
+
+    @staticmethod
+    def _name_from_link(kind: str, url: str) -> str:
+        if kind == "magnet":
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+            dn = (qs.get("dn") or [""])[0].strip()
+            if dn:
+                return urllib.parse.unquote_plus(dn)
+        elif kind == "ed2k":
+            parts = url.split("|")
+            if len(parts) >= 4 and parts[2]:
+                return urllib.parse.unquote(parts[2]).strip()
+        return ""
+
+    def extract_work_downloads(
+        self,
+        entry: FeedEntry,
+        detail_html: str | None,
+        base_url: str,
+    ) -> tuple[dict[str, Any], dict[str, ResolvedItem]]:
+        """把自定义 YAML 站点的单个搜索结果展开为聚合搜片选片模型，并返回各条目对应的 ResolvedItem 缓存。"""
+        pre_mag = str(entry.extra.get("magnet") or "")
+        pre_ed2k = str(entry.extra.get("ed2k") or "")
+        detail_text = detail_html or str(entry.extra.get("description") or "")
+
+        links: list[tuple[str, str]] = []
+        if self.search_mode == "rss" and self.magnet_in_feed and (pre_mag or pre_ed2k):
+            if pre_mag:
+                links.append(("magnet", pre_mag))
+            if pre_ed2k:
+                links.append(("ed2k", pre_ed2k))
+        elif entry.detail_url.startswith(("magnet:", "ed2k:")):
+            links = self._extract_all_links(entry.detail_url)
+        else:
+            links = self._extract_all_links(detail_text)
+
+        if not links:
+            raise ValueError(f"未在「{self.label}」页面中找到有效的磁力或电驴链接")
+
+        base_resolved = self._build_resolved_item(
+            entry=entry,
+            detail_text=detail_text,
+            magnet=links[0][1] if links[0][0] == "magnet" else "",
+            ed2k=links[0][1] if links[0][0] == "ed2k" else "",
+        )
+        res_rank = {"2160p": 4, "1080p": 3, "720p": 2}
+        ui_items: list[dict[str, Any]] = []
+        resolved_map: dict[str, ResolvedItem] = {}
+
+        for idx, (kind, url) in enumerate(links[:50]):
+            item_id = hashlib.sha1(f"{self.site_id}:{entry.entry_id}:{url}".encode("utf-8", errors="ignore")).hexdigest()[:12]
+            link_name = self._name_from_link(kind, url)
+            rel_title = link_name or (base_resolved.release_title if idx == 0 else f"{base_resolved.release_title} #{idx + 1}")
+            parsed = parse_rules.regex_fields(f"{base_resolved.show_title}\n{rel_title}")
+            ep_list = [int(ep) for ep in (parsed.get("episodes") or []) if isinstance(ep, int)]
+            ep_season = parsed.get("season") if isinstance(parsed.get("season"), int) else base_resolved.season
+            if not ep_list and len(links) == 1:
+                ep_list = list(base_resolved.episodes)
+            norm_res = resolution_name(rel_title) or base_resolved.resolution or "其他"
+            size_text = base_resolved.size_text if len(links) == 1 else ""
+            if not size_text:
+                m_sz = _SIZE_FALLBACK_RE.search(rel_title)
+                if m_sz:
+                    size_text = m_sz.group(1)
+            item_media_type = "tv" if (ep_season is not None or ep_list) else (base_resolved.media_type or "movie")
+
+            resolved = ResolvedItem(
+                site=self.site_id,
+                site_label=self.label,
+                entry_id=item_id,
+                detail_url=entry.detail_url,
+                release_title=rel_title,
+                show_title=base_resolved.show_title,
+                media_type=item_media_type,
+                year=base_resolved.year,
+                season=ep_season,
+                episodes=ep_list,
+                resolution=norm_res if norm_res != "其他" else None,
+                size_text=size_text,
+                magnet=url if kind == "magnet" else "",
+                ed2k=url if kind == "ed2k" else "",
+                published_at=entry.published_at,
+                has_watermark=base_resolved.has_watermark,
+                is_clean_edition=base_resolved.is_clean_edition,
+            )
+            resolved_map[item_id] = resolved
+            ui_items.append({
+                "item_id": item_id,
+                "name": rel_title,
+                "resolution": norm_res,
+                "raw_format": norm_res,
+                "season": ep_season,
+                "episode": ep_list[0] if len(ep_list) == 1 else None,
+                "episodes": ep_list,
+                "size": size_text,
+                "has_magnet": kind == "magnet",
+                "has_ed2k": kind == "ed2k",
+                "has_watermark": base_resolved.has_watermark,
+            })
+
+        seasons = sorted({int(it["season"]) for it in ui_items if it.get("season") is not None})
+        resolutions = sorted(
+            {it["resolution"] for it in ui_items if it["resolution"]},
+            key=lambda r: (-res_rank.get(r, 0), r),
+        )
+        work_media_type = "tv" if seasons or any(it["episodes"] for it in ui_items) else (base_resolved.media_type or "movie")
+        resource = {
+            "source": self.site_id,
+            "id": entry.entry_id,
+            "title": base_resolved.show_title,
+            "original_title": "",
+            "year": base_resolved.year,
+            "media_type": work_media_type,
+            "status_text": self.label,
+            "seasons": seasons,
+            "resolutions": resolutions,
+            "items": ui_items,
+        }
+        return resource, resolved_map
 
     def resolve_entry(self, entry: FeedEntry, base_url: str, fetch_html: HtmlFetcher) -> ResolvedItem | None:
         # RSS 条目若已自带磁力/电驴，免请求详情页

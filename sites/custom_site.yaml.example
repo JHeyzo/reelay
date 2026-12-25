@@ -111,3 +111,17 @@ detail:
 
   # [选填] 命中该正则时加分（标记为无水印纯净版）
   clean_edition_pattern: '无水印|纯净版'
+
+# ==============================================================================
+# 站内搜索规则（选填；配置后该站点自动出现在「聚合搜片 / 换源重搜」弹窗中）
+# ==============================================================================
+# search:
+#   # [必填] 搜索路径，用 {query} 代表 URL 编码后的搜索关键词；支持相对路径或完整 URL
+#   path: /search?q={query}
+#   # [选填] 搜索结果页格式（html 或 rss，默认跟随顶层 mode）
+#   # mode: html
+#   # [选填] 若搜索结果页结构与 listing 不同，可按需覆盖下列字段；留空则自动复用 listing 规则
+#   # item_split: '<div class="search-item">'
+#   # link_pattern: '<a[^>]+href=["''](?P<url>/detail/(?P<id>\d+)\.html)["''][^>]*>(?P<title>.*?)</a>'
+#   # size_pattern: '<span class="size">([^<]+)</span>'
+#   # watermark_pattern: '有水印|TC|TS|枪版'

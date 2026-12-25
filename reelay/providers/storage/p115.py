@@ -300,6 +300,10 @@ class P115Storage(ShareStorage):
         '国产电影', '欧美电影', '日韩电影', '港台电影', '动画电影',
         '国产动漫', '欧美动漫', '日本番剧', '纪录影片', '综艺节目',
     })
+    _SEASON_DIR_RE = re.compile(
+        r'^(?:season\s*\d+|specials|s\d{1,2}|第[0-9一二三四五六七八九十百]+季)$',
+        re.I,
+    )
 
     def trash_files_and_prune(
         self,
@@ -308,7 +312,7 @@ class P115Storage(ShareStorage):
         stop_cids: set[str] | None = None,
         sample_ids: list[str] | None = None,
     ) -> dict[str, Any]:
-        """将指定 115 视频文件移入回收站，并自底向上清理变空的季目录与作品目录（最多 2 层，绝不删保存根目录和分类目录）。"""
+        """将指定 115 视频文件移入回收站，并自底向上清理不再含视频文件的季目录与作品目录（绝不删保存根目录和分类目录）。"""
         stop_set = {'0'} | {str(c).strip() for c in (stop_cids or ()) if str(c).strip()}
         level1_cids: list[int] = []
         level2_cids: list[int] = []
@@ -339,6 +343,10 @@ class P115Storage(ShareStorage):
                             if p1 not in seen_l1:
                                 seen_l1.add(p1)
                                 level1_cids.append(p1)
+                            # 仅当直接父目录为季目录（如 Season 01）时才继续向上探一级到作品目录，
+                            # 防止电影或扁平剧集误探到用户自定义的分类父目录
+                            if not self._SEASON_DIR_RE.match(p1_name):
+                                continue
                             p2 = int(p1_attr.get('parent_id') or 0)
                             if p2 <= 0 or str(p2) in stop_set:
                                 continue
@@ -365,7 +373,8 @@ class P115Storage(ShareStorage):
                         if cid <= 0 or str(cid) in stop_set:
                             continue
                         try:
-                            if not list_dir(client, cid):
+                            # 允许同步清理只剩 .nfo / 海报 / 字幕等非视频杂项的空壳目录；仍含任何视频时保守保留
+                            if not self._dir_has_video(client, cid):
                                 self._auth.delete([cid])
                                 pruned_dirs.append(str(cid))
                         except FileNotFoundError:

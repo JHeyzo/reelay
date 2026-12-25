@@ -671,7 +671,10 @@ class YysubClient:
                     body_bytes = bytes(chunks)
             else:
                 req = urllib.request.Request(url, headers=headers)
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                opener = urllib.request.urlopen if self.use_proxy else urllib.request.build_opener(
+                    urllib.request.ProxyHandler({})
+                ).open
+                with opener(req, timeout=self.timeout) as resp:
                     status = getattr(resp, "status", 200)
                     chunks = bytearray()
                     while True:

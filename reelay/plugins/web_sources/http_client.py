@@ -12,6 +12,22 @@ USER_AGENT = (
 )
 
 
+MAX_BYTES = 4 * 1024 * 1024  # 4 MB 上限，防止误抓大文件流导致内存暴涨
+_DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _read_bounded(resp: Any, limit: int = MAX_BYTES) -> bytes:
+    chunks = bytearray()
+    while True:
+        chunk = resp.read(65536)
+        if not chunk:
+            break
+        chunks += chunk
+        if len(chunks) > limit:
+            raise ValueError(f"网页响应体积超过 {limit // (1024 * 1024)} MB 限制")
+    return bytes(chunks)
+
+
 def _proxy_url(cfg: dict[str, Any] | None) -> str | None:
     section = cfg.get("proxy") if cfg is not None else runtime.get("proxy")
     if not isinstance(section, dict) or not section.get("url"):
@@ -27,7 +43,11 @@ def fetch_html(
     cfg: dict[str, Any] | None = None,
     extra_headers: dict[str, str] | None = None,
 ) -> str:
-    """抓取指定 URL 的 HTML/XML 文本；启用代理且系统配置了 proxy.url 时自动走代理。"""
+    """抓取指定 URL 的 HTML/XML 文本。
+
+    - ``use_proxy=True``：优先走系统配置的 ``proxy.url``；未填 ``proxy.url`` 时回退环境变量 ``HTTP(S)_PROXY``；
+    - ``use_proxy=False``：显式绕过环境变量代理强制直连（仅受网络层透明代理规则影响）。
+    """
     headers = {
         "User-Agent": USER_AGENT,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -41,11 +61,18 @@ def fetch_html(
         p_url = _proxy_url(cfg)
         if p_url:
             client = proxy.http_client(p_url)
-            resp = client.get(url, headers=headers, timeout=timeout, follow_redirects=True)
-            resp.raise_for_status()
-            return resp.text
+            with client.stream("GET", url, headers=headers, timeout=timeout, follow_redirects=True) as resp:
+                resp.raise_for_status()
+                chunks = bytearray()
+                for chunk in resp.iter_bytes():
+                    chunks += chunk
+                    if len(chunks) > MAX_BYTES:
+                        raise ValueError(f"网页响应体积超过 {MAX_BYTES // (1024 * 1024)} MB 限制")
+                charset = resp.encoding or "utf-8"
+                return bytes(chunks).decode(charset, errors="replace")
 
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    opener = urllib.request.urlopen if use_proxy else _DIRECT_OPENER.open
+    with opener(req, timeout=timeout) as resp:
         charset = resp.headers.get_content_charset() or "utf-8"
-        return resp.read().decode(charset, errors="replace")
+        return _read_bounded(resp).decode(charset, errors="replace")

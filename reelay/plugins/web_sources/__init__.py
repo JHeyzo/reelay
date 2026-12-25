@@ -97,6 +97,7 @@ class WebSourcesPlugin:
     provides = {
         "periodic_tick": "tick",
         "resolve_web_url": "resolve_web_url",
+        "list_searchable_web_sources": "list_searchable_sites",
         "search_web_source": "search_site",
         "web_source_resource": "fetch_site_resource",
         "resolve_web_source_items": "resolve_site_items",
@@ -520,31 +521,101 @@ class WebSourcesPlugin:
         base_url = str(site_cfg.get("base_url") or adapter.default_base_url).strip().rstrip("/")
         return adapter, base_url, use_proxy, timeout, root_cfg
 
+    def _fetch_for_adapter(
+        self,
+        adapter: Any,
+        url: str,
+        *,
+        timeout: float,
+        use_proxy: bool,
+        root_cfg: dict[str, Any],
+    ) -> str:
+        extra_headers = adapter.build_headers() if hasattr(adapter, "build_headers") else None
+        if extra_headers:
+            try:
+                return self._fetcher(url, timeout=timeout, use_proxy=use_proxy, cfg=root_cfg, extra_headers=extra_headers)
+            except TypeError:
+                pass
+        return self._fetcher(url, timeout=timeout, use_proxy=use_proxy, cfg=root_cfg)
+
+    def list_searchable_sites(self) -> list[dict[str, Any]]:
+        """列出所有支持站内搜索的网页资源站（内置 + 配有 search.path 的自定义 YAML 模板）。"""
+        plugin_cfg = self._effective_config()
+        sites_cfg = plugin_cfg.get("sites") or {}
+        out: list[dict[str, Any]] = []
+        for adapter in list_adapters():
+            if isinstance(adapter, YamlSiteAdapter):
+                if not adapter.supports_search:
+                    continue
+            elif getattr(adapter, "parse_search", None) is None:
+                continue
+            scfg = sites_cfg.get(adapter.site_id) or {}
+            out.append({
+                "id": adapter.site_id,
+                "label": adapter.label,
+                "enabled": bool(scfg.get("enabled", False)),
+                "custom": bool(getattr(adapter, "is_custom_yaml", False)),
+            })
+        return out
+
     def search_site(self, site_id: str, query: str) -> list[dict[str, Any]]:
         """通过指定站点适配器执行站内搜索，返回统一影视卡片列表（快速 8s 超时不拖慢界面）。"""
         import urllib.parse
 
         adapter, base_url, use_proxy, timeout, root_cfg = self._site_fetch_params(site_id)
+        if isinstance(adapter, YamlSiteAdapter):
+            if not adapter.supports_search:
+                raise ValueError(f"站点「{adapter.label}」未配置 search.path，暂不支持站内搜索")
+            url = adapter.build_search_url(base_url, query)
+            html_text = self._fetch_for_adapter(adapter, url, timeout=min(timeout, 8.0), use_proxy=use_proxy, root_cfg=root_cfg)
+            return list(adapter.parse_search(html_text, base_url))
+
         parse_search = getattr(adapter, "parse_search", None)
         if parse_search is None:
             raise ValueError(f"站点 {site_id} 暂不支持站内搜索")
         url = f"{base_url}/search/{urllib.parse.quote(query)}"
-        html_text = self._fetcher(url, timeout=min(timeout, 8.0), use_proxy=use_proxy, cfg=root_cfg)
+        html_text = self._fetch_for_adapter(adapter, url, timeout=min(timeout, 8.0), use_proxy=use_proxy, root_cfg=root_cfg)
         return list(parse_search(html_text, base_url))
 
     def fetch_site_resource(self, site_id: str, resource_id: str) -> dict[str, Any]:
-        """拉取指定站点作品页的可选种子版本列表。"""
+        """拉取指定站点作品页的可选种子版本列表（内置站点与自定义 YAML 站点统一支持）。"""
         adapter, base_url, use_proxy, timeout, root_cfg = self._site_fetch_params(site_id)
+        if isinstance(adapter, YamlSiteAdapter):
+            entry = adapter.get_cached_search_entry(resource_id)
+            if entry is None:
+                raise ValueError(f"未找到「{adapter.label}」该搜索结果的缓存上下文，请重新搜索后再点击")
+            detail_html: str | None = None
+            pre_has_link = bool(entry.extra.get("magnet") or entry.extra.get("ed2k"))
+            if not (adapter.search_mode == "rss" and adapter.magnet_in_feed and pre_has_link):
+                if entry.detail_url and not entry.detail_url.startswith(("magnet:", "ed2k:")):
+                    try:
+                        detail_html = self._fetch_for_adapter(
+                            adapter, entry.detail_url, timeout=min(timeout, 12.0), use_proxy=use_proxy, root_cfg=root_cfg,
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        raise ValueError(f"读取「{adapter.label}」详情页失败：{exc}") from None
+            resource, resolved_map = adapter.extract_work_downloads(entry, detail_html, base_url)
+            now = time.monotonic()
+            for item_id, parsed_item in resolved_map.items():
+                if len(self._resolved_cache) > 400:
+                    self._resolved_cache.clear()
+                self._resolved_cache[(site_id, item_id)] = (now, parsed_item)
+                if parsed_item.magnet:
+                    if len(self._hash_cache) > 400:
+                        self._hash_cache.clear()
+                    self._hash_cache[(site_id, item_id)] = (now, parsed_item.magnet)
+            return resource
+
         parse_work = getattr(adapter, "parse_work_downloads", None)
         if parse_work is None:
             raise ValueError(f"站点 {site_id} 暂不支持读取作品种子列表")
         if not resource_id.isdigit():
-            raise ValueError("无效的 BT影视 作品编号")
+            raise ValueError(f"无效的 {adapter.label} 作品编号")
         url = f"{base_url}/detail/{resource_id}.html"
         try:
-            html_text = self._fetcher(url, timeout=min(timeout, 10.0), use_proxy=use_proxy, cfg=root_cfg)
+            html_text = self._fetch_for_adapter(adapter, url, timeout=min(timeout, 10.0), use_proxy=use_proxy, root_cfg=root_cfg)
         except Exception as exc:  # noqa: BLE001
-            raise ValueError(f"读取 BT影视 详情失败：{exc}") from None
+            raise ValueError(f"读取 {adapter.label} 详情失败：{exc}") from None
         return dict(parse_work(html_text, resource_id, base_url))
 
     def probe_site_hashes(self, site_id: str, item_ids: list[str]) -> dict[str, str]:
@@ -552,7 +623,11 @@ class WebSourcesPlugin:
         import concurrent.futures
 
         adapter, base_url, use_proxy, timeout, root_cfg = self._site_fetch_params(site_id)
-        wanted = list(dict.fromkeys(str(v).strip() for v in (item_ids or []) if str(v).strip().isdigit()))[:12]
+        is_yaml = isinstance(adapter, YamlSiteAdapter)
+        if is_yaml:
+            wanted = list(dict.fromkeys(str(v).strip() for v in (item_ids or []) if str(v).strip()))[:12]
+        else:
+            wanted = list(dict.fromkeys(str(v).strip() for v in (item_ids or []) if str(v).strip().isdigit()))[:12]
         if not wanted:
             return {}
 
@@ -564,7 +639,11 @@ class WebSourcesPlugin:
             if cached and now - cached[0] < 300.0:
                 out[tid] = cached[1]
             else:
-                missing.append(tid)
+                res_cached = self._resolved_cache.get((site_id, tid))
+                if res_cached and now - res_cached[0] < 300.0 and res_cached[1].magnet:
+                    out[tid] = res_cached[1].magnet
+                elif not is_yaml:
+                    missing.append(tid)
 
         if not missing:
             return out
@@ -574,7 +653,9 @@ class WebSourcesPlugin:
             entry = FeedEntry(site=site_id, entry_id=tid, detail_url=detail_url, raw_title="")
             for attempt in range(2):
                 try:
-                    html_text = self._fetcher(detail_url, timeout=min(max(timeout, 8.0), 10.0), use_proxy=use_proxy, cfg=root_cfg)
+                    html_text = self._fetch_for_adapter(
+                        adapter, detail_url, timeout=min(max(timeout, 8.0), 10.0), use_proxy=use_proxy, root_cfg=root_cfg,
+                    )
                     parsed_item = adapter.parse_detail(html_text, entry, base_url)
                     if parsed_item and (parsed_item.magnet or parsed_item.ed2k):
                         return tid, parsed_item.magnet or "", parsed_item
@@ -609,11 +690,15 @@ class WebSourcesPlugin:
         import concurrent.futures
 
         adapter, base_url, use_proxy, timeout, root_cfg = self._site_fetch_params(site_id)
-        wanted = list(dict.fromkeys(str(v).strip() for v in (item_ids or []) if str(v).strip().isdigit()))
+        is_yaml = isinstance(adapter, YamlSiteAdapter)
+        if is_yaml:
+            wanted = list(dict.fromkeys(str(v).strip() for v in (item_ids or []) if str(v).strip()))
+        else:
+            wanted = list(dict.fromkeys(str(v).strip() for v in (item_ids or []) if str(v).strip().isdigit()))
         if not wanted:
             raise ValueError("请至少选择一条资源")
         if len(wanted) > 30:
-            raise ValueError("单次最多选择 30 条 BT影视 种子")
+            raise ValueError(f"单次最多选择 30 条 {adapter.label} 种子")
 
         now = time.monotonic()
 
@@ -621,12 +706,16 @@ class WebSourcesPlugin:
             cached = self._resolved_cache.get((site_id, tid))
             if cached and now - cached[0] < 300.0:
                 return cached[1]
+            if is_yaml:
+                return None
             detail_url = f"{base_url}/tdown/{tid}.html"
             entry = FeedEntry(site=site_id, entry_id=tid, detail_url=detail_url, raw_title="")
             last_exc: Exception | None = None
             for attempt in range(2):
                 try:
-                    html_text = self._fetcher(detail_url, timeout=max(timeout, 12.0), use_proxy=use_proxy, cfg=root_cfg)
+                    html_text = self._fetch_for_adapter(
+                        adapter, detail_url, timeout=max(timeout, 12.0), use_proxy=use_proxy, root_cfg=root_cfg,
+                    )
                     parsed_item = adapter.parse_detail(html_text, entry, base_url)
                     if parsed_item and (parsed_item.magnet or parsed_item.ed2k):
                         if len(self._resolved_cache) > 400:
@@ -651,10 +740,10 @@ class WebSourcesPlugin:
                     if item is not None:
                         resolved_items.append(item)
         except Exception as exc:  # noqa: BLE001
-            raise ValueError(f"读取 BT影视 下载页失败：{exc}") from None
+            raise ValueError(f"读取 {adapter.label} 下载页失败：{exc}") from None
 
         if not resolved_items:
-            raise ValueError("未能从选中的 BT影视 条目中提取到有效磁力或电驴链接")
+            raise ValueError(f"未能从选中的 {adapter.label} 条目中提取到有效磁力或电驴链接（如缓存已过期请重新点开资源页）")
 
         first = resolved_items[0]
         title = first.show_title or first.release_title
@@ -674,7 +763,8 @@ class WebSourcesPlugin:
         if eff_season is not None and media_type != "movie":
             header += f" 第{eff_season}季"
 
-        lines = [header, f"来源：BT影视 {base_url}/detail/{resource_id}.html"]
+        source_url = first.detail_url or (f"{base_url}/detail/{resource_id}.html" if not is_yaml else base_url)
+        lines = [header, f"来源：{adapter.label} {source_url}"]
         urls: list[str] = []
         for it in resolved_items:
             link = it.magnet or it.ed2k
@@ -691,8 +781,8 @@ class WebSourcesPlugin:
             "source": site_id,
             "extra": {
                 "web_source": site_id,
-                "btbtla_work_id": str(resource_id),
-                "btbtla_item_ids": [it.entry_id for it in resolved_items],
+                "web_source_work_id": str(resource_id),
+                "web_source_item_ids": [it.entry_id for it in resolved_items],
                 "structured_media": {
                     "title": title,
                     "media_type": media_type,
@@ -701,7 +791,7 @@ class WebSourcesPlugin:
                     "episodes": [] if media_type == "movie" else all_eps,
                     "resolution": first.resolution,
                     "size": first.size_text if len(resolved_items) == 1 else None,
-                    "source_label": "BT影视",
+                    "source_label": adapter.label,
                 },
             },
         }
@@ -713,7 +803,7 @@ class WebSourcesPlugin:
         year: int | None = None,
         original_title: str = "",
     ) -> dict[str, Any] | None:
-        """TMDB 未命中时的免登录兜底：按严格片名一致性反查 BT影视，补全海报、剧情简介与类型。"""
+        """TMDB 未命中时的免登录兜底：仅当 btbtla 站点启用时反查补全海报、剧情简介与类型。"""
         import re
         import urllib.parse
         from difflib import SequenceMatcher
@@ -721,6 +811,12 @@ class WebSourcesPlugin:
         clean_title = (title or "").strip()
         if not clean_title:
             return None
+
+        plugin_cfg = self._effective_config()
+        bt_cfg = (plugin_cfg.get("sites") or {}).get("btbtla") or {}
+        if not bt_cfg.get("enabled", False):
+            return None
+
         cache_key = (tmdb.normalize(clean_title), year)
         now = time.monotonic()
         cached = self._meta_cache.get(cache_key)
@@ -737,7 +833,7 @@ class WebSourcesPlugin:
         for query_text in dict.fromkeys(q.strip() for q in (clean_title, original_title) if q and q.strip()):
             try:
                 url = f"{base_url}/search/{urllib.parse.quote(query_text)}"
-                html_text = self._fetcher(url, timeout=min(timeout, 8.0), use_proxy=use_proxy, cfg=root_cfg)
+                html_text = self._fetch_for_adapter(adapter, url, timeout=min(timeout, 8.0), use_proxy=use_proxy, root_cfg=root_cfg)
                 candidates = parse_search(html_text, base_url)
             except Exception as exc:  # noqa: BLE001
                 log.debug("BT影视 元数据兜底查询「%s」失败：%s", query_text, exc)

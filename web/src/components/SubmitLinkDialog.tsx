@@ -10,6 +10,7 @@ import {
   type IMediaProbeItem,
   type IMediaResource,
   type IMediaSearchItem,
+  type IMediaSearchSourceOption,
   type IMediaSourceStatus,
   type MediaSearchSource,
 } from '@/api/search';
@@ -31,24 +32,31 @@ import { cn, errorMessage } from '@/lib/utils';
 const YYSUB_URL_RE = /yysub\.(?:cc|net)\/resource\/(?:list\/)?(\d+)/i;
 const BTBTLA_DETAIL_URL_RE = /btbtla\.com\/detail\/(\d+)\.html/i;
 
-const SOURCE_OPTIONS: Array<{ value: MediaSearchSource; label: string }> = [
-  { value: 'all', label: '全部' },
-  { value: 'btbtla', label: 'BT影视' },
-  { value: 'yysub', label: 'YYSUB' },
+const FALLBACK_SOURCES: IMediaSearchSourceOption[] = [
+  { id: 'btbtla', label: 'BT影视', custom: false, enabled: true },
+  { id: 'yysub', label: 'YYSUB', custom: false, enabled: true },
 ];
 
-/** 交替合并两个来源的搜索结果，兼顾首屏曝光。 */
-function interleaveItems(a: IMediaSearchItem[], b: IMediaSearchItem[]): IMediaSearchItem[] {
+/** 轮流交替合并多个来源的搜索结果，兼顾每个来源的首屏曝光。 */
+function interleaveMany(lists: IMediaSearchItem[][]): IMediaSearchItem[] {
   const out: IMediaSearchItem[] = [];
-  const maxLen = Math.max(a.length, b.length);
+  const maxLen = lists.reduce((mx, arr) => Math.max(mx, arr.length), 0);
   for (let i = 0; i < maxLen; i += 1) {
-    if (i < a.length) out.push(a[i]);
-    if (i < b.length) out.push(b[i]);
+    for (const arr of lists) {
+      if (i < arr.length) out.push(arr[i]);
+    }
   }
   return out;
 }
 
-function SourceTag({ source }: { source: ConcreteMediaSource }) {
+function resolveSourceLabel(source: string, labelMap: Record<string, string>): string {
+  if (labelMap[source]) return labelMap[source];
+  if (source === 'yysub') return 'YYSUB';
+  if (source === 'btbtla') return 'BT影视';
+  return source;
+}
+
+function SourceTag({ source, labelMap }: { source: ConcreteMediaSource; labelMap: Record<string, string> }) {
   return (
     <span
       className={cn(
@@ -58,7 +66,7 @@ function SourceTag({ source }: { source: ConcreteMediaSource }) {
           : 'bg-secondary text-foreground/85 ring-1 ring-border',
       )}
     >
-      {source === 'yysub' ? 'YYSUB' : 'BT影视'}
+      {resolveSourceLabel(source, labelMap)}
     </span>
   );
 }
@@ -76,7 +84,7 @@ interface SubmitLinkDialogProps {
   onSubmitted?: (task: ITaskDetail) => void;
 }
 
-/** 网页端统一「聚合搜片 + 粘贴链接」弹窗：BT影视 / YYSUB 同构选版本直通 115 转存，无需审片。 */
+/** 网页端统一「聚合搜片 + 粘贴链接」弹窗：支持所有已启用资源站（含自定义 YAML）同构选版本直通 115 转存。 */
 export function SubmitLinkDialog({
   open,
   onOpenChange,
@@ -100,6 +108,8 @@ export function SubmitLinkDialog({
   const resolvedInitialTab: 'search' | 'paste' = initialTab === 'paste' ? 'paste' : 'search';
   const resolvedInitialSource: MediaSearchSource = initialSource ?? (initialTab === 'yysub' ? 'yysub' : 'all');
 
+  const [availableSources, setAvailableSources] = useState<IMediaSearchSourceOption[]>(FALLBACK_SOURCES);
+  const [sourcesLoaded, setSourcesLoaded] = useState(false);
   const [tab, setTab] = useState<'search' | 'paste'>(resolvedInitialTab);
   const [source, setSource] = useState<MediaSearchSource>(resolvedInitialSource);
   const [text, setText] = useState('');
@@ -121,6 +131,40 @@ export function SubmitLinkDialog({
   const [probeProgress, setProbeProgress] = useState<{ done: number; total: number } | null>(null);
   const [probeMap, setProbeMap] = useState<Record<string, IMediaProbeItem>>({});
   const probeRunRef = useRef(0);
+
+  // 打开弹窗时刷新可用搜索源（含最新保存的自定义 YAML 资源站）
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    mediaSearchApi.sources()
+      .then((res) => {
+        if (!alive) return;
+        const list = Array.isArray(res.sources) && res.sources.length > 0 ? res.sources : FALLBACK_SOURCES;
+        setAvailableSources(list);
+        if (resolvedInitialTab === 'search' && initialQuery.trim()) {
+          setPendingSources(resolvedInitialSource === 'all' ? list.map((s) => s.id) : [resolvedInitialSource]);
+        }
+        setSourcesLoaded(true);
+      })
+      .catch(() => {
+        if (alive) setSourcesLoaded(true);
+      });
+    return () => { alive = false; };
+  }, [open, resolvedInitialTab, resolvedInitialSource, initialQuery]);
+
+  const sourceLabelMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const s of availableSources) map[s.id] = s.label;
+    return map;
+  }, [availableSources]);
+
+  const sourceOptions = useMemo(
+    () => [
+      { value: 'all', label: '全部' },
+      ...availableSources.map((s) => ({ value: s.id, label: s.label })),
+    ],
+    [availableSources],
+  );
 
   // 同步手机侧滑手势返回：通过共享历史栈协调器登记，关闭详情抽屉紧接打开搜片时直接复用栈顶
   useEffect(() => {
@@ -156,8 +200,12 @@ export function SubmitLinkDialog({
     }
   };
 
-  /** 分源并发检索：all 模式下 BT影视 与 YYSUB 各自独立请求，谁先回来谁立刻上屏，不被慢源卡死整屏。 */
-  const executeProgressiveSearch = (q: string, targetSource: MediaSearchSource) => {
+  /** 分源并发检索：all 模式下每个已启用资源站各自独立请求，谁先回来谁立刻上屏，不被慢源卡死整屏。 */
+  const executeProgressiveSearch = (
+    q: string,
+    targetSource: MediaSearchSource,
+    sourcesList: IMediaSearchSourceOption[] = availableSources,
+  ) => {
     const seq = ++searchSeqRef.current;
     setSearching(true);
     setResource(null);
@@ -166,7 +214,9 @@ export function SubmitLinkDialog({
     setResults(null);
     setSourceNotes({});
 
-    const targets: ConcreteMediaSource[] = targetSource === 'all' ? ['btbtla', 'yysub'] : [targetSource];
+    const targets: ConcreteMediaSource[] = targetSource === 'all'
+      ? (sourcesList.length > 0 ? sourcesList.map((s) => s.id) : ['btbtla', 'yysub'])
+      : [targetSource];
     setPendingSources(targets);
     const itemsBySrc: Record<string, IMediaSearchItem[]> = {};
     const notesBySrc: Record<string, IMediaSourceStatus> = {};
@@ -179,7 +229,7 @@ export function SubmitLinkDialog({
       remaining -= 1;
 
       const merged = targetSource === 'all'
-        ? interleaveItems(itemsBySrc.btbtla ?? [], itemsBySrc.yysub ?? [])
+        ? interleaveMany(targets.map((id) => itemsBySrc[id] ?? []))
         : (itemsBySrc[srcKey] ?? []);
       setResults(merged);
       setSourceNotes({ ...notesBySrc });
@@ -238,18 +288,25 @@ export function SubmitLinkDialog({
       setResults(null);
       setSourceNotes({});
       setSearching(true);
-      setPendingSources(resolvedInitialSource === 'all' ? ['btbtla', 'yysub'] : [resolvedInitialSource]);
+      setPendingSources(
+        resolvedInitialSource === 'all'
+          ? availableSources.map((s) => s.id)
+          : [resolvedInitialSource],
+      );
     }
   } else if (!open && syncKey !== '') {
     setSyncKey('');
+    setSourcesLoaded(false);
   }
 
   useEffect(() => {
-    if (!open || resolvedInitialTab !== 'search') return;
+    if (!open || resolvedInitialTab !== 'search' || !sourcesLoaded) return;
     const trimmed = initialQuery.trim();
     if (!trimmed) return;
     const seq = ++searchSeqRef.current;
-    const targets: ConcreteMediaSource[] = resolvedInitialSource === 'all' ? ['btbtla', 'yysub'] : [resolvedInitialSource];
+    const targets: ConcreteMediaSource[] = resolvedInitialSource === 'all'
+      ? (availableSources.length > 0 ? availableSources.map((s) => s.id) : ['btbtla', 'yysub'])
+      : [resolvedInitialSource];
     const itemsBySrc: Record<string, IMediaSearchItem[]> = {};
     const notesBySrc: Record<string, IMediaSourceStatus> = {};
     let remaining = targets.length;
@@ -260,7 +317,7 @@ export function SubmitLinkDialog({
       notesBySrc[srcKey] = status;
       remaining -= 1;
       const merged = resolvedInitialSource === 'all'
-        ? interleaveItems(itemsBySrc.btbtla ?? [], itemsBySrc.yysub ?? [])
+        ? interleaveMany(targets.map((id) => itemsBySrc[id] ?? []))
         : (itemsBySrc[srcKey] ?? []);
       setResults(merged);
       setSourceNotes({ ...notesBySrc });
@@ -279,7 +336,7 @@ export function SubmitLinkDialog({
         });
     }
     return () => { searchSeqRef.current += 1; };
-  }, [open, resolvedInitialTab, resolvedInitialSource, initialQuery]);
+  }, [open, resolvedInitialTab, resolvedInitialSource, initialQuery, sourcesLoaded, availableSources]);
 
   const visibleItems = useMemo(() => {
     if (!resource) return [];
@@ -630,7 +687,7 @@ export function SubmitLinkDialog({
                 {/* 统一来源切换胶囊 */}
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex flex-wrap gap-1.5">
-                    {SOURCE_OPTIONS.map((opt) => {
+                    {sourceOptions.map((opt) => {
                       const active = source === opt.value;
                       const st = opt.value !== 'all' ? sourceNotes[opt.value] : undefined;
                       return (
@@ -701,7 +758,7 @@ export function SubmitLinkDialog({
                         <div className="flex items-center gap-1.5 rounded-lg bg-primary/10 px-2.5 py-1.5 text-[11.5px] text-primary-ink">
                           <LoaderCircle className="size-3.5 animate-spin shrink-0" />
                           <span>
-                            正在继续加载 {pendingSources.map((k) => (k === 'yysub' ? 'YYSUB' : 'BT影视')).join('、')}…
+                            正在继续加载 {pendingSources.map((k) => resolveSourceLabel(k, sourceLabelMap)).join('、')}…
                           </span>
                         </div>
                       ) : null}
@@ -732,7 +789,7 @@ export function SubmitLinkDialog({
                                   <span className="ml-1.5 font-mono text-xs text-muted-foreground">({item.year})</span>
                                 ) : null}
                               </div>
-                              <SourceTag source={item.source} />
+                              <SourceTag source={item.source} labelMap={sourceLabelMap} />
                             </div>
                             {item.original_title ? (
                               <p className="truncate text-xs text-muted-foreground">{item.original_title}</p>
@@ -758,7 +815,7 @@ export function SubmitLinkDialog({
                 </div>
               </>
             ) : (
-              /* 第二步：两家完全统一的选版本 / 选集页 */
+              /* 第二步：全源统一的选版本 / 选集页 */
               <>
                 <div className="shrink-0 space-y-2">
                   {/* 第一行：返回 + 完整片名与来源徽标（不再被右侧按钮挤成单字） */}
@@ -786,7 +843,7 @@ export function SubmitLinkDialog({
                         {resource.year ? (
                           <span className="shrink-0 font-mono text-xs text-muted-foreground">({resource.year})</span>
                         ) : null}
-                        <SourceTag source={resource.source} />
+                        <SourceTag source={resource.source} labelMap={sourceLabelMap} />
                       </div>
                       {resource.status_text ? (
                         <p className="mt-0.5 text-[11.5px] text-muted-foreground">{resource.status_text}</p>

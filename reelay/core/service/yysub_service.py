@@ -273,40 +273,77 @@ class YysubMixin(ServiceBase):
             return await asyncio.to_thread(_invoke)
         raise ValueError("网页资源源扩展未就绪")
 
+    async def _searchable_web_sites(self) -> list[dict[str, Any]]:
+        try:
+            raw = await self._call_plugin_capability("list_searchable_web_sources")
+            return list(raw or [])
+        except Exception:  # noqa: BLE001
+            return []
+
+    async def media_sources(self) -> list[dict[str, Any]]:
+        """返回当前可用于聚合搜片的来源列表（已启用的内置/自定义 YAML 资源站 + 已配置或启用的 YYSUB）。"""
+        web_sites = await self._searchable_web_sites()
+        sources: list[dict[str, Any]] = [
+            {
+                "id": str(s["id"]),
+                "label": str(s.get("label") or s["id"]),
+                "custom": bool(s.get("custom")),
+                "enabled": True,
+            }
+            for s in web_sites
+            if s.get("enabled")
+        ]
+        yy_cfg = self._yysub_cfg()
+        yy_ready = bool((secret_store.get("yysub_cookie") or "").strip()) or bool(yy_cfg.get("enabled"))
+        if yy_ready or not sources:
+            sources.append({"id": "yysub", "label": "YYSUB", "custom": False, "enabled": yy_ready})
+        return sources
+
     async def media_search(self, query: str, *, source: str = "all") -> dict[str, Any]:
-        """统一聚合搜片：支持全部 / BT影视 / YYSUB，返回完全同构的影视列表与各源状态。"""
+        """统一聚合搜片：支持全部 / 任意已注册可搜索网页资源站（含自定义 YAML）/ YYSUB。"""
         q = (query or "").strip()
         src = (source or "all").strip().lower()
-        if src not in ("all", "btbtla", "yysub"):
-            raise ValueError("不支持的搜索来源")
+
+        web_sites = await self._searchable_web_sites()
+        web_by_id = {str(s["id"]).lower(): s for s in web_sites}
+        if src != "all" and src != "yysub" and src not in web_by_id:
+            raise ValueError(f"不支持的搜索来源：{src}")
         if not q:
             return {"items": [], "sources": {}}
+
+        if src == "all":
+            enabled_web = [str(s["id"]).lower() for s in web_sites if s.get("enabled")]
+            yy_cfg = self._yysub_cfg()
+            include_yy = bool((secret_store.get("yysub_cookie") or "").strip()) or bool(yy_cfg.get("enabled"))
+            target_ids = list(enabled_web)
+            if include_yy or not target_ids:
+                target_ids.append("yysub")
+        else:
+            target_ids = [src]
 
         # 5 分钟短时缓存，避免返回/切换来源反复等待外网响应
         cache_dict = getattr(self, "_media_search_cache", None)
         if cache_dict is None:
             cache_dict = {}
             self._media_search_cache = cache_dict
-        cache_key = (src, q.lower())
+        cache_key = (src, tuple(target_ids), q.lower())
         now_mono = time.monotonic()
         cached = cache_dict.get(cache_key)
         if cached and now_mono - cached[0] < 300.0:
             return cached[1]
 
-        wanted_bt = src in ("all", "btbtla")
-        wanted_yy = src in ("all", "yysub")
-
-        async def search_bt() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        async def search_web(site_id: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+            label = str((web_by_id.get(site_id) or {}).get("label") or site_id)
             try:
                 found = await asyncio.wait_for(
-                    self._call_plugin_capability("search_web_source", "btbtla", q),
+                    self._call_plugin_capability("search_web_source", site_id, q),
                     timeout=9.0,
                 )
                 return list(found or []), {"ok": True, "count": len(found or []), "note": ""}
             except TimeoutError:
-                return [], {"ok": False, "count": 0, "note": "BT影视响应超时"}
+                return [], {"ok": False, "count": 0, "note": f"{label}响应超时"}
             except Exception as exc:  # noqa: BLE001
-                return [], {"ok": False, "count": 0, "note": f"BT影视查询失败：{exc}"}
+                return [], {"ok": False, "count": 0, "note": f"{label}查询失败：{exc}"}
 
         async def search_yy() -> tuple[list[dict[str, Any]], dict[str, Any]]:
             if not (secret_store.get("yysub_cookie") or "").strip():
@@ -336,11 +373,10 @@ class YysubMixin(ServiceBase):
             except Exception as exc:  # noqa: BLE001
                 return [], {"ok": False, "count": 0, "note": str(exc)}
 
-        tasks = []
-        if wanted_bt:
-            tasks.append(("btbtla", search_bt()))
-        if wanted_yy:
-            tasks.append(("yysub", search_yy()))
+        tasks = [
+            (tid, search_yy() if tid == "yysub" else search_web(tid))
+            for tid in target_ids
+        ]
         results = await asyncio.gather(*(coro for _, coro in tasks))
 
         by_src: dict[str, list[dict[str, Any]]] = {}
@@ -349,17 +385,15 @@ class YysubMixin(ServiceBase):
             by_src[name] = items
             sources_meta[name] = meta
 
-        # 全部模式下交替混排，兼顾两个来源的首屏曝光
+        # 全部模式下按来源轮流混排，兼顾每个启用的来源的首屏曝光
         merged: list[dict[str, Any]] = []
         if src == "all":
-            bt_list = by_src.get("btbtla") or []
-            yy_list = by_src.get("yysub") or []
-            max_len = max(len(bt_list), len(yy_list))
+            lists = [by_src.get(tid) or [] for tid in target_ids]
+            max_len = max((len(lst) for lst in lists), default=0)
             for i in range(max_len):
-                if i < len(bt_list):
-                    merged.append(bt_list[i])
-                if i < len(yy_list):
-                    merged.append(yy_list[i])
+                for lst in lists:
+                    if i < len(lst):
+                        merged.append(lst[i])
         else:
             merged = by_src.get(src) or []
 
@@ -388,13 +422,6 @@ class YysubMixin(ServiceBase):
         cached = res_cache.get(cache_key)
         if cached and now_mono - cached[0] < 300.0:
             return cached[1]
-
-        if src == "btbtla":
-            out = dict(await self._call_plugin_capability("web_source_resource", "btbtla", clean_id))
-            if len(res_cache) > 128:
-                res_cache.clear()
-            res_cache[cache_key] = (now_mono, out)
-            return out
 
         if src == "yysub":
             res = await self.yysub_resource(clean_id)
@@ -441,7 +468,15 @@ class YysubMixin(ServiceBase):
             res_cache[cache_key] = (now_mono, out)
             return out
 
-        raise ValueError("不支持的资源来源")
+        web_ids = {str(s["id"]).lower() for s in await self._searchable_web_sites()}
+        if src in web_ids:
+            out = dict(await self._call_plugin_capability("web_source_resource", src, clean_id))
+            if len(res_cache) > 128:
+                res_cache.clear()
+            res_cache[cache_key] = (now_mono, out)
+            return out
+
+        raise ValueError(f"不支持的资源来源：{src}")
 
     async def media_submit(
         self,
@@ -453,7 +488,7 @@ class YysubMixin(ServiceBase):
         season: int | None = None,
         replace_task_id: str | None = None,
     ) -> dict[str, Any]:
-        """双源统一提交：解析选中条目的磁力/电驴并跳过审片直接进入 115 转存队列。"""
+        """多源统一提交：解析选中条目的磁力/电驴并跳过审片直接进入 115 转存队列。"""
         src = (source or "").strip().lower()
         if src == "yysub":
             return await self.yysub_submit(
@@ -464,12 +499,13 @@ class YysubMixin(ServiceBase):
                 replace_task_id=replace_task_id,
             )
 
-        if src != "btbtla":
-            raise ValueError("不支持的资源来源")
+        web_ids = {str(s["id"]).lower() for s in await self._searchable_web_sites()}
+        if src not in web_ids:
+            raise ValueError(f"不支持的资源来源：{src}")
 
         payload = await self._call_plugin_capability(
             "resolve_web_source_items",
-            "btbtla",
+            src,
             resource_id,
             item_ids,
             season=season,
@@ -491,6 +527,8 @@ class YysubMixin(ServiceBase):
         item_ids: list[str],
     ) -> dict[str, Any]:
         """通过公共 BT Tracker 批量检测候选磁力的公网做种数（不请求 115，零风控风险）。"""
+        import concurrent.futures
+
         from .. import tracker_probe
 
         src = (source or "").strip().lower()
@@ -499,31 +537,36 @@ class YysubMixin(ServiceBase):
             return {"results": {}, "trackers_ok": 0}
 
         item_to_hash: dict[str, str] = {}
-        if src == "btbtla":
-            raw_map = await self._call_plugin_capability("probe_web_source_hashes", "btbtla", wanted)
-            for tid, magnet in (raw_map or {}).items():
-                h = tracker_probe.extract_infohash(str(magnet or ""))
-                if h:
-                    item_to_hash[str(tid)] = h
-        elif src == "yysub":
+        if src == "yysub":
             client = self._yysub_client()
+            cfg = self.pipeline.cfg
+
+            def _fetch_yy_one(tid: str) -> tuple[str, str]:
+                with self.pipeline.scope(cfg):
+                    try:
+                        link = client.fetch_link(tid, way=LINK_WAY_MAGNET, rid=resource_id or None)
+                        return tid, tracker_probe.extract_infohash(link) or ""
+                    except Exception:  # noqa: BLE001
+                        return tid, ""
 
             def _fetch_yy_hashes() -> dict[str, str]:
                 found: dict[str, str] = {}
-                with self.pipeline.scope():
-                    for tid in wanted[:8]:
-                        try:
-                            link = client.fetch_link(tid, way=LINK_WAY_MAGNET, rid=resource_id or None)
-                            h = tracker_probe.extract_infohash(link)
-                            if h:
-                                found[tid] = h
-                        except Exception:  # noqa: BLE001
-                            continue
+                with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(wanted))) as pool:
+                    for tid, h in pool.map(_fetch_yy_one, wanted):
+                        if h:
+                            found[tid] = h
                 return found
 
             item_to_hash = await asyncio.to_thread(_fetch_yy_hashes)
         else:
-            raise ValueError("不支持的资源来源")
+            web_ids = {str(s["id"]).lower() for s in await self._searchable_web_sites()}
+            if src not in web_ids:
+                raise ValueError(f"不支持的资源来源：{src}")
+            raw_map = await self._call_plugin_capability("probe_web_source_hashes", src, wanted)
+            for tid, magnet in (raw_map or {}).items():
+                h = tracker_probe.extract_infohash(str(magnet or ""))
+                if h:
+                    item_to_hash[str(tid)] = h
 
         if not item_to_hash:
             return {"results": {}, "trackers_ok": 0}
