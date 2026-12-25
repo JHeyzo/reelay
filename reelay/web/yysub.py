@@ -16,6 +16,7 @@ class YysubSubmitPayload(BaseModel):
     item_ids: list[str] = Field(default_factory=list)
     save_dir_alias: str | None = None
     season: int | None = None
+    replace_task_id: str | None = None
 
 
 class MediaSubmitPayload(BaseModel):
@@ -24,6 +25,7 @@ class MediaSubmitPayload(BaseModel):
     item_ids: list[str] = Field(default_factory=list)
     save_dir_alias: str | None = None
     season: int | None = None
+    replace_task_id: str | None = None
 
 
 def router(service) -> APIRouter:
@@ -56,6 +58,7 @@ def router(service) -> APIRouter:
             payload.item_ids,
             save_dir_alias=payload.save_dir_alias,
             season=payload.season,
+            replace_task_id=payload.replace_task_id,
         )
 
     @api.post("/api/yysub/poll-now")
@@ -81,6 +84,7 @@ def router(service) -> APIRouter:
             payload.item_ids,
             save_dir_alias=payload.save_dir_alias,
             season=payload.season,
+            replace_task_id=payload.replace_task_id,
         )
 
     @api.post("/api/search/probe")

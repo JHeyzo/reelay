@@ -77,7 +77,7 @@ export const mediaSearchApi = {
     source: ConcreteMediaSource,
     id: string,
     itemIds: string[],
-    options?: { saveDirAlias?: string; season?: number | null },
+    options?: { saveDirAlias?: string; season?: number | null; replaceTaskId?: string },
   ) =>
     post<ITaskDetail>('search/submit', {
       source,
@@ -85,5 +85,6 @@ export const mediaSearchApi = {
       item_ids: itemIds,
       save_dir_alias: options?.saveDirAlias || null,
       season: options?.season ?? null,
+      replace_task_id: options?.replaceTaskId || null,
     }),
 };

@@ -7,12 +7,18 @@ export interface SubmitDialogOwnedEpisodes {
   pairs: Array<[number | null, number]>;
 }
 
+export interface SubmitDialogReplaceTask {
+  taskId: string;
+  title: string;
+}
+
 export interface SubmitDialogRequest {
   tab?: 'search' | 'paste' | 'yysub';
   source?: MediaSearchSource;
   query?: string;
   originalTitle?: string;
   ownedEpisodes?: SubmitDialogOwnedEpisodes;
+  replaceTask?: SubmitDialogReplaceTask;
 }
 
 type Listener = (req: SubmitDialogRequest) => void;

@@ -255,6 +255,7 @@ export function InboxCard({ item, dirs, dirPaths, selected, busy, onToggle, onOp
               source: 'all',
               query: item.title!.trim(),
               originalTitle: item.original_title?.trim() || undefined,
+              replaceTask: { taskId: item.task_id, title: item.title!.trim() },
             })}
             title="按片名在 BT影视 / YYSUB 重新搜索其他版本，选好直通 115"
             aria-label="换源重搜"

@@ -251,6 +251,79 @@ class TestYamlWebSources(unittest.TestCase):
         self.assertEqual(tracker_probe.classify_liveness(0, 2), "cold")
         self.assertEqual(tracker_probe.classify_liveness(0, 0), "unknown")
 
+    def test_supersede_task_closes_old_task_across_states(self):
+        import asyncio
+        from reelay.core.contracts import PipelineContext, RawMessage, TaskState
+        from reelay.core.service.tasks import TaskOpsMixin
+
+        class _FakeStore:
+            def __init__(self, tasks: dict[str, PipelineContext]):
+                self.tasks = tasks
+
+            def get_task(self, task_id: str) -> PipelineContext | None:
+                return self.tasks.get(task_id)
+
+        class _FakeService(TaskOpsMixin):
+            def __init__(self, tasks: dict[str, PipelineContext]):
+                self.store = _FakeStore(tasks)
+                self.recorded: list[tuple] = []
+
+            def _require_context(self, task_id: str) -> PipelineContext:
+                ctx = self.store.get_task(task_id)
+                assert ctx is not None
+                return ctx
+
+            def _update(self, ctx: PipelineContext, *, expected: TaskState, reset_retries: bool = False) -> None:
+                self.store.tasks[ctx.task_id] = ctx
+
+            def _record(self, *args, **kwargs) -> None:
+                self.recorded.append((args, kwargs))
+
+        def _make_ctx(tid: str, state: TaskState, storage: dict | None = None) -> PipelineContext:
+            ctx = PipelineContext(raw=RawMessage(source="demo", msg_id=f"m-{tid}", text="demo"))
+            ctx.task_id = tid
+            ctx.state = state
+            if storage:
+                ctx.ns("storage").update(storage)
+            return ctx
+
+        tasks = {
+            "t-receiving": _make_ctx(
+                "t-receiving",
+                TaskState.NEED_MANUAL,
+                {"phase": "receiving", "manifest": [{"name": "a.mkv"}]},
+            ),
+            "t-pending": _make_ctx("t-pending", TaskState.PENDING_APPROVAL),
+            "t-failed": _make_ctx("t-failed", TaskState.FAILED),
+            "t-landed": _make_ctx(
+                "t-landed",
+                TaskState.NEED_MANUAL,
+                {"phase": "stored", "landed": [{"id": "1"}]},
+            ),
+        }
+        svc = _FakeService(tasks)
+
+        async def _run():
+            # 1) 卡在云下载/核验中的旧任务 -> 触发 abandon_transfer，立刻转 QUEUED 移出审片队列并标记 abandon
+            self.assertTrue(await svc.supersede_task("t-receiving", new_task_id="t-new-1"))
+            self.assertEqual(tasks["t-receiving"].state, TaskState.QUEUED)
+            self.assertTrue(tasks["t-receiving"].ns("storage").get("abandon"))
+
+            # 2) 待审批旧任务 -> 直接 SKIPPED，且不记负面偏好样本
+            self.assertTrue(await svc.supersede_task("t-pending", new_task_id="t-new-2"))
+            self.assertEqual(tasks["t-pending"].state, TaskState.SKIPPED)
+            self.assertEqual(svc.recorded, [])
+
+            # 3) 失败旧任务 -> 直接 SKIPPED
+            self.assertTrue(await svc.supersede_task("t-failed", new_task_id="t-new-3"))
+            self.assertEqual(tasks["t-failed"].state, TaskState.SKIPPED)
+
+            # 4) 已落地文件的旧任务 -> 不静默丢弃，返回 False
+            self.assertFalse(await svc.supersede_task("t-landed", new_task_id="t-new-4"))
+            self.assertEqual(tasks["t-landed"].state, TaskState.NEED_MANUAL)
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

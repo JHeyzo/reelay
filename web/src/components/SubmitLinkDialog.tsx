@@ -24,7 +24,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { refreshDashboard } from '@/hooks/useDashboard';
 import { compactEpisodes } from '@/lib/format';
 import { registerHistoryOverlay } from '@/lib/historyOverlay';
-import type { SubmitDialogOwnedEpisodes } from '@/lib/submitDialog';
+import type { SubmitDialogOwnedEpisodes, SubmitDialogReplaceTask } from '@/lib/submitDialog';
 import type { ITaskDetail } from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
 
@@ -72,6 +72,7 @@ interface SubmitLinkDialogProps {
   initialQuery?: string;
   originalTitle?: string;
   ownedEpisodes?: SubmitDialogOwnedEpisodes;
+  replaceTask?: SubmitDialogReplaceTask;
   onSubmitted?: (task: ITaskDetail) => void;
 }
 
@@ -85,6 +86,7 @@ export function SubmitLinkDialog({
   initialQuery = '',
   originalTitle = '',
   ownedEpisodes,
+  replaceTask,
   onSubmitted,
 }: SubmitLinkDialogProps) {
   const navigate = useNavigate();
@@ -408,11 +410,14 @@ export function SubmitLinkDialog({
 
     setBusy(true);
     try {
-      const task = await taskApi.submit(trimmed, dir || undefined);
+      const task = await taskApi.submit(trimmed, dir || undefined, replaceTask?.taskId);
+      const title = task.context.parsed?.title || '链接';
       toast.success(
-        task.state === 'pending_approval'
-          ? `已提交「${task.context.parsed?.title || '链接'}」，请在审片页确认`
-          : `已提交「${task.context.parsed?.title || '链接'}」`,
+        replaceTask
+          ? `已提交新源「${title}」，旧任务已自动关闭`
+          : task.state === 'pending_approval'
+            ? `已提交「${title}」，请在审片页确认`
+            : `已提交「${title}」`,
       );
       setText('');
       setDir('');
@@ -434,8 +439,14 @@ export function SubmitLinkDialog({
       const task = await mediaSearchApi.submit(resource.source, resource.id, itemIds, {
         saveDirAlias: dir || undefined,
         season,
+        replaceTaskId: replaceTask?.taskId,
       });
-      toast.success(`已直接加入 115 转存队列「${task.context.parsed?.title || resource.title}」（共 ${itemIds.length} 条），无需审片`);
+      const title = task.context.parsed?.title || resource.title;
+      toast.success(
+        replaceTask
+          ? `已换源加入 115 队列「${title}」（共 ${itemIds.length} 条），旧任务已自动关闭`
+          : `已直接加入 115 转存队列「${title}」（共 ${itemIds.length} 条），无需审片`,
+      );
       setPicked(new Set());
       setDir('');
       void refreshDashboard();
@@ -462,7 +473,7 @@ export function SubmitLinkDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             {tab === 'search' ? <Search className="size-4 text-primary-ink" /> : <Link2 className="size-4 text-primary-ink" />}
-            {tab === 'search' ? '聚合搜片 · 直存 115' : '粘贴资源链接'}
+            {tab === 'search' ? (replaceTask ? '换源重搜 · 直存 115' : '聚合搜片 · 直存 115') : '粘贴资源链接'}
           </DialogTitle>
           <DialogDescription>
             {tab === 'search'
@@ -482,6 +493,13 @@ export function SubmitLinkDialog({
               粘贴链接
             </TabsTrigger>
           </TabsList>
+
+          {replaceTask ? (
+            <div className="mt-2.5 rounded-lg border border-primary/25 bg-primary/8 px-3 py-2 text-xs leading-5 text-foreground/90">
+              <span className="font-semibold text-primary-ink">换源重搜</span>
+              <span className="text-muted-foreground"> · 《{replaceTask.title}》选好新源提交后，将自动关闭原审片任务并清理旧暂存。</span>
+            </div>
+          ) : null}
 
           {ownedEpisodes && ownedSummary ? (
             <div className="mt-2.5 rounded-lg border border-primary/25 bg-primary/8 px-3 py-2 text-xs leading-5 text-foreground/90">

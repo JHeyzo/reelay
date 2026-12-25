@@ -33,6 +33,7 @@ class SubmitPayload(BaseModel):
     text: str = ""
     urls: list[str] = Field(default_factory=list)
     save_dir_alias: str | None = None
+    replace_task_id: str | None = None
 
 
 def router(service) -> APIRouter:
@@ -49,6 +50,7 @@ def router(service) -> APIRouter:
             payload.text,
             urls=payload.urls,
             save_dir_alias=payload.save_dir_alias,
+            replace_task_id=payload.replace_task_id,
         )
 
     @api.post("/api/tasks/batch")

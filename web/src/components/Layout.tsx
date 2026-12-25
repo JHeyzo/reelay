@@ -552,6 +552,7 @@ export const Layout = () => {
         initialQuery={submitReq.query ?? ''}
         originalTitle={submitReq.originalTitle}
         ownedEpisodes={submitReq.ownedEpisodes}
+        replaceTask={submitReq.replaceTask}
       />
       <Toaster
         position={pullEnabled ? 'top-center' : 'bottom-right'}

@@ -539,6 +539,7 @@ export function MobileSwipeDeck({
                         source: 'all',
                         query: searchTitle,
                         originalTitle: originalTitle || undefined,
+                        replaceTask: { taskId: item.task_id, title: searchTitle },
                       })}
                       className="press flex h-10 items-center justify-center gap-1 rounded-xl bg-secondary px-2 text-[13px] font-medium text-foreground hover:bg-accent disabled:opacity-40"
                     >

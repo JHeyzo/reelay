@@ -134,6 +134,7 @@ class YysubMixin(ServiceBase):
         *,
         save_dir_alias: str | None = None,
         season: int | None = None,
+        replace_task_id: str | None = None,
     ) -> dict[str, Any]:
         clean_rid = extract_rid(rid)
         if not clean_rid:
@@ -221,6 +222,7 @@ class YysubMixin(ServiceBase):
                 "structured_media": structured_media,
             },
             auto_approve=True,
+            replace_task_id=replace_task_id,
         )
 
         # 记入已见条目，避免后台巡检重复投递同一批集数
@@ -449,6 +451,7 @@ class YysubMixin(ServiceBase):
         *,
         save_dir_alias: str | None = None,
         season: int | None = None,
+        replace_task_id: str | None = None,
     ) -> dict[str, Any]:
         """双源统一提交：解析选中条目的磁力/电驴并跳过审片直接进入 115 转存队列。"""
         src = (source or "").strip().lower()
@@ -458,6 +461,7 @@ class YysubMixin(ServiceBase):
                 item_ids,
                 save_dir_alias=save_dir_alias,
                 season=season,
+                replace_task_id=replace_task_id,
             )
 
         if src != "btbtla":
@@ -477,6 +481,7 @@ class YysubMixin(ServiceBase):
             source=payload["source"],
             extra=payload["extra"],
             auto_approve=True,
+            replace_task_id=replace_task_id,
         )
 
     async def media_probe(

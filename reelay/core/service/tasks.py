@@ -455,7 +455,7 @@ class TaskOpsMixin(ServiceBase):
         ctx.log("管理端选择按已到的文件继续，只读核验后整理，不补转存没到的文件")
         self._update(ctx, expected=TaskState.NEED_MANUAL)
 
-    async def abandon_transfer(self, task_id: str) -> None:
+    async def abandon_transfer(self, task_id: str, *, reason: str | None = None) -> None:
         """取消这次转存任务：停止云下载并将暂存目录（进 115 回收站）清理后忽略任务。由 Worker 执行并读回确认。"""
         ctx = self._require_context(task_id)
         storage = ctx.ns("storage")
@@ -469,8 +469,48 @@ class TaskOpsMixin(ServiceBase):
         storage.pop("auto_recheck_run", None)
         storage["abandon"] = True
         ctx.state = TaskState.QUEUED
-        ctx.log("管理端选择取消任务：停止云下载并清理暂存目录")
+        ctx.log(reason or "管理端选择取消任务：停止云下载并清理暂存目录")
         self._update(ctx, expected=prev_state)
+
+    async def supersede_task(self, old_task_id: str, *, new_task_id: str | None = None) -> bool:
+        """换源重搜提交新源后自动关闭旧任务：
+        - 正在 115 云下载/核验中的旧任务触发 abandon_transfer（停云下载、清暂存并立即移出审片队列）；
+        - 待审批旧任务直接置为 SKIPPED 且不记负面偏好样本（用户仍想看这部作品，只是换了源）；
+        - 失败或未落地的待人工旧任务直接置为 SKIPPED；
+        - 已落地文件（landed）不静默丢弃，返回 False。
+        """
+        old_id = (old_task_id or "").strip()
+        if not old_id or old_id == new_task_id:
+            return False
+        ctx = self.store.get_task(old_id)
+        if not ctx or ctx.state in (TaskState.DONE, TaskState.SKIPPED):
+            return False
+        storage = ctx.ns("storage")
+        note = f"已换源重搜，由新任务 {new_task_id} 接替" if new_task_id else "已换源重搜，旧任务已自动关闭"
+
+        if (
+            storage.get("phase") == "receiving"
+            and storage.get("manifest")
+            and ctx.state in (TaskState.NEED_MANUAL, TaskState.QUEUED)
+            and not storage.get("abandon")
+        ):
+            await self.abandon_transfer(old_id, reason=f"{note}：停止旧云下载并清理暂存目录")
+            return True
+
+        if ctx.state == TaskState.PENDING_APPROVAL:
+            ctx.state = TaskState.SKIPPED
+            ctx.log(note)
+            self._update(ctx, expected=TaskState.PENDING_APPROVAL)
+            return True
+
+        if ctx.state in (TaskState.FAILED, TaskState.NEED_MANUAL) and not storage.get("landed"):
+            previous = ctx.state
+            ctx.state = TaskState.SKIPPED
+            ctx.log(note)
+            self._update(ctx, expected=previous)
+            return True
+
+        return False
 
     async def reconcile_transfer(self, task_id: str) -> None:
         ctx = self._require_unknown_transfer(task_id)
@@ -563,6 +603,7 @@ class TaskOpsMixin(ServiceBase):
         source: str = "手动提交",
         extra: dict[str, Any] | None = None,
         auto_approve: bool = False,
+        replace_task_id: str | None = None,
     ) -> dict[str, Any]:
         """网页端提交包含 115 分享 / 电驴 / 磁力链接的消息。
 
@@ -645,6 +686,11 @@ class TaskOpsMixin(ServiceBase):
                 fresh.ns("library")["preview"] = self.pipeline.display_target(self.pipeline.target_preview(fresh))
                 fresh.log("手动提交：保留在待确认列表供人工决定")
                 self.store.save_task(fresh)
+        if replace_task_id and replace_task_id.strip():
+            try:
+                await self.supersede_task(replace_task_id.strip(), new_task_id=ctx.task_id)
+            except Exception as exc:  # noqa: BLE001 - 旧任务已变态或已删除时不影响新源入队
+                log.warning("换源重搜自动关闭旧任务 %s 失败：%s", replace_task_id, exc)
         return self.get_task(ctx.task_id)
 
     async def _resolve_web_source_url(self, text: str, urls: list[str]) -> tuple[str, list[str]] | None:

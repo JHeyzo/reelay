@@ -32,8 +32,12 @@ export const taskApi = {
   batch: (taskIds: string[], action: 'approve' | 'reject' | 'retry' | 'reparse' | 'abandon', saveDirAlias?: string) =>
     post<IBatchResult>('tasks/batch', { task_ids: taskIds, action, save_dir_alias: saveDirAlias || null }),
   /** 手动提交包含 115 分享 / 电驴 / 磁力链接的消息，自动识别并进入待确认列表。 */
-  submit: (text: string, saveDirAlias?: string) =>
-    post<ITaskDetail>('tasks/submit', { text, save_dir_alias: saveDirAlias || null }),
+  submit: (text: string, saveDirAlias?: string, replaceTaskId?: string) =>
+    post<ITaskDetail>('tasks/submit', {
+      text,
+      save_dir_alias: saveDirAlias || null,
+      replace_task_id: replaceTaskId || null,
+    }),
   /** 在电影多正片候选中选定保留的文件并立即触发核验整理入库。 */
   selectFile: (taskId: string, movieFile: string) =>
     post<{ ok: boolean }>(`tasks/${taskId}/select-file`, { movie_file: movieFile }),

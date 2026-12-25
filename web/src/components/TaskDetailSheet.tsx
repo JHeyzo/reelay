@@ -333,6 +333,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
       source: 'all',
       query: searchTitle,
       originalTitle: originalTitle || undefined,
+      replaceTask: detail ? { taskId: detail.task_id, title: searchTitle } : undefined,
     });
   };
 
