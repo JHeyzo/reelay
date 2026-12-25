@@ -294,6 +294,87 @@ class P115Storage(ShareStorage):
                         missing.append(fid)
         return {'trashed': trashed, 'missing': missing}
 
+    _PROTECTED_PRUNE_NAMES = frozenset({
+        '电影', '剧集', '动漫', '其他', '综艺', '纪录片', 'TV', 'Movies', 'Media',
+        '国产剧集', '欧美剧集', '日韩剧集', '港台剧集', '南亚剧集', '其他剧集',
+        '国产电影', '欧美电影', '日韩电影', '港台电影', '动画电影',
+        '国产动漫', '欧美动漫', '日本番剧', '纪录影片', '综艺节目',
+    })
+
+    def trash_files_and_prune(
+        self,
+        file_ids: list[str],
+        *,
+        stop_cids: set[str] | None = None,
+        sample_ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """将指定 115 视频文件移入回收站，并自底向上清理变空的季目录与作品目录（最多 2 层，绝不删保存根目录和分类目录）。"""
+        stop_set = {'0'} | {str(c).strip() for c in (stop_cids or ()) if str(c).strip()}
+        level1_cids: list[int] = []
+        level2_cids: list[int] = []
+        seen_l1: set[int] = set()
+        seen_l2: set[int] = set()
+
+        if self._auth.has_cookie:
+            probe_pool = list(dict.fromkeys(
+                str(x).strip() for x in (sample_ids or file_ids)
+                if str(x).strip().isascii() and str(x).strip().isdecimal() and str(x).strip() != '0'
+            ))[:20]
+            if probe_pool:
+                try:
+                    drive = self.library()
+                except Exception:  # noqa: BLE001
+                    drive = None
+                if drive is not None:
+                    for fid in probe_pool:
+                        try:
+                            fattr = drive.get_attr(int(fid))
+                            p1 = int(fattr.get('parent_id') or 0)
+                            if p1 <= 0 or str(p1) in stop_set:
+                                continue
+                            p1_attr = drive.get_attr(p1)
+                            p1_name = str(p1_attr.get('name') or '').strip()
+                            if not p1_name or p1_name in self._PROTECTED_PRUNE_NAMES:
+                                continue
+                            if p1 not in seen_l1:
+                                seen_l1.add(p1)
+                                level1_cids.append(p1)
+                            p2 = int(p1_attr.get('parent_id') or 0)
+                            if p2 <= 0 or str(p2) in stop_set:
+                                continue
+                            p2_attr = drive.get_attr(p2)
+                            p2_name = str(p2_attr.get('name') or '').strip()
+                            if not p2_name or p2_name in self._PROTECTED_PRUNE_NAMES:
+                                continue
+                            if p2 not in seen_l2:
+                                seen_l2.add(p2)
+                                level2_cids.append(p2)
+                        except Exception:  # noqa: BLE001
+                            continue
+
+        result = self.trash_files(file_ids)
+        pruned_dirs: list[str] = []
+        if (level1_cids or level2_cids) and self._auth.has_cookie:
+            try:
+                client = self._require_client()
+            except Exception:  # noqa: BLE001
+                client = None
+            if client is not None:
+                for batch_cids in (level1_cids, level2_cids):
+                    for cid in batch_cids:
+                        if cid <= 0 or str(cid) in stop_set:
+                            continue
+                        try:
+                            if not list_dir(client, cid):
+                                self._auth.delete([cid])
+                                pruned_dirs.append(str(cid))
+                        except FileNotFoundError:
+                            continue
+                        except Exception as exc:  # noqa: BLE001
+                            log.warning('清理空作品目录 %s 失败（已忽略）：%s', cid, exc)
+
+        return {**result, 'pruned_dirs': pruned_dirs}
+
     def rename_item(self, file_id: str, new_name: str) -> dict[str, Any]:
         """重命名指定的 115 文件或目录（不允许修改根目录 0 或包含路径分隔符）。"""
         sid = str(file_id or '').strip()
@@ -395,17 +476,34 @@ class P115Storage(ShareStorage):
 
     def _abandon_sync(self, stage: int, parent: int, cleanup_parent: bool = False) -> None:
         client = self._require_client()
-        if not any(x['id'] == stage for x in list_dir(client, parent)):
+        try:
+            siblings = list_dir(client, parent)
+        except FileNotFoundError:
+            # 父暂存目录（如 .reelay-tmp）已不存在；兜底直查 stage 本身，也不存在即视为已清理完成
+            try:
+                list_dir(client, stage)
+            except FileNotFoundError:
+                return
+            try:
+                self._auth.delete([stage])
+            except FileNotFoundError:
+                return
+            return
+        if not any(x['id'] == stage for x in siblings):
             return  # 上次已删除
         try:
             self._auth.delete([stage])
         except WriteTargetMissing:
             pass  # 列出之后被别处删掉了：下面读回确认
-        if any(x['id'] == stage for x in list_dir(client, parent)):
+        try:
+            after = list_dir(client, parent)
+        except FileNotFoundError:
+            return  # 删后父目录已不在，说明暂存目录已清理
+        if any(x['id'] == stage for x in after):
             raise RuntimeError('删除暂存目录后读回仍在，请稍后再试')
         if cleanup_parent:
             try:
-                if not list_dir(client, parent):
+                if not after:
                     self._auth.delete([parent])
             except Exception:  # noqa: BLE001
                 pass

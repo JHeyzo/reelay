@@ -422,9 +422,10 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
         tmdb_kind: group.tmdb_kind,
         delete_cloud_files: deleteCloudFiles,
       });
+      const dirPart = res.pruned_dirs ? `、${res.pruned_dirs} 个空目录` : '';
       toast.success(
         deleteCloudFiles
-          ? `已清除《${group.title}》入库记录，${res.trashed_files} 个文件已移入 115 回收站`
+          ? `已清除《${group.title}》入库记录，${res.trashed_files} 个文件${dirPart}已移入 115 回收站`
           : `已清除《${group.title}》的本地入库记录`,
       );
       void refreshDashboard();

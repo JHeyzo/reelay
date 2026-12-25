@@ -317,6 +317,8 @@ class CatalogMixin(ServiceBase):
         full_task_ids: list[str] = []
         partial_removals: list[tuple[str, list[str]]] = []
         files_by_provider: dict[str, list[str]] = {}
+        samples_by_provider: dict[str, list[str]] = {}
+        seen_dir_hints: dict[str, set[str]] = {}
 
         for snap in self.store.done_snapshots():
             tid = snap.get("task_id")
@@ -346,6 +348,22 @@ class CatalogMixin(ServiceBase):
 
             storage = meta.get("storage") or {}
             provider = str(storage.get("provider") or runtime.storage_name(None, self.pipeline.cfg))
+            plan_dirs = {
+                str(item["src_id"]): str(item.get("target_dir") or "")
+                for item in (meta.get("organize") or {}).get("plan") or ()
+                if isinstance(item, dict) and item.get("src_id") is not None
+            }
+
+            def _record_samples(prov_name: str, ids: list[str], dirs_map: dict[str, str], task_key: str) -> None:
+                if not ids:
+                    return
+                seen = seen_dir_hints.setdefault(prov_name, set())
+                bucket = samples_by_provider.setdefault(prov_name, [])
+                for fid in ids:
+                    hint = dirs_map.get(fid) or f"task:{task_key}"
+                    if hint not in seen:
+                        seen.add(hint)
+                        bucket.append(fid)
 
             if season is None:
                 fids = [str(f["id"]) for f in kept if isinstance(f, dict) and f.get("id") is not None]
@@ -358,6 +376,7 @@ class CatalogMixin(ServiceBase):
                 full_task_ids.append(str(tid))
                 if fids:
                     files_by_provider.setdefault(provider, []).extend(fids)
+                    _record_samples(provider, fids, plan_dirs, str(tid))
             else:
                 if kept:
                     in_season = [f for f in kept if _file_season(snap, f) == season]
@@ -371,6 +390,7 @@ class CatalogMixin(ServiceBase):
                         full_task_ids.append(str(tid))
                     if fids:
                         files_by_provider.setdefault(provider, []).extend(fids)
+                        _record_samples(provider, fids, plan_dirs, str(tid))
                 else:
                     pairs = (storage.get("manifest") or {}).get("pairs") or ()
                     seasons = {int(pair[0]) for pair in pairs if isinstance(pair, (list, tuple)) and len(pair) == 2}
@@ -385,9 +405,11 @@ class CatalogMixin(ServiceBase):
 
         trashed_ids: list[str] = []
         missing_ids: list[str] = []
+        pruned_dirs: list[str] = []
         if delete_cloud_files and files_by_provider:
             self.pipeline.reload_config()
             cfg = self.pipeline.cfg
+            stop_cids = {str(cid).strip() for cid in (self.pipeline.save_dirs or {}).values() if str(cid).strip()}
             for prov, raw_ids in files_by_provider.items():
                 dedup_ids = list(dict.fromkeys(raw_ids))
                 if not dedup_ids:
@@ -398,13 +420,22 @@ class CatalogMixin(ServiceBase):
                 cooldown.pull(self.services, storage)
                 try:
                     with self.pipeline.scope(cfg):
-                        res = await asyncio.to_thread(storage.trash_files, dedup_ids)
+                        if hasattr(storage, "trash_files_and_prune"):
+                            res = await asyncio.to_thread(
+                                storage.trash_files_and_prune,
+                                dedup_ids,
+                                stop_cids=stop_cids,
+                                sample_ids=samples_by_provider.get(prov) or dedup_ids[:10],
+                            )
+                        else:
+                            res = await asyncio.to_thread(storage.trash_files, dedup_ids)
                 except Exception as exc:
                     raise ConflictError(f"移入网盘回收站失败，未清理本地记录：{exc}") from exc
                 finally:
                     cooldown.push(self.services, storage)
                 trashed_ids.extend(res.get("trashed") or [])
                 missing_ids.extend(res.get("missing") or [])
+                pruned_dirs.extend(res.get("pruned_dirs") or [])
 
         scope_text = f"第 {season} 季" if season is not None else "全部记录"
         cloud_text = "并已将对应网盘文件移入回收站" if delete_cloud_files else "（保留网盘文件）"
@@ -421,6 +452,7 @@ class CatalogMixin(ServiceBase):
             "updated_tasks": partial_updated,
             "trashed_files": len(trashed_ids),
             "missing_files": len(missing_ids),
+            "pruned_dirs": len(pruned_dirs),
             "cloud_deleted": delete_cloud_files,
         }
 

@@ -415,6 +415,73 @@ class TestYamlWebSources(unittest.TestCase):
         self.assertEqual(calls["count"], 2)
         self.assertTrue(resolved["urls"])
 
+    def test_p115_trash_files_and_prune_removes_empty_season_and_show_dirs_only(self):
+        from unittest.mock import patch
+        from reelay.providers.storage.p115 import P115Storage
+
+        # 目录树：10(TV, 保存根目录) -> 20(国产剧集, 分类保护目录) -> 30(隐瞒之事 (2026)) -> 40(Season 01) -> 50(ep13.mkv)
+        items: dict[int, dict] = {
+            10: {"id": 10, "parent_id": 0, "name": "TV", "is_dir": True},
+            20: {"id": 20, "parent_id": 10, "name": "国产剧集", "is_dir": True},
+            30: {"id": 30, "parent_id": 20, "name": "隐瞒之事 (2026) [tmdbid=254364]", "is_dir": True},
+            40: {"id": 40, "parent_id": 30, "name": "Season 01", "is_dir": True},
+            50: {"id": 50, "parent_id": 40, "name": "隐瞒之事 - S01E13.mkv", "is_dir": False},
+        }
+        deleted: list[int] = []
+
+        class _FakeAuth:
+            has_cookie = True
+            has_oauth = False
+
+            def delete(self, ids: list[int]) -> None:
+                for fid in ids:
+                    deleted.append(int(fid))
+                    items.pop(int(fid), None)
+
+        class _FakeDrive:
+            def get_attr(self, fid: int) -> dict:
+                return dict(items[int(fid)])
+
+        storage = P115Storage(auth=_FakeAuth())
+        storage.library = lambda: _FakeDrive()  # type: ignore[method-assign]
+        storage._require_client = lambda: object()  # type: ignore[method-assign]
+
+        def _fake_list_dir(_client, cid: int) -> list[dict]:
+            if int(cid) not in items:
+                raise FileNotFoundError(f"missing {cid}")
+            return [dict(v) for v in items.values() if int(v["parent_id"]) == int(cid)]
+
+        with patch("reelay.providers.storage.p115.list_dir", side_effect=_fake_list_dir):
+            res = storage.trash_files_and_prune(["50"], stop_cids={"10"})
+
+        self.assertEqual(res["trashed"], ["50"])
+        self.assertEqual(res["pruned_dirs"], ["40", "30"])
+        self.assertEqual(deleted, [50, 40, 30])
+        self.assertIn(20, items)  # 分类目录「国产剧集」绝不被误删
+        self.assertIn(10, items)  # 保存根目录 TV 绝不被误删
+
+    def test_p115_abandon_succeeds_when_parent_staging_dir_already_missing(self):
+        from unittest.mock import patch
+        from reelay.providers.storage.drive import DirectoryMissing
+        from reelay.providers.storage.p115 import P115Storage
+
+        class _FakeAuth:
+            has_cookie = True
+            has_oauth = False
+
+            def delete(self, ids: list[int]) -> None:
+                raise AssertionError("already missing dir should not fail")
+
+        storage = P115Storage(auth=_FakeAuth())
+        storage._require_client = lambda: object()  # type: ignore[method-assign]
+
+        def _always_missing(_client, cid: int):
+            raise DirectoryMissing(f"115 目录 {cid} 不存在")
+
+        with patch("reelay.providers.storage.p115.list_dir", side_effect=_always_missing):
+            # 不应抛异常，直接按已清理完成返回
+            storage._abandon_sync(stage=999, parent=888, cleanup_parent=True)
+
 
 if __name__ == "__main__":
     unittest.main()

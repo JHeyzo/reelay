@@ -125,6 +125,7 @@ export interface ILibraryDeleteResp {
   updated_tasks: number;
   trashed_files: number;
   missing_files: number;
+  pruned_dirs?: number;
   cloud_deleted: boolean;
 }
 
