@@ -135,11 +135,13 @@ class P115Storage(ShareStorage):
     auth_alert_key = 'p115_auth'
     cooldown_alert_key = 'p115_cooldown'
     relogin_hint = '在管理台「设置 → 115 网盘」重新扫码登录'
+    STAGING_ROOT_NAME = '.reelay-tmp'
 
     def __init__(self, auth=None) -> None:
         # 读写都经过凭证中心：分享枚举/转存只能走 cookie，建目录走混合鉴权。不传时用进程级单例。
         self._auth = auth if auth is not None else auth115.get_store()
         self._fs_lock = threading.Lock()
+        self._stage_root_lock = threading.Lock()
         self._fs: tuple[Any, Any] | None = None  # (cookie 客户端, 它的 P115FileSystem)
 
     @property
@@ -337,19 +339,28 @@ class P115Storage(ShareStorage):
         return await run_blocking(self._stage_sync, ctx, selection)
 
     async def discard(self, ctx: PipelineContext) -> None:
-        """去重跳过时删除尚未使用的空暂存目录；非空绝不删除。"""
-        stage = (ctx.ns('storage').get('manifest') or {}).get('staging_cid')
+        """去重跳过或转存拒绝时删除尚未使用的空暂存目录；非空绝不删除。"""
+        manifest = ctx.ns('storage').get('manifest') or {}
+        stage = manifest.get('staging_cid')
         if not isinstance(stage, int):
             return
-        await run_blocking(self._discard_sync, stage)
+        parent_stage = manifest.get('staging_parent_cid')
+        await run_blocking(self._discard_sync, stage, parent_stage if isinstance(parent_stage, int) else None)
 
-    def _discard_sync(self, stage: int) -> None:
+    def _discard_sync(self, stage: int, parent_stage: int | None = None) -> None:
+        client = self._require_client()
         try:
-            if list_dir(self._require_client(), stage):
+            if list_dir(client, stage):
                 return
             self._auth.delete([stage])
         except FileNotFoundError:
-            return  # 已经不在了（列目录时 DirectoryMissing，删除时 WriteTargetMissing）
+            pass  # 已经不在了（列目录时 DirectoryMissing，删除时 WriteTargetMissing）
+        if parent_stage is not None:
+            try:
+                if not list_dir(client, parent_stage):
+                    self._auth.delete([parent_stage])
+            except Exception:  # noqa: BLE001
+                pass
 
     async def reconcile_partial(self, ctx: PipelineContext) -> dict[str, Any]:
         """人工选了「按已到的文件继续」：只读核验，暂存目录里的文件都与清单对得上就按这些文件出回执，
@@ -367,7 +378,14 @@ class P115Storage(ShareStorage):
         manifest = ctx.ns('storage')['manifest']
         if not ctx.parsed.share_code:
             await run_blocking(self._cloud_cancel_sync, manifest)
-        await run_blocking(self._abandon_sync, int(manifest['staging_cid']), int(manifest['to_cid']))
+        parent_stage = manifest.get('staging_parent_cid')
+        parent_cid = int(parent_stage or manifest['to_cid'])
+        await run_blocking(
+            self._abandon_sync,
+            int(manifest['staging_cid']),
+            parent_cid,
+            cleanup_parent=bool(parent_stage),
+        )
 
     def _cloud_cancel_sync(self, manifest: dict) -> None:
         """放弃电驴或磁力链接的转存：删掉还在云下载里的任务（已下到暂存目录的文件随目录一起删）。"""
@@ -375,7 +393,7 @@ class P115Storage(ShareStorage):
         tasks = manifest.get('cloud_tasks') or manifest['files']
         cloud_drop(client, sorted(cloud_tasks(client, {f['id'] for f in tasks})))
 
-    def _abandon_sync(self, stage: int, parent: int) -> None:
+    def _abandon_sync(self, stage: int, parent: int, *, cleanup_parent: bool = False) -> None:
         client = self._require_client()
         if not any(x['id'] == stage for x in list_dir(client, parent)):
             return  # 上次已删除
@@ -385,6 +403,107 @@ class P115Storage(ShareStorage):
             pass  # 列出之后被别处删掉了：下面读回确认
         if any(x['id'] == stage for x in list_dir(client, parent)):
             raise RuntimeError('删除暂存目录后读回仍在，请稍后再试')
+        if cleanup_parent:
+            try:
+                if not list_dir(client, parent):
+                    self._auth.delete([parent])
+            except Exception:  # noqa: BLE001
+                pass
+
+    @staticmethod
+    def _dir_has_video(client, dir_id: int, *, max_depth: int = 5, max_entries: int = 200) -> bool:
+        """递归检查目录内是否仍包含视频文件；层级过深或条目过多时保守返回 True，绝不误删。"""
+        seen = 0
+
+        def walk(cid: int, depth: int) -> bool:
+            nonlocal seen
+            if depth > max_depth:
+                return True
+            for item in list_dir(client, cid):
+                seen += 1
+                if seen > max_entries:
+                    return True
+                if item.get('is_dir') or item.get('is_directory'):
+                    if walk(int(item['id']), depth + 1):
+                        return True
+                elif is_video(item.get('name', '')):
+                    return True
+            return False
+
+        return walk(int(dir_id), 0)
+
+    def _cleanup_leftover_sync(self, save_dirs: dict[str, str], active_task_ids: set[str]) -> dict[str, Any]:
+        """扫描已配置保存目录下的历史残留 .reelay-* 暂存目录，跳过活跃任务与含视频文件的目录，其余移入 115 回收站。"""
+        client = self._require_client()
+        cleaned = 0
+        skipped_active = 0
+        skipped_with_videos = 0
+        errors: list[str] = []
+        seen_roots: set[int] = set()
+
+        def _try_trash_stage(item: dict[str, Any]) -> None:
+            nonlocal cleaned, skipped_active, skipped_with_videos
+            name = str(item.get('name') or '')
+            if not name.startswith('.reelay-'):
+                return
+            tid = name[len('.reelay-'):]
+            if tid in active_task_ids:
+                skipped_active += 1
+                return
+            dir_id = int(item['id'])
+            try:
+                if self._dir_has_video(client, dir_id):
+                    skipped_with_videos += 1
+                    return
+                self._auth.delete([dir_id])
+                cleaned += 1
+            except FileNotFoundError:
+                pass
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f'{name}: {exc}')
+
+        for raw_cid in (save_dirs or {}).values():
+            try:
+                root_cid = int(str(raw_cid).strip())
+            except (TypeError, ValueError):
+                continue
+            if root_cid in seen_roots:
+                continue
+            seen_roots.add(root_cid)
+            try:
+                children = list_dir(client, root_cid)
+            except FileNotFoundError:
+                continue
+            for entry in children:
+                if not (entry.get('is_dir') or entry.get('is_directory')):
+                    continue
+                ename = str(entry.get('name') or '')
+                if ename == self.STAGING_ROOT_NAME:
+                    tmp_cid = int(entry['id'])
+                    try:
+                        sub_entries = list_dir(client, tmp_cid)
+                    except FileNotFoundError:
+                        continue
+                    for sub in sub_entries:
+                        if sub.get('is_dir') or sub.get('is_directory'):
+                            _try_trash_stage(sub)
+                    try:
+                        if not list_dir(client, tmp_cid):
+                            self._auth.delete([tmp_cid])
+                    except Exception:  # noqa: BLE001
+                        pass
+                elif ename.startswith('.reelay-'):
+                    _try_trash_stage(entry)
+
+        return {
+            'cleaned': cleaned,
+            'skipped_active': skipped_active,
+            'skipped_with_videos': skipped_with_videos,
+            'errors': errors[:5],
+        }
+
+    async def cleanup_leftover_staging(self, save_dirs: dict[str, str], active_task_ids: set[str]) -> dict[str, Any]:
+        return await run_blocking(self._cleanup_leftover_sync, save_dirs, active_task_ids)
 
     async def save(self, ctx: PipelineContext) -> dict[str, Any]:
         return await run_blocking(self._receive_sync, ctx)
@@ -429,6 +548,16 @@ class P115Storage(ShareStorage):
             raise ShareUnavailable(problem)
         return self._collect_share_videos(P115Share(client, p.share_code, p.receive_code))
 
+    def _ensure_staging_root(self, client, parent: int) -> int:
+        """在保存目录下统一复用单个隐藏目录 .reelay-tmp 存放各任务暂存目录，避免散落污染媒体库根目录。"""
+        with self._stage_root_lock:
+            matches = [x for x in list_dir(client, parent) if x['name'] == self.STAGING_ROOT_NAME]
+            if len(matches) > 1 or (matches and not matches[0]['is_dir']):
+                raise RuntimeError(f'暂存根目录 {self.STAGING_ROOT_NAME} 名称冲突，需人工处理')
+            if matches:
+                return int(matches[0]['id'])
+            return int(make_dir(self._auth, client, parent, self.STAGING_ROOT_NAME))
+
     def _stage_sync(self, ctx: PipelineContext, selection: dict) -> dict[str, Any]:
         files = selection['files']
         if len({x['name'] for x in files}) != len(files):
@@ -436,11 +565,12 @@ class P115Storage(ShareStorage):
         parent = int(ctx.save_dir_cid)
         name = f'.reelay-{ctx.task_id}'
         client = self._require_client()
-        matches = [x for x in list_dir(client, parent) if x['name'] == name]
+        staging_root = self._ensure_staging_root(client, parent)
+        matches = [x for x in list_dir(client, staging_root) if x['name'] == name]
         if len(matches) > 1 or (matches and not matches[0]['is_dir']):
             raise RuntimeError('暂存目录名称冲突，需人工处理')
-        stage = matches[0]['id'] if matches else make_dir(self._auth, client, parent, name)
-        return {'to_cid': parent, 'staging_cid': int(stage), **selection}
+        stage = matches[0]['id'] if matches else make_dir(self._auth, client, staging_root, name)
+        return {'to_cid': parent, 'staging_cid': int(stage), 'staging_parent_cid': int(staging_root), **selection}
 
     def _receive_sync(self, ctx: PipelineContext) -> dict[str, Any]:
         """发出一次转存（或云下载）。契约（见 TransferRejected / TransferUncertain / StorageBusy）：

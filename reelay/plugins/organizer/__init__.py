@@ -432,19 +432,51 @@ class Organizer(_MediaLibrary):
                 ctx.result["verified"] = False
         return True
 
+    @staticmethod
+    def _stage_has_video(drive, stage_id: int | str, *, max_depth: int = 5, max_entries: int = 200) -> bool:
+        """递归检查暂存目录内是否仍残留视频文件；层级过深或条目过多时保守返回 True，绝不误删正片。"""
+        seen = 0
+
+        def walk(cid: int | str, depth: int) -> bool:
+            nonlocal seen
+            if depth > max_depth:
+                return True
+            for entry in drive.iterdir(_drive_id(cid)):
+                seen += 1
+                if seen > max_entries:
+                    return True
+                if entry.get("is_dir") or entry.get("is_directory"):
+                    if walk(entry["id"], depth + 1):
+                        return True
+                elif is_video(str(entry.get("name") or "")):
+                    return True
+            return False
+
+        return walk(stage_id, 0)
+
     def _cleanup(self, ctx: PipelineContext, drive) -> None:
-        """整理成功后删除空的 .reelay-<task> 暂存目录（非空则保留，绝不误删）。"""
+        """整理成功后清理 .reelay-<task> 暂存目录：
+        - 目录为空，或仅剩磁力自带的空子目录 / .nfo / .txt / .jpg 等非视频杂项时，整目录移入回收站；
+        - 仍残留视频文件时保守保留，绝不误删未整理的正片；
+        - 若统一暂存父目录 .reelay-tmp 随之变空，一并清理，保持媒体库根目录整洁。
+        """
         manifest = ctx.ns("storage").get("manifest") or {}
         stage = manifest.get("staging_cid")
         if stage is None or stage == "":
             return
         stage_id = _drive_id(stage)
         try:
-            if drive.iterdir(stage_id):
-                log.info("暂存目录非空，保留：%s", stage_id)
+            top = drive.iterdir(stage_id)
+            if top and self._stage_has_video(drive, stage_id):
+                log.info("暂存目录仍含视频文件，保留：%s", stage_id)
                 return
             drive.delete([stage_id])
-            ctx.log("已清理空暂存目录")
+            ctx.log("已清理暂存目录" if top else "已清理空暂存目录")
+            parent_stage = manifest.get("staging_parent_cid")
+            if parent_stage is not None and parent_stage != "":
+                parent_id = _drive_id(parent_stage)
+                if not drive.iterdir(parent_id):
+                    drive.delete([parent_id])
         except Exception as exc:  # noqa: BLE001
             # 清理失败不影响已完成的整理结果
             log.warning("清理暂存目录失败（已忽略）：%s", exc)

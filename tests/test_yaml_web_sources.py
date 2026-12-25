@@ -330,6 +330,91 @@ class TestYamlWebSources(unittest.TestCase):
         self.assertIn("seasons", _WEB_FIELDS)
         self.assertIn("season_totals", _WEB_FIELDS)
 
+    def test_organizer_cleanup_removes_magnet_junk_subfolders_but_keeps_video(self):
+        from reelay.core.contracts import PipelineContext, RawMessage
+        from reelay.plugins.organizer import Organizer
+
+        class _FakeDrive:
+            def __init__(self, tree: dict[int, list[dict]]):
+                self.tree = tree
+                self.deleted: list[int] = []
+
+            def iterdir(self, cid: int) -> list[dict]:
+                return list(self.tree.get(int(cid), []))
+
+            def delete(self, ids: list[int]) -> None:
+                for fid in ids:
+                    self.deleted.append(int(fid))
+                    for children in self.tree.values():
+                        children[:] = [c for c in children if int(c["id"]) != int(fid)]
+
+        org = Organizer()
+
+        # 1) 暂存目录里只剩磁力子目录 + nfo/txt/jpg，没有视频 -> 整目录连同变空的 .reelay-tmp 一并删除
+        drive_junk = _FakeDrive({
+            10: [{"id": 11, "name": ".reelay-task1", "is_dir": True}],
+            11: [
+                {"id": 12, "name": "Some.Release.1080p", "is_dir": True},
+                {"id": 13, "name": "readme.txt", "is_dir": False},
+            ],
+            12: [
+                {"id": 14, "name": "poster.jpg", "is_dir": False},
+                {"id": 15, "name": "info.nfo", "is_dir": False},
+            ],
+        })
+        ctx1 = PipelineContext(raw=RawMessage(source="demo", msg_id="m1", text="t"))
+        ctx1.ns("storage")["manifest"] = {"staging_cid": 11, "staging_parent_cid": 10}
+        org._cleanup(ctx1, drive_junk)
+        self.assertEqual(drive_junk.deleted, [11, 10])
+
+        # 2) 子目录里还有未移走的视频文件 -> 保守保留，绝不误删
+        drive_video = _FakeDrive({
+            20: [{"id": 21, "name": ".reelay-task2", "is_dir": True}],
+            21: [{"id": 22, "name": "SubFolder", "is_dir": True}],
+            22: [{"id": 23, "name": "Bonus.Episode.mkv", "is_dir": False}],
+        })
+        ctx2 = PipelineContext(raw=RawMessage(source="demo", msg_id="m2", text="t"))
+        ctx2.ns("storage")["manifest"] = {"staging_cid": 21, "staging_parent_cid": 20}
+        org._cleanup(ctx2, drive_video)
+        self.assertEqual(drive_video.deleted, [])
+
+    def test_web_sources_resolve_reuses_probe_cache_and_retries_transient_error(self):
+        from reelay.plugins.web_sources import WebSourcesPlugin
+
+        plugin = WebSourcesPlugin()
+        calls = {"count": 0}
+        sample_html = (
+            "<html><head><title>测试电影 2026</title></head><body>"
+            "<h1>测试电影.2026.1080p.WEB-DL.mkv</h1>"
+            '<a href="magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567">磁力</a>'
+            "</body></html>"
+        )
+
+        def flaky_fetcher(url: str, **kwargs) -> str:
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise TimeoutError("transient network hiccup")
+            return sample_html
+
+        plugin._fetcher = flaky_fetcher
+        # 模拟 runtime 配置为空时 _site_fetch_params 走默认值
+        plugin._site_fetch_params = lambda sid: (  # type: ignore[method-assign]
+            all_adapters()["btbtla"],
+            "https://www.btbtla.com",
+            False,
+            8.0,
+            {},
+        )
+        # 第一次请求超时 -> 自动重试成功并写入 _resolved_cache
+        probed = plugin.probe_site_hashes("btbtla", ["12345"])
+        self.assertIn("12345", probed)
+        self.assertEqual(calls["count"], 2)
+
+        # 紧接着提交同一条 -> 直接命中缓存，不再发起网络请求
+        resolved = plugin.resolve_site_items("btbtla", "999", ["12345"])
+        self.assertEqual(calls["count"], 2)
+        self.assertTrue(resolved["urls"])
+
 
 if __name__ == "__main__":
     unittest.main()

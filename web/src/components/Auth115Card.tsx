@@ -69,6 +69,7 @@ export default function Auth115Card() {
   const [cookieText, setCookieText] = useState('');
   const [savingCookie, setSavingCookie] = useState(false);
   const [pinging, setPinging] = useState(false);
+  const [cleaningStaging, setCleaningStaging] = useState(false);
   const [qrMode, setQrMode] = useState<QrMode | null>(null);
   const [qrUrl, setQrUrl] = useState<string | null>(null);
   const [qrUid, setQrUid] = useState<string | null>(null);
@@ -86,6 +87,35 @@ export default function Auth115Card() {
       loadStatus();
     } finally {
       setPinging(false);
+    }
+  };
+
+  const cleanupStaging = async () => {
+    if (cleaningStaging) return;
+    if (!(await confirmDialog({
+      title: '清理 115 中残留的 .reelay-* 暂存目录？',
+      description: '将扫描已配置保存目录下历史遗留的 .reelay-* 文件夹：自动跳过活跃任务以及仍含视频文件的目录，其余空目录或磁力杂项目录移入 115 回收站。',
+      confirmText: '开始清理',
+      cancelText: '取消',
+    }))) return;
+    setCleaningStaging(true);
+    try {
+      const r = await storageApi.auth115CleanupStaging();
+      if (r.cleaned > 0) {
+        const extra = [
+          r.skipped_active ? `跳过活跃 ${r.skipped_active} 个` : null,
+          r.skipped_with_videos ? `保留含视频 ${r.skipped_with_videos} 个` : null,
+        ].filter(Boolean).join('，');
+        toast.success(`已清理 ${r.cleaned} 个残留暂存目录（移入 115 回收站）${extra ? `；${extra}` : ''}`);
+      } else if (r.skipped_with_videos > 0) {
+        toast.info(`没有空/杂项残留目录（已保守跳过 ${r.skipped_with_videos} 个仍含视频文件的暂存目录）`);
+      } else {
+        toast.success('没有发现需要清理的残留 .reelay-* 暂存目录');
+      }
+    } catch (err) {
+      toast.error(errorMessage(err, '清理残留暂存目录失败'));
+    } finally {
+      setCleaningStaging(false);
     }
   };
 
@@ -265,6 +295,18 @@ export default function Auth115Card() {
           {pinging ? <Loader2 className="animate-spin" /> : <ShieldCheck />}检测连接是否正常
         </Button>
         <Button size="sm" variant="outline" onClick={loadStatus}><RefreshCw />刷新状态</Button>
+        {status?.cookie.configured ? (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={cleaningStaging}
+            onClick={() => void cleanupStaging()}
+            title="清理历史遗留的不含视频的 .reelay-* 暂存目录（移入 115 回收站）"
+          >
+            {cleaningStaging ? <Loader2 className="animate-spin" /> : <Trash2 />}
+            {cleaningStaging ? '清理中…' : '清理残留暂存'}
+          </Button>
+        ) : null}
         <span className="text-xs text-muted-foreground sm:ml-auto">建议先扫码登录，再授权文件管理</span>
       </div>
 

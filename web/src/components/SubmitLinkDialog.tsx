@@ -118,15 +118,23 @@ export function SubmitLinkDialog({
   const [resFilter, setResFilter] = useState<string>('');
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [probing, setProbing] = useState(false);
+  const [probeProgress, setProbeProgress] = useState<{ done: number; total: number } | null>(null);
   const [probeMap, setProbeMap] = useState<Record<string, IMediaProbeItem>>({});
+  const probeRunRef = useRef(0);
 
   // 同步手机侧滑手势返回：通过共享历史栈协调器登记，关闭详情抽屉紧接打开搜片时直接复用栈顶
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      probeRunRef.current += 1;
+      return;
+    }
     return registerHistoryOverlay(`submit:${dialogId}`, () => onOpenChangeRef.current(false));
   }, [open, dialogId]);
 
   const openResource = async (src: ConcreteMediaSource, id: string) => {
+    probeRunRef.current += 1;
+    setProbing(false);
+    setProbeProgress(null);
     setLoadingRes(true);
     setPicked(new Set());
     setProbeMap({});
@@ -291,27 +299,77 @@ export function SubmitLinkDialog({
     });
   }, [resource, season, resFilter, probeMap]);
 
+  const visibleMagnetIds = useMemo(
+    () => visibleItems.filter((it) => it.has_magnet).map((it) => it.item_id),
+    [visibleItems],
+  );
+  const unprobedMagnetIds = useMemo(
+    () => visibleMagnetIds.filter((id) => !probeMap[id]),
+    [visibleMagnetIds, probeMap],
+  );
+
   const handleProbeLiveness = async () => {
-    if (!resource || probing || !visibleItems.length) return;
-    const ids = visibleItems.filter((it) => it.has_magnet).slice(0, 12).map((it) => it.item_id);
-    if (!ids.length) {
+    if (!resource || !visibleItems.length) return;
+    // 正在测活时再次点击按钮 = 立即中止后续批次
+    if (probing) {
+      probeRunRef.current += 1;
+      setProbing(false);
+      setProbeProgress(null);
+      toast.info('已停止继续测活，已测结果已保留');
+      return;
+    }
+    if (!visibleMagnetIds.length) {
       toast.info('当前列表没有可测活的磁力链接');
       return;
     }
+
+    // 还有未测条目时只测剩余未测条目；全部已测过时再点则重测整批。均优先测已勾选项。
+    const basePool = unprobedMagnetIds.length > 0 ? unprobedMagnetIds : visibleMagnetIds;
+    const queue = [
+      ...basePool.filter((id) => picked.has(id)),
+      ...basePool.filter((id) => !picked.has(id)),
+    ];
+
+    const runId = ++probeRunRef.current;
+    const BATCH_SIZE = 12;
     setProbing(true);
+    setProbeProgress({ done: 0, total: queue.length });
+
+    let totalProbed = 0;
+    let anyTrackerOk = false;
     try {
-      const res = await mediaSearchApi.probe(resource.source, resource.id, ids);
-      setProbeMap((prev) => ({ ...prev, ...(res.results ?? {}) }));
-      const probedCount = Object.keys(res.results ?? {}).length;
-      if (res.trackers_ok <= 0) {
+      for (let offset = 0; offset < queue.length; offset += BATCH_SIZE) {
+        if (probeRunRef.current !== runId) return;
+        const batch = queue.slice(offset, offset + BATCH_SIZE);
+        const res = await mediaSearchApi.probe(resource.source, resource.id, batch);
+        if (probeRunRef.current !== runId) return;
+        const batchResults = res.results ?? {};
+        if (Object.keys(batchResults).length > 0) {
+          setProbeMap((prev) => ({ ...prev, ...batchResults }));
+          totalProbed += Object.keys(batchResults).length;
+        }
+        if (res.trackers_ok > 0) anyTrackerOk = true;
+        setProbeProgress({ done: Math.min(offset + batch.length, queue.length), total: queue.length });
+        if (offset === 0 && res.trackers_ok <= 0 && Object.keys(batchResults).length === 0) {
+          toast.info('公共 Tracker 暂不可达，无法获取公网做种数（115 仍可直接尝试秒传）');
+          return;
+        }
+      }
+      if (probeRunRef.current !== runId) return;
+      if (!anyTrackerOk && totalProbed === 0) {
         toast.info('公共 Tracker 暂不可达，无法获取公网做种数（115 仍可直接尝试秒传）');
       } else {
-        toast.success(`已检测 ${probedCount} 条磁力活跃度，高做种版本已排到最前`);
+        toast.success(`已完成 ${totalProbed} 条磁力活跃度检测，高做种版本已排到最前`);
       }
     } catch (err) {
-      toast.error(errorMessage(err, '检测磁力活跃度失败'));
+      if (probeRunRef.current === runId) {
+        toast.error(errorMessage(err, '检测磁力活跃度失败'));
+      }
     } finally {
-      setProbing(false);
+      if (probeRunRef.current === runId) {
+        setProbing(false);
+        setProbeProgress(null);
+      }
     }
   };
 
@@ -710,6 +768,9 @@ export function SubmitLinkDialog({
                       variant="ghost"
                       size="sm"
                       onClick={() => {
+                        probeRunRef.current += 1;
+                        setProbing(false);
+                        setProbeProgress(null);
                         setResource(null);
                         setPicked(new Set());
                         setProbeMap({});
@@ -733,19 +794,27 @@ export function SubmitLinkDialog({
                     </div>
                   </div>
 
-                  {/* 第二行：测活跃度 + 选集操作按钮 */}
+                  {/* 第二行：测活跃度（分批测完当前全部磁力，点按可中止） + 选集操作按钮 */}
                   <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
-                      disabled={probing || !visibleItems.some((it) => it.has_magnet)}
+                      disabled={!probing && !visibleMagnetIds.length}
                       onClick={() => void handleProbeLiveness()}
                       className="h-7 px-2.5 text-xs"
-                      title="通过公共 BT Tracker 查前 12 条磁力的公网做种数并置顶活跃版本（0 做种仍保留，115 可能秒传）"
+                      title="通过公共 BT Tracker 分批检测当前列表全部磁力的公网做种数并置顶活跃版本（0 做种仍保留，115 可能秒传）"
                     >
                       {probing ? <LoaderCircle className="size-3.5 animate-spin" /> : <Activity className="size-3.5 text-success-ink" />}
-                      <span>{probing ? '测活中…' : Object.keys(probeMap).length ? '重测活跃度' : '测活跃度'}</span>
+                      <span>
+                        {probing
+                          ? `停止测活 (${probeProgress?.done ?? 0}/${probeProgress?.total ?? visibleMagnetIds.length})`
+                          : unprobedMagnetIds.length > 0 && unprobedMagnetIds.length < visibleMagnetIds.length
+                            ? `续测剩余 (${unprobedMagnetIds.length})`
+                            : visibleMagnetIds.length > 0 && unprobedMagnetIds.length === 0
+                              ? '重测活跃度'
+                              : '测活跃度'}
+                      </span>
                     </Button>
                     <div className="flex flex-wrap items-center gap-1.5">
                       {ownedVisibleCount > 0 && missingVisibleIds.length > 0 ? (

@@ -111,6 +111,7 @@ class WebSourcesPlugin:
         self._fetcher = http_client.fetch_html
         self._meta_cache: dict[tuple[str, int | None], tuple[float, dict[str, Any] | None]] = {}
         self._hash_cache: dict[tuple[str, str], tuple[float, str]] = {}
+        self._resolved_cache: dict[tuple[str, str], tuple[float, ResolvedItem]] = {}
 
     def _effective_config(self) -> dict[str, Any]:
         cfg = runtime.get_config()
@@ -547,7 +548,7 @@ class WebSourcesPlugin:
         return dict(parse_work(html_text, resource_id, base_url))
 
     def probe_site_hashes(self, site_id: str, item_ids: list[str]) -> dict[str, str]:
-        """并发提取候选条目的磁力链接/infohash（最多 12 条，带 5 分钟缓存）供 Tracker 测活。"""
+        """并发提取候选条目的磁力链接/infohash（最多 12 条，带 5 分钟缓存）供 Tracker 测活，并同步缓存详情解析结果。"""
         import concurrent.futures
 
         adapter, base_url, use_proxy, timeout, root_cfg = self._site_fetch_params(site_id)
@@ -568,20 +569,27 @@ class WebSourcesPlugin:
         if not missing:
             return out
 
-        def _fetch_one(tid: str) -> tuple[str, str]:
+        def _fetch_one(tid: str) -> tuple[str, str, ResolvedItem | None]:
             detail_url = f"{base_url}/tdown/{tid}.html"
             entry = FeedEntry(site=site_id, entry_id=tid, detail_url=detail_url, raw_title="")
-            try:
-                html_text = self._fetcher(detail_url, timeout=min(timeout, 6.0), use_proxy=use_proxy, cfg=root_cfg)
-                parsed_item = adapter.parse_detail(html_text, entry, base_url)
-                if parsed_item and parsed_item.magnet:
-                    return tid, parsed_item.magnet
-            except Exception:  # noqa: BLE001
-                pass
-            return tid, ""
+            for attempt in range(2):
+                try:
+                    html_text = self._fetcher(detail_url, timeout=min(max(timeout, 8.0), 10.0), use_proxy=use_proxy, cfg=root_cfg)
+                    parsed_item = adapter.parse_detail(html_text, entry, base_url)
+                    if parsed_item and (parsed_item.magnet or parsed_item.ed2k):
+                        return tid, parsed_item.magnet or "", parsed_item
+                    return tid, "", None
+                except Exception:  # noqa: BLE001
+                    if attempt == 0:
+                        time.sleep(0.25)
+            return tid, "", None
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(missing))) as pool:
-            for tid, magnet in pool.map(_fetch_one, missing):
+            for tid, magnet, parsed_item in pool.map(_fetch_one, missing):
+                if parsed_item is not None:
+                    if len(self._resolved_cache) > 400:
+                        self._resolved_cache.clear()
+                    self._resolved_cache[(site_id, tid)] = (now, parsed_item)
                 if magnet:
                     out[tid] = magnet
                     if len(self._hash_cache) > 400:
@@ -597,7 +605,7 @@ class WebSourcesPlugin:
         *,
         season: int | None = None,
     ) -> dict[str, Any]:
-        """批量并发解析选中下载页的磁力/电驴并组装结构化投递载荷。"""
+        """批量并发解析选中下载页的磁力/电驴并组装结构化投递载荷（复用测活缓存 + 瞬断自动重试）。"""
         import concurrent.futures
 
         adapter, base_url, use_proxy, timeout, root_cfg = self._site_fetch_params(site_id)
@@ -607,13 +615,33 @@ class WebSourcesPlugin:
         if len(wanted) > 30:
             raise ValueError("单次最多选择 30 条 BT影视 种子")
 
+        now = time.monotonic()
+
         def _fetch_item(tid: str) -> ResolvedItem | None:
+            cached = self._resolved_cache.get((site_id, tid))
+            if cached and now - cached[0] < 300.0:
+                return cached[1]
             detail_url = f"{base_url}/tdown/{tid}.html"
             entry = FeedEntry(site=site_id, entry_id=tid, detail_url=detail_url, raw_title="")
-            html_text = self._fetcher(detail_url, timeout=timeout, use_proxy=use_proxy, cfg=root_cfg)
-            parsed_item = adapter.parse_detail(html_text, entry, base_url)
-            if parsed_item and (parsed_item.magnet or parsed_item.ed2k):
-                return parsed_item
+            last_exc: Exception | None = None
+            for attempt in range(2):
+                try:
+                    html_text = self._fetcher(detail_url, timeout=max(timeout, 12.0), use_proxy=use_proxy, cfg=root_cfg)
+                    parsed_item = adapter.parse_detail(html_text, entry, base_url)
+                    if parsed_item and (parsed_item.magnet or parsed_item.ed2k):
+                        if len(self._resolved_cache) > 400:
+                            self._resolved_cache.clear()
+                        self._resolved_cache[(site_id, tid)] = (time.monotonic(), parsed_item)
+                        if parsed_item.magnet:
+                            self._hash_cache[(site_id, tid)] = (time.monotonic(), parsed_item.magnet)
+                        return parsed_item
+                    return None
+                except Exception as exc:  # noqa: BLE001
+                    last_exc = exc
+                    if attempt == 0:
+                        time.sleep(0.4)
+            if last_exc is not None:
+                raise last_exc
             return None
 
         resolved_items: list[ResolvedItem] = []

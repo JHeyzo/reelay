@@ -62,6 +62,13 @@ export type QrMode = 'cookie' | 'oauth';
 
 const qrBase = (mode: QrMode) => (mode === 'cookie' ? 'auth115/cookie/qr' : 'auth115/oauth/qr');
 
+export interface IStagingCleanupResult {
+  cleaned: number;
+  skipped_active: number;
+  skipped_with_videos: number;
+  errors: string[];
+}
+
 export const storageApi = {
   // 列目录/探活/写 Cookie 可能触发 115 串行请求，给 60s；扫码状态是 ~30s 长轮询（后端读超时 45s），给 65s。
   dirs: (cid: string, offset = 0, includeFiles = false) =>
@@ -71,6 +78,7 @@ export const storageApi = {
   auth115Status: () => get<IAuth115Status>('auth115/status'),
   auth115Ping: () => post<{ cookie: string; oauth: string; status: IAuth115Status }>('auth115/ping', undefined, 60_000),
   auth115SetCookie: (cookies: string) => put<{ ok: boolean; state: string }>('auth115/cookie', { cookies }, 60_000),
+  auth115CleanupStaging: () => post<IStagingCleanupResult>('auth115/cleanup-staging', {}, 90_000),
   qrStart: (mode: QrMode) => post<IQrStart>(qrBase(mode), undefined, 40_000),
   qrStatus: (mode: QrMode, uid: string) => get<IQrStatus>(`${qrBase(mode)}${query({ uid })}`, 65_000),
   qrImageUrl: (mode: QrMode, uid: string) => apiUrl(`${qrBase(mode)}/image${query({ uid })}`),

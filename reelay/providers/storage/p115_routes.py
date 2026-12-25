@@ -156,4 +156,16 @@ def router(service, storage) -> APIRouter:
         _probe_heartbeat(services, "p115_oauth", status=AuthState.UNKNOWN, error="", configured=False)
         return {"ok": True}
 
+    @api.post("/api/auth115/cleanup-staging")
+    async def cleanup_staging():
+        """扫描已配置保存目录下残留的 .reelay-* 暂存目录，跳过活跃任务与仍含视频文件的目录，其余移入 115 回收站。"""
+        active_tasks = service.list_tasks(state="queued,saving,stored,organizing,need_manual", limit=500)
+        active_ids = {str(item.get("task_id") or "") for item in active_tasks if item.get("task_id")}
+        save_dirs = dict(service.pipeline.save_dirs or {})
+        with shared_cooldown():
+            try:
+                return await storage.cleanup_leftover_staging(save_dirs, active_ids)
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(status_code=502, detail=f"清理残留暂存目录失败：{exc}") from exc
+
     return api

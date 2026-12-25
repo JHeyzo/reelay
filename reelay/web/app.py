@@ -63,6 +63,11 @@ def _frontend(app: FastAPI, frontend: Path) -> None:
         app.mount("/assets", _ImmutableAssets(directory=frontend / "assets"), name="assets")
     index = (frontend / "index.html").resolve()
 
+    index_headers = {
+        "Cache-Control": "no-store, no-cache, must-revalidate",
+        "Pragma": "no-cache",
+    }
+
     @app.get("/{path:path}", include_in_schema=False)
     async def spa(path: str):
         if path.startswith("api/"):
@@ -71,12 +76,12 @@ def _frontend(app: FastAPI, frontend: Path) -> None:
         if not candidate.is_relative_to(frontend):
             raise HTTPException(status_code=404, detail="文件不存在")
         if path and candidate.is_file():
-            headers = {"Cache-Control": "no-cache"} if candidate == index else None
+            headers = index_headers if candidate == index else None
             return FileResponse(candidate, headers=headers)
         # index 必须是 frontend 内的普通文件（拒绝越界软链）
         if not index.is_relative_to(frontend) or not index.is_file() or index.is_symlink():
             raise HTTPException(status_code=404, detail="文件不存在")
-        return FileResponse(index, headers={"Cache-Control": "no-cache"})
+        return FileResponse(index, headers=index_headers)
 
 
 def mount_provider_routes(app: FastAPI, registry, service) -> None:

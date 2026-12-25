@@ -86,5 +86,5 @@ export const mediaSearchApi = {
       save_dir_alias: options?.saveDirAlias || null,
       season: options?.season ?? null,
       replace_task_id: options?.replaceTaskId || null,
-    }),
+    }, 60_000),
 };

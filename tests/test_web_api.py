@@ -524,7 +524,7 @@ class TestCompression(WebCase):
         for path in ("/", "/tasks", "/index.html"):
             response = self.client.get(path)
             self.assertEqual(response.status_code, 200)
-            self.assertEqual(response.headers.get("cache-control"), "no-cache", path)
+            self.assertEqual(response.headers.get("cache-control"), "no-store, no-cache, must-revalidate", path)
 
     def test_small_responses_are_not(self):
         response = self.client.get("/api/health", headers={"Accept-Encoding": "gzip"})
