@@ -134,7 +134,7 @@ export function InboxCard({ item, dirs, dirPaths, selected, busy, onToggle, onOp
                 {item.year ? <span className="shrink-0 font-mono text-xs text-faint">{item.year}</span> : null}
               </h3>
             </button>
-            {can('approve') || can('reject') ? (
+            {can('approve') || can('reject') || can('abandon') || can('dismiss') ? (
               <label className="-m-2.5 grid size-9 shrink-0 cursor-pointer place-items-center sm:-m-1 sm:size-6">
                 <input
                   type="checkbox"
@@ -250,7 +250,12 @@ export function InboxCard({ item, dirs, dirPaths, selected, busy, onToggle, onOp
             size="sm"
             variant="ghost"
             disabled={busy}
-            onClick={() => openSubmitDialog({ tab: 'search', source: 'all', query: item.title!.trim() })}
+            onClick={() => openSubmitDialog({
+              tab: 'search',
+              source: 'all',
+              query: item.title!.trim(),
+              originalTitle: item.original_title?.trim() || undefined,
+            })}
             title="按片名在 BT影视 / YYSUB 重新搜索其他版本，选好直通 115"
             aria-label="换源重搜"
             className="shrink-0 px-2 text-muted-foreground hover:text-primary-ink"
@@ -279,7 +284,7 @@ export function InboxCard({ item, dirs, dirPaths, selected, busy, onToggle, onOp
             className={ghostDanger}
             onClick={() => void confirmAbandon(item.title, item.transfer_partial).then((ok) => { if (ok) onAct('abandon'); })}
           >
-            <Trash2 />放弃
+            <Trash2 />取消任务
           </Button>
         ) : null}
         {can('dismiss') ? (

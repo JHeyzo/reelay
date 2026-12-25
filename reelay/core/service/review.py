@@ -85,8 +85,8 @@ class ReviewMixin(ServiceBase):
                 "overview": p.raw_fields.get("overview") or "",
                 "original_title": p.raw_fields.get("original_title") or "",
                 "genres": list(dict.fromkeys(
-                    [g.replace("（剧集）", "").strip() for g in (p.genres or []) if isinstance(g, str) and g.strip()]
-                    + [GENRES[gid].replace("（剧集）", "").strip() for gid in (p.genre_ids or []) if gid in GENRES]
+                    [g.replace("（剧集）", "").replace("（电影）", "").strip() for g in (p.genres or []) if isinstance(g, str) and g.strip()]
+                    + [GENRES[gid].replace("（剧集）", "").replace("（电影）", "").strip() for gid in (p.genre_ids or []) if gid in GENRES]
                 )),
                 "cast": list(p.raw_fields.get("cast") or [])[:4],
                 "save_dir_alias": ctx.save_dir_alias,

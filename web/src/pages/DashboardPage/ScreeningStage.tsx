@@ -376,7 +376,12 @@ export function ScreeningStage({
                   size="default"
                   variant="outline"
                   disabled={busy}
-                  onClick={() => openSubmitDialog({ tab: 'search', source: 'all', query: item.title!.trim() })}
+                  onClick={() => openSubmitDialog({
+                    tab: 'search',
+                    source: 'all',
+                    query: item.title!.trim(),
+                    originalTitle: item.original_title?.trim() || undefined,
+                  })}
                   title="按片名在 BT影视 / YYSUB 重新搜索其他版本，选好直通 115"
                 >
                   <Search className="size-3.5" />
@@ -410,7 +415,7 @@ export function ScreeningStage({
                   className="text-destructive-ink not-disabled:hover:bg-destructive/12"
                   onClick={() => void confirmAbandon(item.title, item.transfer_partial).then((ok) => { if (ok) onAct('abandon'); })}
                 >
-                  <Trash2 className="size-3.5" />放弃
+                  <Trash2 className="size-3.5" />取消任务
                 </Button>
               ) : null}
               {can('dismiss') ? (

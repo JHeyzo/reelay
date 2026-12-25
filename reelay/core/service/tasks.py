@@ -274,6 +274,7 @@ class TaskOpsMixin(ServiceBase):
             "reject": lambda task_id: self.reject(task_id, _advice_context=shared_advice, _stored_series=shared_stored),
             "retry": self.retry,
             "reparse": self.reparse,
+            "abandon": self.abandon_transfer,
         }
         if action not in operations:
             raise ValueError(f"批量操作只能是 {'、'.join(operations)}")

@@ -315,5 +315,57 @@ class StorageBrowseAndSafetyTests(unittest.TestCase):
             storage.rename_item("12345", "   ")
 
 
+class BroadcastSafetyAndYysubProxyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_broadcast_web_sources_default_to_manual_even_when_global_auto(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = open_service(Path(tmp))
+            try:
+                svc.pipeline.cfg["defaults"]["approval_mode"] = "auto"
+                svc.pipeline.cfg["sources"] = []
+
+                # 普通 TG 频道仍继承全局 auto
+                self.assertEqual(svc.pipeline.rule_for("@my_tg_channel")["approval_mode"], "auto")
+                # 全站广播源 btbtla / yysub 未显式配置时默认强制 manual，防误灌 115
+                self.assertEqual(svc.pipeline.rule_for("btbtla")["approval_mode"], "manual")
+                self.assertEqual(svc.pipeline.rule_for("yysub")["approval_mode"], "manual")
+
+                # 显式单独配置 approval_mode: auto 时尊重用户显式配置
+                svc.pipeline.cfg["sources"] = [{"bot": "btbtla", "approval_mode": "auto"}]
+                self.assertEqual(svc.pipeline.rule_for("btbtla")["approval_mode"], "auto")
+            finally:
+                svc.store.close()
+
+    async def test_yysub_search_runs_inside_pipeline_scope_for_proxy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = open_service(Path(tmp))
+            try:
+                svc.pipeline.cfg["proxy"] = {"url": "http://127.0.0.1:7890"}
+                svc.pipeline.cfg["yysub"]["use_proxy"] = True
+                captured_proxy: list[str | None] = []
+
+                def fake_search(self_client, keyword):
+                    captured_proxy.append(self_client._proxy_url())
+                    return []
+
+                with mock.patch("reelay.core.yysub.YysubClient.search", new=fake_search):
+                    res = await svc.yysub_search("欲望的陷阱")
+                self.assertEqual(res, {"items": []})
+                self.assertEqual(captured_proxy, ["http://127.0.0.1:7890"])
+            finally:
+                svc.store.close()
+
+    async def test_bulk_accepts_abandon_action(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = open_service(Path(tmp))
+            try:
+                # 空或不存在的 task_id 不会触发不支持 action 的 ValueError，而是返回 stale 失败条目
+                results = await svc.bulk("abandon", ["nonexistent-task"])
+                self.assertEqual(len(results), 1)
+                self.assertFalse(results[0]["ok"])
+                self.assertTrue(results[0]["stale"])
+            finally:
+                svc.store.close()
+
+
 if __name__ == "__main__":
     unittest.main()

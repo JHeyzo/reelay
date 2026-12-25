@@ -1,5 +1,5 @@
 import {
-  AlertTriangle, Ban, BellPlus, Check, ChevronDown, CircleAlert, Clock, FolderTree, Loader2, Pencil, RefreshCw, RotateCcw, Search, ShieldCheck, Star, Trash2, X,
+  AlertTriangle, Ban, BellPlus, Check, ChevronDown, CircleAlert, Clock, Copy, FolderTree, Loader2, Pencil, RefreshCw, RotateCcw, Search, ShieldCheck, Star, Trash2, X,
 } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
@@ -29,7 +29,7 @@ import {
   ACTION_DONE, ACTION_ENDPOINT, actionBody, allows, buildParsedPatch, isParsedDirty, type PostedAction,
 } from '@/lib/taskActions';
 import type { IOrganizeConflict, IParsedResource, ITaskDetail, ITransferPartial, TaskActionName } from '@/lib/types';
-import { cn, errorMessage } from '@/lib/utils';
+import { cn, copyText, errorMessage } from '@/lib/utils';
 
 const MEDIA_TYPES = Object.entries(MEDIA_TYPE_LABELS).map(([value, label]) => ({ value, label }));
 
@@ -274,13 +274,30 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
   const confScore = meta.confidence?.score;
   const confPct = confScore !== undefined ? Math.round(confScore * 100) : null;
   const searchTitle = (parsed?.title ?? '').trim();
+  const rawFields = (parsed?.raw_fields ?? {}) as Record<string, unknown>;
+  const originalTitle = typeof rawFields.original_title === 'string' ? rawFields.original_title.trim() : '';
   const canSearchAlt = Boolean(detail && detail.state !== 'done' && searchTitle);
   const cloudRecheck = detail?.cloud_recheck ?? null;
+  const [copiedOrig, setCopiedOrig] = useState(false);
+
+  const copyOriginalTitle = () => {
+    if (!originalTitle) return;
+    copyText(originalTitle).then(() => {
+      setCopiedOrig(true);
+      toast.success('已复制原片名');
+      window.setTimeout(() => setCopiedOrig(false), 1500);
+    }).catch(() => toast.error('无法访问剪贴板，请手动复制'));
+  };
 
   const searchAlternative = () => {
     if (!searchTitle) return;
     onClose();
-    openSubmitDialog({ tab: 'search', source: 'all', query: searchTitle });
+    openSubmitDialog({
+      tab: 'search',
+      source: 'all',
+      query: searchTitle,
+      originalTitle: originalTitle || undefined,
+    });
   };
 
   const footer = detail && (detail.actions.length > 0 || canSearchAlt) ? (
@@ -338,7 +355,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
               className={dangerBtn}
               onClick={() => void confirmAbandon(parsed?.title, partial).then((ok) => { if (ok) void run('abandon'); })}
             >
-              <Trash2 />放弃并删除
+              <Trash2 />取消任务
             </Button>
           ) : null}
           {can('reorganize') || conflict ? (
@@ -393,10 +410,8 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
   ) : null;
 
   const autoAlias = detail?.state === 'pending_approval' ? detail.auto_dir?.split('/')[0] : detail?.context.save_dir_alias;
-  const rawFields = (parsed?.raw_fields ?? {}) as Record<string, unknown>;
   const rating = typeof rawFields.rating === 'number' && rawFields.rating > 0 ? rawFields.rating : null;
   const overview = typeof rawFields.overview === 'string' ? rawFields.overview.trim() : '';
-  const originalTitle = typeof rawFields.original_title === 'string' ? rawFields.original_title.trim() : '';
   const metadataSource = typeof rawFields.metadata_source === 'string' ? rawFields.metadata_source.trim() : '';
   const parseCategory = typeof (detail?.context.meta?.parse as Record<string, unknown> | undefined)?.category === 'string'
     ? String((detail?.context.meta?.parse as Record<string, unknown>).category)
@@ -405,7 +420,9 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
     ? rawFields.cast.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).slice(0, 6)
     : [];
   const genres = Array.isArray(parsed?.genres)
-    ? parsed.genres.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((g) => g.replace('（剧集）', '').trim())
+    ? parsed.genres
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .map((g) => g.replace('（剧集）', '').replace('（电影）', '').trim())
     : [];
   const sourceTitle = rawSourceTitle(detail?.context.raw.source);
   const editorExpanded = editing || dirty;
@@ -457,7 +474,18 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
               </div>
 
               {originalTitle && originalTitle !== parsed?.title ? (
-                <p className="truncate text-xs text-muted-foreground">{originalTitle}</p>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <p className="truncate text-xs text-muted-foreground">{originalTitle}</p>
+                  <button
+                    type="button"
+                    onClick={copyOriginalTitle}
+                    aria-label="复制原片名"
+                    title="复制原片名"
+                    className="press grid size-5 shrink-0 place-items-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                  >
+                    {copiedOrig ? <Check className="size-3 text-success-ink" /> : <Copy className="size-3" />}
+                  </button>
+                </div>
               ) : null}
 
               {/* 35mm 规格栏 */}

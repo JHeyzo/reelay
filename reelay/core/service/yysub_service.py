@@ -60,6 +60,16 @@ class YysubMixin(ServiceBase):
             "seen_count": len(seen),
         }
 
+    async def _run_yysub(self, fn, *args: Any, **kwargs: Any) -> Any:
+        """在带当前配置作用域的工作线程里调用 YYSUB 客户端，确保 proxy 等运行时配置能被读取。"""
+        cfg = self.pipeline.cfg
+
+        def _invoke():
+            with self.pipeline.scope(cfg):
+                return fn(*args, **kwargs)
+
+        return await asyncio.to_thread(_invoke)
+
     async def yysub_test(
         self,
         *,
@@ -69,7 +79,7 @@ class YysubMixin(ServiceBase):
     ) -> dict[str, Any]:
         client = self._yysub_client(cookie=cookie, base_url=base_url, use_proxy=use_proxy)
         try:
-            info = await asyncio.to_thread(client.probe_auth)
+            info = await self._run_yysub(client.probe_auth)
         except (YysubAuthError, YysubBlockedError, YysubError) as exc:
             raise ValueError(str(exc)) from None
         return info
@@ -82,7 +92,7 @@ class YysubMixin(ServiceBase):
         rid = extract_rid(q)
         try:
             if rid:
-                detail = await asyncio.to_thread(client.fetch_detail, rid)
+                detail = await self._run_yysub(client.fetch_detail, rid)
                 return {"items": [{
                     "rid": detail.rid,
                     "title": detail.title,
@@ -94,7 +104,7 @@ class YysubMixin(ServiceBase):
                     "published_at": None,
                     "updated_at": None,
                 }]}
-            items = await asyncio.to_thread(client.search, q)
+            items = await self._run_yysub(client.search, q)
         except (YysubAuthError, YysubBlockedError, YysubError) as exc:
             raise ValueError(str(exc)) from None
         return {"items": [item.to_dict() for item in items]}
@@ -105,12 +115,12 @@ class YysubMixin(ServiceBase):
             raise ValueError("无效的 YYSUB 资源编号或链接")
         client = self._yysub_client()
         try:
-            res_list = await asyncio.to_thread(client.fetch_list, clean)
+            res_list = await self._run_yysub(client.fetch_list, clean)
         except (YysubAuthError, YysubBlockedError, YysubError) as exc:
             raise ValueError(str(exc)) from None
         detail_dict: dict[str, Any] = {}
         try:
-            detail = await asyncio.to_thread(client.fetch_detail, clean)
+            detail = await self._run_yysub(client.fetch_detail, clean)
             detail_dict = detail.to_dict()
         except Exception:  # noqa: BLE001 - 详情元数据补全失败不影响返回下载列表
             pass
@@ -135,7 +145,7 @@ class YysubMixin(ServiceBase):
 
         client = self._yysub_client()
         try:
-            res_list = await asyncio.to_thread(client.fetch_list, clean_rid)
+            res_list = await self._run_yysub(client.fetch_list, clean_rid)
         except (YysubAuthError, YysubBlockedError, YysubError) as exc:
             raise ValueError(str(exc)) from None
 
@@ -149,7 +159,7 @@ class YysubMixin(ServiceBase):
             if idx > 0:
                 await asyncio.sleep(0.4)
             try:
-                link = await asyncio.to_thread(yysub_poller._resolve_item_link, client, item, clean_rid)
+                link = await self._run_yysub(yysub_poller._resolve_item_link, client, item, clean_rid)
             except (YysubAuthError, YysubBlockedError, YysubError) as exc:
                 raise ValueError(str(exc)) from None
             if link:
@@ -165,7 +175,7 @@ class YysubMixin(ServiceBase):
         detail_genres: list[str] = []
         detail_cast: list[str] = []
         try:
-            detail = await asyncio.to_thread(client.fetch_detail, clean_rid)
+            detail = await self._run_yysub(client.fetch_detail, clean_rid)
             detail_orig, detail_year = detail.original_title, detail.year
             detail_imdb = detail.imdb_id
             detail_poster = detail.poster

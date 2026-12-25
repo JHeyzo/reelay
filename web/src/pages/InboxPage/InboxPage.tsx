@@ -1,4 +1,4 @@
-import { ArrowLeft, CheckCheck, Inbox, Search, Sparkles, Wand2, X } from 'lucide-react';
+import { ArrowLeft, CheckCheck, Inbox, Search, Sparkles, Trash2, Wand2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useLiveReload } from '@/hooks/useLiveReload';
@@ -17,6 +17,7 @@ import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAsync } from '@/hooks/useAsync';
 import { refreshDashboard } from '@/hooks/useDashboard';
+import { confirmDialog } from '@/lib/confirm';
 import { CONFLICT_DONE } from '@/lib/conflict';
 import type { ChangeScope } from '@/lib/realtime';
 import { announceIgnoredWork, announceSubscription, confirmIgnoreWork } from '@/lib/subscriptions';
@@ -86,8 +87,13 @@ export default function InboxPage() {
   }, [pending, mutate]);
 
   const items = useMemo(() => visibleItems(data?.[tab].items ?? [], query, sort), [data, tab, query, sort]);
-  // 已不在列表里的选择不算数
-  const chosen = useMemo(() => new Set(pending.filter((i) => selected.has(i.task_id)).map((i) => i.task_id)), [pending, selected]);
+  const tabPool = useMemo(() => (tab === 'pending_approval' ? pending : data?.need_manual.items ?? []), [tab, pending, data]);
+  // 已不在当前列表里的选择不算数
+  const chosen = useMemo(() => new Set(tabPool.filter((i) => selected.has(i.task_id)).map((i) => i.task_id)), [tabPool, selected]);
+  const chosenManual = useMemo(
+    () => (tab === 'need_manual' ? tabPool.filter((i) => chosen.has(i.task_id)) : []),
+    [tab, tabPool, chosen],
+  );
   const dirs = data?.pending_approval.save_dirs ?? [];
   const dirPaths = data?.pending_approval.save_dir_paths ?? {};
 
@@ -117,7 +123,7 @@ export default function InboxPage() {
   };
 
   /** dir 只对批准生效：统一改存到该目录，空值各自按分类存放。 */
-  const batch = async (action: 'approve' | 'reject', ids: string[], dir?: string) => {
+  const batch = async (action: 'approve' | 'reject' | 'abandon', ids: string[], dir?: string) => {
     if (!ids.length) return;
     markBusy(ids, true);
     try {
@@ -126,12 +132,39 @@ export default function InboxPage() {
       remove(ids.filter((id) => !failedIds.has(id)));
       void refreshDashboard();
       if (result.failed.length) toast.error(`${result.done} 条成功，${result.failed.length} 条失败：${result.failed[0].error}`);
-      else toast.success(action === 'approve' ? `已批准 ${result.done} 条，开始转存` : `已忽略 ${result.done} 条`);
+      else toast.success(
+        action === 'approve'
+          ? `已批准 ${result.done} 条，开始转存`
+          : action === 'abandon'
+            ? `已取消 ${result.done} 条任务并清理 115 暂存目录`
+            : `已忽略 ${result.done} 条`,
+      );
     } catch (err) {
       toast.error(errorMessage(err, '批量操作失败'));
     } finally {
       markBusy(ids, false);
     }
+  };
+
+  const batchCancelManual = async () => {
+    if (!chosenManual.length) return;
+    const abandonIds = chosenManual.filter((i) => i.actions.includes('abandon')).map((i) => i.task_id);
+    const dismissIds = chosenManual.filter((i) => !i.actions.includes('abandon') && i.actions.includes('dismiss')).map((i) => i.task_id);
+    if (!abandonIds.length && !dismissIds.length) {
+      toast.info('所选条目不支持取消或忽略');
+      return;
+    }
+    const ok = await confirmDialog({
+      title: `批量取消这 ${abandonIds.length + dismissIds.length} 条任务？`,
+      description: abandonIds.length
+        ? `其中 ${abandonIds.length} 条将取消 115 云下载任务，并将独占暂存目录移入 115 回收站（可恢复）。`
+        : '所选待人工条目将被忽略并不再提醒。',
+      confirmText: '确认取消任务',
+      destructive: true,
+    });
+    if (!ok) return;
+    if (abandonIds.length) await batch('abandon', abandonIds);
+    if (dismissIds.length) await batch('reject', dismissIds);
   };
 
   const followAdvice = async () => {
@@ -178,7 +211,7 @@ export default function InboxPage() {
   return (
     <Page
       title="审片 · 批量模式"
-      description="一次勾选多条统一转存、改目录或忽略；想单手逐条滑卡可随时返回。"
+      description="一次勾选多条统一转存、改目录或批量取消任务；想单手逐条滑卡可随时返回。"
       actions={(
         <Button asChild variant="outline" size="sm">
           <Link to="/dashboard"><ArrowLeft className="size-3.5" />返回审片</Link>
@@ -204,7 +237,7 @@ export default function InboxPage() {
 
       {data && inbox.error ? <RefreshError error={`刷新失败：${inbox.error}`} onRetry={reload} /> : null}
 
-      {tab === 'pending_approval' && items.length > 0 ? (
+      {items.length > 0 ? (
         <div className={cn(
           'sticky top-[calc(3.5rem+env(safe-area-inset-top))] z-20 mb-4 flex flex-wrap items-center gap-2 rounded-lg bg-popover px-3.5 py-2.5 ring-1 shadow-raised lg:top-[4.25rem]',
           chosen.size > 0 ? 'ring-primary/50' : 'ring-line-strong',
@@ -224,24 +257,38 @@ export default function InboxPage() {
             )}
           </label>
           <div className="ml-auto flex items-center gap-2">
-            {dirs.length > 1 ? (
-              <Select value={batchDir} onValueChange={setBatchDir} disabled={!chosen.size || working}
-                placeholder="各自按分类存放" aria-label="批量保存目录"
-                options={dirs.map((d) => ({ value: d, label: `改存到「${d}」` }))} className="hidden w-40 font-mono text-xs md:block" />
-            ) : null}
-            {pending.some((i) => i.advice) ? (
-              <Button size="sm" variant="outline" disabled={!chosen.size || working} onClick={() => void followAdvice()}
-                title="所选条目按各自的建议批准或忽略；需要你看一下的保留">
-                <Wand2 /><span>按建议<span className="max-sm:hidden">处理</span></span>
+            {tab === 'pending_approval' ? (
+              <>
+                {dirs.length > 1 ? (
+                  <Select value={batchDir} onValueChange={setBatchDir} disabled={!chosen.size || working}
+                    placeholder="各自按分类存放" aria-label="批量保存目录"
+                    options={dirs.map((d) => ({ value: d, label: `改存到「${d}」` }))} className="hidden w-40 font-mono text-xs md:block" />
+                ) : null}
+                {pending.some((i) => i.advice) ? (
+                  <Button size="sm" variant="outline" disabled={!chosen.size || working} onClick={() => void followAdvice()}
+                    title="所选条目按各自的建议批准或忽略；需要你看一下的保留">
+                    <Wand2 /><span>按建议<span className="max-sm:hidden">处理</span></span>
+                  </Button>
+                ) : null}
+                <Button size="sm" variant="outline" disabled={!chosen.size || working} onClick={() => void batch('reject', [...chosen])}
+                  className="text-destructive-ink not-disabled:hover:bg-destructive/12 not-disabled:hover:text-destructive-ink">
+                  <X /><span>忽略<span className="max-sm:hidden">所选</span></span>
+                </Button>
+                <Button size="sm" disabled={!chosen.size || working} onClick={() => void batch('approve', [...chosen], batchDir)}>
+                  <CheckCheck /><span>转存<span className="max-sm:hidden">所选</span></span>
+                </Button>
+              </>
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!chosen.size || working}
+                onClick={() => void batchCancelManual()}
+                className="border-destructive/40 text-destructive-ink not-disabled:hover:bg-destructive/12 not-disabled:hover:text-destructive-ink"
+              >
+                <Trash2 /><span>批量取消任务</span>
               </Button>
-            ) : null}
-            <Button size="sm" variant="outline" disabled={!chosen.size || working} onClick={() => void batch('reject', [...chosen])}
-              className="text-destructive-ink not-disabled:hover:bg-destructive/12 not-disabled:hover:text-destructive-ink">
-              <X /><span>忽略<span className="max-sm:hidden">所选</span></span>
-            </Button>
-            <Button size="sm" disabled={!chosen.size || working} onClick={() => void batch('approve', [...chosen], batchDir)}>
-              <CheckCheck /><span>转存<span className="max-sm:hidden">所选</span></span>
-            </Button>
+            )}
           </div>
         </div>
       ) : null}

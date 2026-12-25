@@ -11,6 +11,7 @@ export interface SubmitDialogRequest {
   tab?: 'search' | 'paste' | 'yysub';
   source?: MediaSearchSource;
   query?: string;
+  originalTitle?: string;
   ownedEpisodes?: SubmitDialogOwnedEpisodes;
 }
 

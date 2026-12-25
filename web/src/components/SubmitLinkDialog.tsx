@@ -58,6 +58,7 @@ interface SubmitLinkDialogProps {
   initialTab?: 'search' | 'paste' | 'yysub';
   initialSource?: MediaSearchSource;
   initialQuery?: string;
+  originalTitle?: string;
   ownedEpisodes?: SubmitDialogOwnedEpisodes;
   onSubmitted?: (task: ITaskDetail) => void;
 }
@@ -70,6 +71,7 @@ export function SubmitLinkDialog({
   initialTab = 'search',
   initialSource,
   initialQuery = '',
+  originalTitle = '',
   ownedEpisodes,
   onSubmitted,
 }: SubmitLinkDialogProps) {
@@ -442,6 +444,41 @@ export function SubmitLinkDialog({
                     搜片
                   </Button>
                 </form>
+
+                {/* 一键切换原片名 / 译名搜索胶囊 */}
+                {originalTitle.trim() && originalTitle.trim().toLowerCase() !== initialQuery.trim().toLowerCase() ? (
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    {query.trim().toLowerCase() !== originalTitle.trim().toLowerCase() ? (
+                      <button
+                        type="button"
+                        disabled={searching}
+                        onClick={() => {
+                          const alt = originalTitle.trim();
+                          setQuery(alt);
+                          void runSearch(alt, source);
+                        }}
+                        className="press inline-flex max-w-full items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-1 text-[11.5px] font-medium text-primary-ink hover:bg-primary/18 disabled:opacity-50"
+                      >
+                        <Search className="size-3 shrink-0" />
+                        <span className="truncate">改搜原名：{originalTitle.trim()}</span>
+                      </button>
+                    ) : initialQuery.trim() ? (
+                      <button
+                        type="button"
+                        disabled={searching}
+                        onClick={() => {
+                          const zh = initialQuery.trim();
+                          setQuery(zh);
+                          void runSearch(zh, source);
+                        }}
+                        className="press inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-secondary/80 px-2.5 py-1 text-[11.5px] font-medium text-foreground/90 hover:bg-accent disabled:opacity-50"
+                      >
+                        <Search className="size-3 shrink-0" />
+                        <span className="truncate">改搜译名：{initialQuery.trim()}</span>
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
 
                 {/* 统一来源切换胶囊 */}
                 <div className="flex items-center justify-between gap-2">

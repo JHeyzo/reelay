@@ -245,8 +245,16 @@ class _ConfigMixin(_PipelineState):
                     return hook.preview(ctx)
         return ctx.save_dir_alias or ctx.source_rule.get("save_to") or "默认"
 
+    # 全站广播巡检源（每次抓全站大量新片）：除非用户在 sources 里显式给它单独配了 approval_mode，
+    # 否则始终默认走人工确认（manual），不继承全局 defaults.approval_mode=auto，避免误把全站陌生磁力全灌进 115。
+    _BROADCAST_WEB_SOURCES = frozenset({"btbtla", "yysub"})
+
     def rule_for(self, source: str) -> dict[str, Any]:
         merged = copy.deepcopy(self.cfg["defaults"])
         merged["forward"] = copy.deepcopy(self.cfg["forward"])
         rule = find_source(self.cfg["sources"], source)  # 一张卡片可以写多个来源，共用它的设置
-        return merge_config(merged, rule) if rule else merged
+        out = merge_config(merged, rule) if rule else merged
+        src_key = (source or "").strip().lower()
+        if src_key in self._BROADCAST_WEB_SOURCES and not (isinstance(rule, dict) and rule.get("approval_mode")):
+            out["approval_mode"] = "manual"
+        return out

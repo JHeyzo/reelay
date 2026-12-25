@@ -691,7 +691,14 @@ class YysubClient:
         except YysubError:
             raise
         except Exception as exc:
-            raise YysubError(f"请求 YYSUB 失败：{exc}") from exc
+            msg = str(exc)
+            lowered = msg.lower()
+            if isinstance(exc, TimeoutError) or "timed out" in lowered or "timeout" in lowered:
+                if not via:
+                    hint = "请在「设置 → 渠道 → YYSUB」开启「使用代理」，并在「高级与系统」填写代理地址"
+                    raise YysubError(f"连接 YYSUB 超时（当前未走代理），{hint}") from exc
+                raise YysubError("通过代理连接 YYSUB 超时，请稍后重试或检查代理线路") from exc
+            raise YysubError(f"请求 YYSUB 失败：{msg}") from exc
 
         text = body_bytes.decode("utf-8", errors="replace")
         if _is_cf_challenge(status, text):

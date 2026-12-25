@@ -1,8 +1,9 @@
 import {
-  Check, ChevronLeft, ChevronRight, FolderInput, Inbox, Loader2, MoreHorizontal, Search, ShieldCheck, Sparkles, Star, Trash2, X,
+  Check, ChevronLeft, ChevronRight, Copy, FolderInput, Inbox, Loader2, MoreHorizontal, Search, ShieldCheck, Sparkles, Star, Trash2, X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { toast } from 'sonner';
 import { MediaCover } from '@/components/app/MediaCover';
 import { Sheet } from '@/components/app/Sheet';
 import { confirmAbandon } from '@/lib/conflict';
@@ -10,7 +11,7 @@ import { episodeLabel, friendlySourceName, mediaTypeLabel, posterUrl, relativeTi
 import { openSubmitDialog } from '@/lib/submitDialog';
 import { allows, type PostedAction } from '@/lib/taskActions';
 import type { IInboxItem } from '@/lib/types';
-import { cn } from '@/lib/utils';
+import { cn, copyText } from '@/lib/utils';
 import type { InboxTab } from '@/pages/InboxPage/inbox';
 
 type SwipeDir = 'next' | 'prev';
@@ -47,6 +48,7 @@ export function MobileSwipeDeck({
   onAct: (item: IInboxItem, action: PostedAction, opts?: { dir?: string }) => void;
 }) {
   const [dirSheetOpen, setDirSheetOpen] = useState(false);
+  const [copiedTaskId, setCopiedTaskId] = useState<string | null>(null);
   const [dragX, setDragX] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [exitDir, setExitDir] = useState<SwipeDir | null>(null);
@@ -237,13 +239,17 @@ export function MobileSwipeDeck({
         };
 
   const dragProgress = Math.min(1, Math.abs(dragX) / 60);
+  const originalTitle = (item.original_title ?? '').trim();
+  const cleanGenres = (item.genres ?? [])
+    .map((g) => g.replace('（剧集）', '').replace('（电影）', '').trim())
+    .filter(Boolean);
 
   return (
-    <div className="flex flex-1 flex-col px-4 pt-3 pb-4 lg:hidden">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 pt-2.5 pb-1.5 lg:hidden">
       {/* 顶栏：审片 (1/3) + 批量 */}
-      <div className="mb-3 flex items-center justify-between gap-2">
+      <div className="mb-2.5 flex shrink-0 items-center justify-between gap-2">
         <div className="flex items-baseline gap-2">
-          <h1 className="font-serif text-[22px] font-bold tracking-[0.01em] text-foreground">
+          <h1 className="font-serif text-[21px] font-bold tracking-[0.01em] text-foreground">
             审片
           </h1>
           <span className="font-mono text-xs font-medium text-muted-foreground tabular-nums">
@@ -282,7 +288,7 @@ export function MobileSwipeDeck({
         </div>
       </div>
 
-      {/* 中央大卡片（横剧照底图 + 完整 2:3 竖海报 + 完整剧情概览，丝滑左右切卡） */}
+      {/* 中央一体化完整卡片（剧照头图 + 剧情滚动 + 状态条 + 卡片底栏三键），与底部悬浮 Dock 形成清晰双层结构 */}
       <div
         className="relative flex min-h-0 flex-1 flex-col overflow-hidden touch-pan-y select-none"
         onTouchStart={onTouchStart}
@@ -319,11 +325,13 @@ export function MobileSwipeDeck({
             !dragging && !exitDir && enterDir === 'prev' && 'animate-card-in-prev',
           )}
         >
-          {/* 上半区：横版剧照头图 + 左下完整 2:3 竖海报 + 右侧标题与规格 */}
-          <button
-            type="button"
+          {/* 上半区：横版剧照头图 + 左下完整 2:3 竖海报 + 右侧标题/原名复制/规格 */}
+          <div
+            role="button"
+            tabIndex={0}
             onClick={() => onOpenDetail(item.task_id)}
-            className="relative shrink-0 overflow-hidden bg-secondary px-4 pt-3.5 pb-4 text-left"
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpenDetail(item.task_id); } }}
+            className="relative shrink-0 cursor-pointer overflow-hidden bg-secondary px-4 pt-3 pb-3.5 text-left"
           >
             {backdropSrc ? (
               <img
@@ -344,10 +352,10 @@ export function MobileSwipeDeck({
             )}
             <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-card via-card/70 to-background/30" />
 
-            {/* 顶部角标：左推荐度 + 右评分与时间 */}
+            {/* 顶部角标：左状态 / 右评分+时间 */}
             <div className="relative z-10 flex items-center justify-between gap-2">
               <span className={cn(
-                'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold backdrop-blur-md',
+                'inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold backdrop-blur-md',
                 manual
                   ? 'bg-destructive/85 text-destructive-foreground'
                   : 'bg-background/75 text-success-ink ring-1 ring-success/30',
@@ -357,29 +365,29 @@ export function MobileSwipeDeck({
               </span>
               <div className="flex items-center gap-1.5">
                 {item.rating ? (
-                  <span className="inline-flex items-center gap-0.5 rounded-full bg-black/75 px-2 py-1 font-mono text-[11px] font-bold text-[#e5a93c] backdrop-blur-md">
+                  <span className="inline-flex items-center gap-0.5 rounded-full bg-black/75 px-2 py-0.5 font-mono text-[11px] font-bold text-[#e5a93c] backdrop-blur-md">
                     <Star className="size-2.5 fill-current" />
                     {item.rating.toFixed(1)}
                   </span>
                 ) : null}
-                <span className="rounded-full bg-background/70 px-2.5 py-1 font-mono text-[11px] text-foreground/85 backdrop-blur-md">
+                <span className="rounded-full bg-background/70 px-2.5 py-0.5 font-mono text-[11px] text-foreground/85 backdrop-blur-md">
                   {relativeTime(item.created_at)}
                 </span>
               </div>
             </div>
 
             {/* 主体图文：左完整 2:3 竖海报 + 右片名/原名/规格 */}
-            <div className="relative z-10 mt-4 flex items-end gap-3.5">
+            <div className="relative z-10 mt-3 flex items-end gap-3.5">
               <MediaCover
                 title={item.title}
                 posterPath={item.poster_path}
                 mediaType={item.media_type}
                 quality="w342"
-                className="w-[82px] shrink-0 rounded-lg shadow-xl ring-1 ring-white/15"
+                className="w-[78px] shrink-0 rounded-lg shadow-xl ring-1 ring-white/15"
               />
-              <div className="min-w-0 flex-1 space-y-1.5 pb-0.5">
+              <div className="min-w-0 flex-1 space-y-1 pb-0.5">
                 <div className="flex items-baseline gap-1.5">
-                  <h2 className="line-clamp-2 text-[19px] font-bold leading-snug text-foreground">
+                  <h2 className="line-clamp-2 text-[18px] font-bold leading-snug text-foreground">
                     {item.title || '尚未识别片名'}
                   </h2>
                   {item.year ? (
@@ -387,8 +395,26 @@ export function MobileSwipeDeck({
                   ) : null}
                 </div>
 
-                {item.original_title && item.original_title !== item.title ? (
-                  <p className="truncate text-[11.5px] text-muted-foreground">{item.original_title}</p>
+                {originalTitle && originalTitle !== item.title ? (
+                  <div className="flex items-center gap-1 min-w-0">
+                    <p className="truncate text-[11.5px] text-muted-foreground">{originalTitle}</p>
+                    <button
+                      type="button"
+                      aria-label="复制原片名"
+                      title="复制原片名"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        copyText(originalTitle).then(() => {
+                          setCopiedTaskId(item.task_id);
+                          toast.success('已复制原片名');
+                          window.setTimeout(() => setCopiedTaskId((cur) => (cur === item.task_id ? null : cur)), 1500);
+                        }).catch(() => toast.error('无法访问剪贴板'));
+                      }}
+                      className="press grid size-5 shrink-0 place-items-center rounded text-muted-foreground/85 hover:bg-background/70 hover:text-foreground"
+                    >
+                      {copiedTaskId === item.task_id ? <Check className="size-3 text-success-ink" /> : <Copy className="size-3" />}
+                    </button>
+                  </div>
                 ) : null}
 
                 <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
@@ -417,14 +443,14 @@ export function MobileSwipeDeck({
                 </div>
               </div>
             </div>
-          </button>
+          </div>
 
-          {/* 下半区：完整剧情概览阅读区（可上下轻滑，不截断、不挤走底部按钮） */}
+          {/* 中段：完整剧情概览阅读区（可内部上下轻滑，不挤出底部操作键） */}
           <div className="flex min-h-0 flex-1 flex-col border-t border-border/60 bg-card">
-            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-              {(item.genres?.length || item.cast?.length) ? (
-                <div className="mb-2 flex flex-wrap items-center gap-1.5">
-                  {item.genres?.map((genre) => (
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-2.5">
+              {(cleanGenres.length > 0 || item.cast?.length) ? (
+                <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                  {cleanGenres.map((genre) => (
                     <span
                       key={genre}
                       className="rounded-md bg-secondary px-2 py-0.5 text-[11px] font-medium text-foreground/85"
@@ -446,12 +472,12 @@ export function MobileSwipeDeck({
                 </p>
               ) : (
                 <p className="text-xs leading-5 text-muted-foreground">
-                  暂无剧情简介，可点右下角查看原始信息。
+                  暂无剧情简介，可点下方查看原始信息。
                 </p>
               )}
 
               {item.metadata_source && item.metadata_source !== 'TMDB' ? (
-                <p className="mt-2 text-[11px] text-faint">
+                <p className="mt-1.5 text-[11px] text-faint">
                   资料来源：{item.metadata_source}（TMDB 暂未收录）
                 </p>
               ) : null}
@@ -461,7 +487,7 @@ export function MobileSwipeDeck({
             <button
               type="button"
               onClick={() => onOpenDetail(item.task_id)}
-              className="flex shrink-0 items-center justify-between gap-2 border-t border-border/60 bg-secondary/35 px-4 py-2.5 text-left text-xs hover:bg-secondary/60"
+              className="flex shrink-0 items-center justify-between gap-2 border-t border-border/50 bg-secondary/25 px-4 py-2 text-left text-xs hover:bg-secondary/50"
             >
               <span className={cn(
                 'truncate',
@@ -469,153 +495,158 @@ export function MobileSwipeDeck({
               )}>
                 {summaryLine}
               </span>
-              <span className="shrink-0 font-medium text-primary-ink">{recheckActive ? '进度 / 换源 ›' : '详情 / 纠错 ›'}</span>
+              <span className="shrink-0 font-medium text-primary-ink">{recheckActive ? '进度 / 详情 ›' : '详情 / 纠错 ›'}</span>
             </button>
+
+            {/* 融合进卡片底部的三大操作键，和下方全局 Dock 彻底拉开层次 */}
+            <div className="grid shrink-0 grid-cols-[1fr_1fr_1.35fr] gap-2 border-t border-border/55 bg-secondary/15 px-3 py-2.5">
+              {manual ? (
+                <>
+                  {canAbandon ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void confirmAbandon(item.title, item.transfer_partial).then((ok) => { if (ok) onAct(item, 'abandon'); })}
+                      className="press flex h-10 items-center justify-center gap-1 rounded-xl bg-destructive/12 px-2 text-[13px] font-medium text-destructive-ink hover:bg-destructive/18 disabled:opacity-40"
+                    >
+                      <Trash2 className="size-3.5 shrink-0" />
+                      <span className="truncate">取消任务</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy || !canDismiss}
+                      onClick={() => onAct(item, 'dismiss')}
+                      className="press flex h-10 items-center justify-center gap-1 rounded-xl bg-secondary px-2 text-[13px] font-medium text-muted-foreground hover:text-foreground disabled:opacity-40"
+                    >
+                      <X className="size-3.5 shrink-0" />
+                      <span className="truncate">忽略</span>
+                    </button>
+                  )}
+                  {searchTitle ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => openSubmitDialog({
+                        tab: 'search',
+                        source: 'all',
+                        query: searchTitle,
+                        originalTitle: originalTitle || undefined,
+                      })}
+                      className="press flex h-10 items-center justify-center gap-1 rounded-xl bg-secondary px-2 text-[13px] font-medium text-foreground hover:bg-accent disabled:opacity-40"
+                    >
+                      <Search className="size-3.5 shrink-0 text-primary-ink" />
+                      <span className="truncate">换源重搜</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onOpenDetail(item.task_id)}
+                      className="press flex h-10 items-center justify-center gap-1 rounded-xl bg-secondary px-2 text-[13px] font-medium text-foreground disabled:opacity-40"
+                    >
+                      <span>去处理</span>
+                    </button>
+                  )}
+                  {canAcceptPartial ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onAct(item, 'accept_partial')}
+                      className="press flex h-10 items-center justify-center gap-1.5 rounded-xl bg-primary px-2 text-[13px] font-bold text-primary-foreground shadow-sm disabled:opacity-40"
+                    >
+                      {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5 shrink-0" />}
+                      <span className="truncate">按已到继续</span>
+                    </button>
+                  ) : canReconcile ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onAct(item, 'reconcile')}
+                      className="press flex h-10 items-center justify-center gap-1.5 rounded-xl bg-primary px-2 text-[13px] font-bold text-primary-foreground shadow-sm disabled:opacity-40"
+                    >
+                      {busy ? <Loader2 className="size-3.5 animate-spin" /> : <ShieldCheck className="size-3.5 shrink-0" />}
+                      <span className="truncate">核验转存</span>
+                    </button>
+                  ) : canResolveConflict ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onOpenDetail(item.task_id)}
+                      className="press flex h-10 items-center justify-center gap-1.5 rounded-xl bg-primary px-2 text-[13px] font-bold text-primary-foreground shadow-sm disabled:opacity-40"
+                    >
+                      <span className="truncate">处理冲突</span>
+                    </button>
+                  ) : canReorganize ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onAct(item, 'reorganize')}
+                      className="press flex h-10 items-center justify-center gap-1.5 rounded-xl bg-primary px-2 text-[13px] font-bold text-primary-foreground shadow-sm disabled:opacity-40"
+                    >
+                      {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5 shrink-0" />}
+                      <span className="truncate">重新整理</span>
+                    </button>
+                  ) : canRetry ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onAct(item, 'retry')}
+                      className="press flex h-10 items-center justify-center gap-1.5 rounded-xl bg-primary px-2 text-[13px] font-bold text-primary-foreground shadow-sm disabled:opacity-40"
+                    >
+                      {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5 shrink-0" />}
+                      <span className="truncate">重试入库</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onOpenDetail(item.task_id)}
+                      className="press flex h-10 items-center justify-center gap-1.5 rounded-xl bg-primary px-2 text-[13px] font-bold text-primary-foreground shadow-sm disabled:opacity-40"
+                    >
+                      <span className="truncate">去处理</span>
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={busy || !canReject}
+                    onClick={() => onAct(item, 'reject')}
+                    className="press flex h-10 items-center justify-center gap-1 rounded-xl bg-secondary px-2 text-[13px] font-medium text-muted-foreground hover:text-foreground disabled:opacity-40"
+                  >
+                    <X className="size-3.5 shrink-0" />
+                    <span className="truncate">忽略</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || dirs.length === 0}
+                    onClick={() => setDirSheetOpen(true)}
+                    className="press flex h-10 items-center justify-center gap-1 rounded-xl bg-secondary px-2 text-[13px] font-medium text-foreground disabled:opacity-40"
+                  >
+                    <FolderInput className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate">{dir || '换目录'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || !canApprove}
+                    onClick={() => onAct(item, 'approve', dir ? { dir } : undefined)}
+                    className="press flex h-10 items-center justify-center gap-1.5 rounded-xl bg-primary px-2 text-[13px] font-bold text-primary-foreground shadow-sm disabled:opacity-40"
+                  >
+                    {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5 shrink-0" />}
+                    <span className="truncate">收进 115</span>
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         </div>
       </div>
 
-      {/* 底部拇指热区 3 大按键 */}
-      <div className="mt-3.5 grid grid-cols-[1fr_1fr_1.45fr] gap-2.5">
-        {manual ? (
-          <>
-            {canAbandon ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void confirmAbandon(item.title, item.transfer_partial).then((ok) => { if (ok) onAct(item, 'abandon'); })}
-                className="press flex h-12 items-center justify-center gap-1 rounded-xl border border-destructive/35 bg-card px-2 text-sm font-medium text-destructive-ink hover:bg-destructive/10 disabled:opacity-40"
-              >
-                <Trash2 className="size-4 shrink-0" />
-                <span className="truncate">放弃删除</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={busy || !canDismiss}
-                onClick={() => onAct(item, 'dismiss')}
-                className="press flex h-12 items-center justify-center gap-1 rounded-xl border border-border bg-card px-2 text-sm font-medium text-muted-foreground hover:text-foreground disabled:opacity-40"
-              >
-                <X className="size-4 shrink-0" />
-                <span className="truncate">忽略</span>
-              </button>
-            )}
-            {searchTitle ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => openSubmitDialog({ tab: 'search', source: 'all', query: searchTitle })}
-                className="press flex h-12 items-center justify-center gap-1 rounded-xl border border-border bg-card px-2 text-sm font-medium text-foreground hover:bg-accent disabled:opacity-40"
-              >
-                <Search className="size-4 shrink-0 text-primary-ink" />
-                <span className="truncate">换源重搜</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => onOpenDetail(item.task_id)}
-                className="press flex h-12 items-center justify-center gap-1 rounded-xl border border-border bg-card px-2 text-sm font-medium text-foreground disabled:opacity-40"
-              >
-                <span>去处理</span>
-              </button>
-            )}
-            {canAcceptPartial ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => onAct(item, 'accept_partial')}
-                className="press flex h-12 items-center justify-center gap-1.5 rounded-xl bg-primary px-2 text-sm font-bold text-primary-foreground shadow-sm disabled:opacity-40"
-              >
-                {busy ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4 shrink-0" />}
-                <span className="truncate">按已到继续</span>
-              </button>
-            ) : canReconcile ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => onAct(item, 'reconcile')}
-                className="press flex h-12 items-center justify-center gap-1.5 rounded-xl bg-primary px-2 text-sm font-bold text-primary-foreground shadow-sm disabled:opacity-40"
-              >
-                {busy ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4 shrink-0" />}
-                <span className="truncate">核验转存</span>
-              </button>
-            ) : canResolveConflict ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => onOpenDetail(item.task_id)}
-                className="press flex h-12 items-center justify-center gap-1.5 rounded-xl bg-primary px-2 text-sm font-bold text-primary-foreground shadow-sm disabled:opacity-40"
-              >
-                <span className="truncate">处理冲突</span>
-              </button>
-            ) : canReorganize ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => onAct(item, 'reorganize')}
-                className="press flex h-12 items-center justify-center gap-1.5 rounded-xl bg-primary px-2 text-sm font-bold text-primary-foreground shadow-sm disabled:opacity-40"
-              >
-                {busy ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4 shrink-0" />}
-                <span className="truncate">重新整理</span>
-              </button>
-            ) : canRetry ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => onAct(item, 'retry')}
-                className="press flex h-12 items-center justify-center gap-1.5 rounded-xl bg-primary px-2 text-sm font-bold text-primary-foreground shadow-sm disabled:opacity-40"
-              >
-                {busy ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4 shrink-0" />}
-                <span className="truncate">重试入库</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => onOpenDetail(item.task_id)}
-                className="press flex h-12 items-center justify-center gap-1.5 rounded-xl bg-primary px-2 text-sm font-bold text-primary-foreground shadow-sm disabled:opacity-40"
-              >
-                <span className="truncate">去处理</span>
-              </button>
-            )}
-          </>
-        ) : (
-          <>
-            <button
-              type="button"
-              disabled={busy || !canReject}
-              onClick={() => onAct(item, 'reject')}
-              className="press flex h-12 items-center justify-center gap-1 rounded-xl border border-border bg-card text-sm font-medium text-muted-foreground hover:text-foreground disabled:opacity-40"
-            >
-              <X className="size-4" />
-              <span>忽略</span>
-            </button>
-            <button
-              type="button"
-              disabled={busy || dirs.length === 0}
-              onClick={() => setDirSheetOpen(true)}
-              className="press flex h-12 items-center justify-center gap-1 rounded-xl border border-border bg-card px-2 text-sm font-medium text-foreground disabled:opacity-40"
-            >
-              <FolderInput className="size-4 shrink-0 text-muted-foreground" />
-              <span className="truncate">{dir || '换目录'}</span>
-            </button>
-            <button
-              type="button"
-              disabled={busy || !canApprove}
-              onClick={() => onAct(item, 'approve', dir ? { dir } : undefined)}
-              className="press flex h-12 items-center justify-center gap-1.5 rounded-xl bg-primary text-sm font-bold text-primary-foreground shadow-sm disabled:opacity-40"
-            >
-              {busy ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
-              <span>收进 115</span>
-            </button>
-          </>
-        )}
-      </div>
-
-      {/* 轻量滑卡切换提示与按钮 */}
+      {/* 轻量滑卡切换提示与按钮（位于完整卡片与底部悬浮 Dock 之间，视觉清爽呼吸感） */}
       {total > 1 ? (
-        <div className="mt-2.5 flex items-center justify-center gap-3 text-[11px] text-faint">
+        <div className="mt-2 flex shrink-0 items-center justify-center gap-3 text-[11px] text-faint">
           <button
             type="button"
             disabled={!hasPrev || exitDir !== null}

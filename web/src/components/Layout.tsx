@@ -503,12 +503,12 @@ export const Layout = () => {
         </div>
       ) : null}
 
-      {/* 移动端底部浮动 Dock：对称 3 主入口（审片 / 影库 / 设置） */}
-      <nav aria-label="主导航" className="glass-overlay glass-blur fixed inset-x-4 bottom-[calc(0.5rem+env(safe-area-inset-bottom))] z-30 grid grid-cols-3 rounded-2xl p-1.5 shadow-overlay lg:hidden">
+      {/* 移动端底部浮动 Dock：对称 3 主入口（审片 / 影库 / 设置），轻盈无硬框与上方卡片区分层次 */}
+      <nav aria-label="主导航" className="glass-overlay glass-blur fixed inset-x-5 bottom-[calc(0.5rem+env(safe-area-inset-bottom))] z-30 grid grid-cols-3 rounded-2xl p-1 shadow-[0_8px_28px_rgba(0,0,0,0.38)] ring-1 ring-white/8 lg:hidden">
         {tabIndex >= 0 ? (
           <span
             aria-hidden
-            className="absolute inset-y-1.5 left-1.5 w-[calc((100%-0.75rem)/3)] rounded-xl bg-accent shadow-[inset_0_0_0_1px_var(--line)] transition-transform duration-300 ease-(--ease-out-strong)"
+            className="absolute inset-y-1 left-1 w-[calc((100%-0.5rem)/3)] rounded-xl bg-primary/14 transition-transform duration-300 ease-(--ease-out-strong)"
             style={{ transform: `translateX(${tabIndex * 100}%)` }}
           />
         ) : null}
@@ -521,15 +521,15 @@ export const Layout = () => {
               key={item.path}
               to={item.path}
               className={cn(
-                'press relative flex flex-col items-center gap-0.5 rounded-xl py-2 text-[11.5px] font-medium',
-                active ? 'text-foreground' : 'text-muted-foreground',
+                'press relative flex flex-col items-center gap-0.5 rounded-xl py-1.5 text-[11px] font-medium transition-colors',
+                active ? 'text-primary-ink' : 'text-muted-foreground',
               )}
             >
-              <Icon className={cn('size-[21px]', active && 'text-primary-ink')} strokeWidth={active ? 2.1 : 1.75} />
+              <Icon className={cn('size-[19px]', active && 'text-primary-ink')} strokeWidth={active ? 2.15 : 1.7} />
               <span>{item.label}</span>
               {count ? (
                 <span className={cn(
-                  'absolute left-1/2 top-1 ml-2 min-w-4 rounded-full px-1 text-center font-mono text-[10.5px] font-semibold leading-4',
+                  'absolute left-1/2 top-0.5 ml-2 min-w-4 rounded-full px-1 text-center font-mono text-[10px] font-semibold leading-4',
                   item.badge === 'failed'
                     ? 'bg-destructive text-destructive-foreground'
                     : 'bg-primary text-primary-foreground',
@@ -550,13 +550,20 @@ export const Layout = () => {
         initialTab={submitReq.tab ?? 'search'}
         initialSource={submitReq.source}
         initialQuery={submitReq.query ?? ''}
+        originalTitle={submitReq.originalTitle}
         ownedEpisodes={submitReq.ownedEpisodes}
       />
       <Toaster
         position={pullEnabled ? 'top-center' : 'bottom-right'}
-        offset={pullEnabled ? { top: 'calc(3.5rem + env(safe-area-inset-top))' } : { bottom: 20, right: 24 }}
-        mobileOffset={{ top: 'calc(3.5rem + env(safe-area-inset-top))', left: 12, right: 12 }}
-        closeButton
+        duration={pullEnabled ? 1800 : 3200}
+        closeButton={!pullEnabled}
+        offset={pullEnabled ? { top: 'calc(3.25rem + env(safe-area-inset-top))' } : { bottom: 20, right: 24 }}
+        mobileOffset={{ top: 'calc(3.25rem + env(safe-area-inset-top))', left: 16, right: 16 }}
+        toastOptions={pullEnabled ? {
+          classNames: {
+            toast: '!mx-auto !w-fit !max-w-[82vw] !rounded-full !px-3.5 !py-2 !text-[12px] !leading-4 !bg-popover/78 !backdrop-blur-md !ring-1 !ring-white/10 !shadow-lg',
+          },
+        } : undefined}
       />
       <ConfirmHost />
     </div>

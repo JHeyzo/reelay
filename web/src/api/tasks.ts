@@ -28,8 +28,8 @@ export const taskApi = {
   /** 修正识别结果，返回更新后的详情。 */
   correct: (taskId: string, values: Partial<IParsedResource>) =>
     patch<ITaskDetail>(`tasks/${taskId}/parsed`, { values }),
-  /** saveDirAlias 只对 approve 生效：统一改存到该目录。reject 对失败或待人工的任务是「忽略」。 */
-  batch: (taskIds: string[], action: 'approve' | 'reject' | 'retry' | 'reparse', saveDirAlias?: string) =>
+  /** saveDirAlias 只对 approve 生效：统一改存到该目录。reject 对失败或待人工的任务是「忽略」，abandon 是「取消任务并清理暂存目录」。 */
+  batch: (taskIds: string[], action: 'approve' | 'reject' | 'retry' | 'reparse' | 'abandon', saveDirAlias?: string) =>
     post<IBatchResult>('tasks/batch', { task_ids: taskIds, action, save_dir_alias: saveDirAlias || null }),
   /** 手动提交包含 115 分享 / 电驴 / 磁力链接的消息，自动识别并进入待确认列表。 */
   submit: (text: string, saveDirAlias?: string) =>

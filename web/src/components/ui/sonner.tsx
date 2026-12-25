@@ -13,7 +13,7 @@ import {
 import { useTheme } from 'next-themes';
 import { Toaster as Sonner, type ToasterProps } from 'sonner';
 
-function Toaster({ className, style, icons, ...props }: ToasterProps) {
+function Toaster({ className, style, icons, toastOptions, ...props }: ToasterProps) {
   const { theme = 'system' } = useTheme();
 
   return (
@@ -21,7 +21,15 @@ function Toaster({ className, style, icons, ...props }: ToasterProps) {
       theme={theme as ToasterProps['theme']}
       // Radix 模态抽屉/弹窗打开时会给 body 设 pointer-events: none；这里显式恢复，确保 toast 上的操作与关闭按钮始终可点。
       className={cn('toaster group pointer-events-auto', className)}
-      toastOptions={{ classNames: { toast: 'glass-blur !shadow-raised !border-0 !text-[13px]', description: '!text-muted-foreground', actionButton: '!rounded-md !bg-primary !text-primary-foreground' } }}
+      toastOptions={{
+        ...toastOptions,
+        classNames: {
+          toast: cn('glass-blur !shadow-raised !border-0 !text-[13px]', toastOptions?.classNames?.toast),
+          description: cn('!text-muted-foreground', toastOptions?.classNames?.description),
+          actionButton: cn('!rounded-md !bg-primary !text-primary-foreground', toastOptions?.classNames?.actionButton),
+          ...toastOptions?.classNames,
+        },
+      }}
       position="top-center"
       icons={{
         success: (
