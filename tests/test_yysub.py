@@ -176,8 +176,8 @@ class YysubParserTests(unittest.TestCase):
         self.assertEqual(yysub.extract_rid("https://www.yysub.cc/resource/list/43319"), "43319")
         self.assertIsNone(yysub.extract_rid("一杆入魂"))
         self.assertEqual(
-            yysub.parse_uid_from_cookie("PHPSESSID=xyz; GINFO=uid%3D3723672%26nickname%3DTues; GKEY=abc"),
-            "3723672",
+            yysub.parse_uid_from_cookie("PHPSESSID=xyz; GINFO=uid%3D123456%26nickname%3DDemoUser; GKEY=abc"),
+            "123456",
         )
         self.assertIsNone(yysub.parse_uid_from_cookie("PHPSESSID=xyz"))
 

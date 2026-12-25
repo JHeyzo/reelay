@@ -481,6 +481,21 @@ class TaskOpsMixin(ServiceBase):
         ctx.log("管理端请求只读核验转存，不重发转存请求")
         self._update(ctx, expected=TaskState.NEED_MANUAL)
 
+    async def select_task_file(self, task_id: str, movie_file: str) -> None:
+        """网页端在多个正片候选中选定保留文件后，保存选择并立即排队核验整理入库。"""
+        chosen = (movie_file or "").strip()
+        if not chosen:
+            raise ValueError("请选择一个有效的正片文件名")
+        ctx = self._require_unknown_transfer(task_id)
+        storage = ctx.ns("storage")
+        storage["selection_hints"] = {"movie_file": chosen, "user_selected": True}
+        storage.pop("manual_selection_needed", None)
+        storage.pop("accept_partial", None)
+        storage.pop("abandon", None)
+        ctx.state = TaskState.QUEUED
+        ctx.log(f"管理端选定正片文件「{chosen}」，开始核验并整理入库")
+        self._update(ctx, expected=TaskState.NEED_MANUAL)
+
     def patch_parsed(self, task_id: str, patch: dict[str, Any]) -> dict[str, Any]:
         ctx = self._require_context(task_id)
         self._require_editable(ctx)

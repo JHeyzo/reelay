@@ -34,4 +34,7 @@ export const taskApi = {
   /** 手动提交包含 115 分享 / 电驴 / 磁力链接的消息，自动识别并进入待确认列表。 */
   submit: (text: string, saveDirAlias?: string) =>
     post<ITaskDetail>('tasks/submit', { text, save_dir_alias: saveDirAlias || null }),
+  /** 在电影多正片候选中选定保留的文件并立即触发核验整理入库。 */
+  selectFile: (taskId: string, movieFile: string) =>
+    post<{ ok: boolean }>(`tasks/${taskId}/select-file`, { movie_file: movieFile }),
 };

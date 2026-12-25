@@ -44,6 +44,31 @@ def _movie_choice_problem(videos: list[dict], chosen: str, parsed) -> str | None
     return None
 
 
+_CONTAINER_PRIORITY = {'.mkv': 4, '.mp4': 3, '.mov': 2, '.ts': 1, '.m2ts': 1}
+
+
+def _pick_same_stem_container(videos: list[dict]) -> dict | None:
+    """若所有电影候选去掉后缀名完全相同（如同名 .mp4 + .mkv 双封装），自动优先选 .mkv。"""
+    if len(videos) < 2:
+        return None
+    stems: set[str] = set()
+    for item in videos:
+        name = str(item.get('name') or '').strip()
+        if '.' not in name:
+            return None
+        stem, _ = name.rsplit('.', 1)
+        stems.add(stem.lower())
+    if len(stems) != 1:
+        return None
+    return max(
+        videos,
+        key=lambda x: (
+            _CONTAINER_PRIORITY.get('.' + str(x.get('name') or '').rsplit('.', 1)[-1].lower(), 0),
+            int(x.get('size') or 0) if type(x.get('size')) is int else 0,
+        ),
+    )
+
+
 def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: str = 'share',
                         hints: dict | None = None, tmdb_ns: dict | None = None,
                         upgrade_check: dict[str, int] | None = None) -> dict:
@@ -55,9 +80,8 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
     停止），内容全部已入库时抛 AlreadyStored。``stored`` 为已入库的 ``[季, 集]``。
     电影不带季集，``season`` 为 None，``episodes`` 与 ``pairs`` 均为空列表。
 
-    ``hints`` 是 AI 在转人工前给出的方案（见 ``core/assist.py``），按同一套规则校验：只能补上文件名
-    识别不出的季集、在跨多季又不能逐季转存时按消息选一季、丢掉同一季同一集清晰度不更高的多余版本、
-    在电影多个正片候选中选清晰度最高（或与消息一致）的一个；与文件名冲突或校验不过照样转人工。
+    ``hints`` 是 AI 在转人工前给出的方案（见 ``core/assist.py``）或网页端用户显式选定的文件
+    （``user_selected=True``）；AI 方案按同一套规则校验，用户显式选定则直接采纳。
     """
     hints = hints or {}
     episodic = is_episodic(parsed, tmdb_ns)
@@ -79,14 +103,20 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
         if len(videos) > 1:
             chosen = hints.get('movie_file')
             if not chosen:
-                names = '、'.join(x.get('name', '') for x in videos[:5])
-                raise NeedsManual(f'电影分享包含 {len(videos)} 个正片候选，需人工选择：{names}')
-            problem = _movie_choice_problem(videos, chosen, parsed)
-            if problem:
-                raise NeedsManual(problem)
-            videos = [x for x in videos if x.get('name') == chosen]
-            if not videos:
-                raise NeedsManual(f'方案选择的「{chosen}」不是正片候选')
+                same_stem_best = _pick_same_stem_container(videos)
+                if same_stem_best is not None:
+                    videos = [same_stem_best]
+                else:
+                    names = '、'.join(x.get('name', '') for x in videos[:5])
+                    raise NeedsManual(f'电影分享包含 {len(videos)} 个正片候选，需人工选择：{names}')
+            else:
+                if not hints.get('user_selected'):
+                    problem = _movie_choice_problem(videos, chosen, parsed)
+                    if problem:
+                        raise NeedsManual(problem)
+                videos = [x for x in videos if x.get('name') == chosen]
+                if not videos:
+                    raise NeedsManual(f'方案选择的「{chosen}」不是正片候选')
         return {'files': videos, 'episodes': [], 'season': None, 'pairs': []}
 
     detected: list[tuple[dict, list[tuple[int | None, int]], bool]] = []

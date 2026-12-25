@@ -238,6 +238,7 @@ class OverviewMixin(ServiceBase):
                         conf_dict["caps"] = eff_caps
         record["actions"] = self.task_actions(ctx)
         record["cloud_recheck"] = self._cloud_recheck_info(ctx)
+        record["manual_candidates"] = list(((ctx.meta.get("storage") or {}).get("manual_candidates") or [])) if ctx else []
         record.update(self._auto_target(ctx if record["state"] == TaskState.PENDING_APPROVAL.value else None))
         if record["state"] in (TaskState.FAILED.value, TaskState.NEED_MANUAL.value):
             record["explanation"] = self.explanation(task_id, record["state"])

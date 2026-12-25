@@ -49,6 +49,13 @@ def _ensure_yaml_loaded() -> None:
     _yaml_cache_errors = errors
 
 
+def reload_yaml_adapters() -> None:
+    """强制刷新自定义 YAML 模板缓存（在线保存或删除模板后调用）。"""
+    global _yaml_cache_sig
+    _yaml_cache_sig = None
+    _ensure_yaml_loaded()
+
+
 def all_adapters() -> dict[str, SiteAdapter]:
     """返回全部可用站点适配器（内置 + 用户 YAML 模板；同 ID 时用户模板可覆盖内置默认）。"""
     _ensure_yaml_loaded()
@@ -82,6 +89,7 @@ __all__ = [
     "all_adapters",
     "get_adapter",
     "list_adapters",
+    "reload_yaml_adapters",
     "sites_dir",
     "yaml_load_errors",
 ]

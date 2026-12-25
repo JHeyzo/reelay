@@ -31,20 +31,20 @@ function usePluginSection(config: Obj, saved: Obj, update: (key: string, value: 
   return { section, savedSection, enabled, setSection };
 }
 
-/** 设置 → 资源渠道 → BT影视 (btbtla) */
+/** 设置 → 资源渠道 → 网页资源站（BT影视 + 自定义 YAML 模板） */
 export function BtbtlaSettingsSection({ config, saved, update }: PluginSectionProps) {
   const { section, savedSection, enabled, setSection } = usePluginSection(config, saved, update, 'web_sources', false);
   return (
     <Panel
       icon={Globe}
-      title="BT影视 (btbtla) 自动抓取"
-      description="免登录定时拉取最新电影/剧集磁力并自动优选清晰度，与 Telegram 监听并行入库。"
+      title="网页资源站自动抓取"
+      description="支持内置站点与自定义 YAML 模板（RSS / HTML），定时抓磁力并按画质优选，与 Telegram 并行入库。"
       actions={(
         <div className="flex items-center gap-2 text-xs">
           <span className="text-muted-foreground">{enabled ? '已开启' : '已关闭'}</span>
           <Switch
             checked={enabled}
-            aria-label="开启 BT影视 自动抓取"
+            aria-label="开启网页资源站自动抓取"
             onCheckedChange={(checked) => setSection((cur) => ({ ...cur, enabled: checked }))}
           />
         </div>

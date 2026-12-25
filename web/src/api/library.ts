@@ -10,6 +10,8 @@ export interface ITitleGroup {
   year: number | null;
   tmdbid: number | null;
   episodes: number[];
+  /** 按季分组的已收录集数（{"2": [1, 2, 3, 4, 5]}），单季/非首季也有准确季号。 */
+  seasons?: Record<string, number[]>;
   /** 跨多季时按（季, 集）列出已收录的集；单季为 null。 */
   episode_pairs: number[][] | null;
   /** 各季总集数映射（{"1": 20}）。 */

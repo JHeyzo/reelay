@@ -121,7 +121,7 @@ class ServiceBase:
         if ctx is None or ctx.state != TaskState.NEED_MANUAL:
             return None
         storage = ctx.meta.get("storage") or {}
-        if storage.get("phase") != "receiving" or not storage.get("manifest"):
+        if storage.get("phase") != "receiving" or not storage.get("manifest") or storage.get("manual_selection_needed"):
             return None
         manifest = storage.get("manifest") or {}
         rec = storage.get("auto_recheck") or {}

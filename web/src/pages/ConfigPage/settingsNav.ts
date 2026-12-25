@@ -45,8 +45,8 @@ export const SETTINGS_GROUPS: SettingsNavGroup[] = [
       },
       {
         id: 'channel_bt',
-        label: 'BT影视 (btbtla)',
-        subtitle: '免登录定时抓磁力与清晰度优选',
+        label: '网页资源站',
+        subtitle: 'BT影视 · 自定义 YAML 模板抓取',
         icon: Globe,
         dirtyPaths: ['plugins.web_sources', 'sources'],
       },
@@ -223,7 +223,7 @@ export function getSectionStatus(
     case 'media_server': {
       const ms = obj(config.media_server);
       const enabled = ms.enabled === true;
-      const hasUrl = Boolean(text(ms.url).trim());
+      const hasUrl = Boolean(text(ms.base_url || ms.url).trim());
       const hasKey = Boolean(secrets.media_server_api_key?.set);
       if (!enabled) return { label: '未开启', tone: 'off' };
       if (hasUrl && hasKey) {

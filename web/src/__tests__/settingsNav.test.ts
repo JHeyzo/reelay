@@ -54,7 +54,7 @@ describe('settingsNav 路由兼容与状态计算', () => {
       },
       yysub: { enabled: true },
       save_dirs: { 电影: '1001' },
-      media_server: { enabled: true, type: 'jellyfin', url: 'http://192.168.1.2:8096' },
+      media_server: { enabled: true, type: 'jellyfin', base_url: 'http://192.168.1.2:8096' },
       proxy: { url: 'http://127.0.0.1:7890' },
       defaults: { approval_mode: 'auto' },
     };

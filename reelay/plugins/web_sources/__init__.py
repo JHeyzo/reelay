@@ -16,7 +16,7 @@ from ...core import runtime, tmdb
 from ...core.contracts import PipelineContext
 from ...core.registry import register
 from . import http_client, selector, settings
-from .adapters import all_adapters, list_adapters, yaml_load_errors
+from .adapters import YamlSiteAdapter, all_adapters, list_adapters, reload_yaml_adapters, sites_dir, yaml_load_errors
 from .models import FeedEntry, ResolvedItem
 
 log = logging.getLogger("reelay.plugin.web_sources")
@@ -80,19 +80,27 @@ class WebSourcesPlugin:
     name = NAME
     default_enabled = False
     event = "on_daily"
-    ui_label = "网页资源源"
+    ui_label = "网页资源站"
     ui_description = (
-        "定时抓取免登录影视资源站（如 BT影视或放进 data/sites/*.yaml 的自定义 RSS/HTML 站点），"
-        "提取磁力链接并按你的版本偏好执行三层异步优选，与 Telegram 监听并行进入同一套审批与入库链路。"
+        "定时抓取内置或自定义 YAML 模板（data/sites/*.yaml）配置的 RSS / HTML 影视资源站，"
+        "提取磁力链接并按版本偏好自动优选，与 Telegram 监听并行进入同一套审批与入库链路。"
     )
     ui_config_type = "web_sources"
-    ui_actions = ("status", "fetch_now", "reset_state")
+    ui_actions = (
+        "status",
+        "fetch_now",
+        "reset_state",
+        "list_yaml_templates",
+        "save_yaml_template",
+        "delete_yaml_template",
+    )
     provides = {
         "periodic_tick": "tick",
         "resolve_web_url": "resolve_web_url",
         "search_web_source": "search_site",
         "web_source_resource": "fetch_site_resource",
         "resolve_web_source_items": "resolve_site_items",
+        "probe_web_source_hashes": "probe_site_hashes",
         "lookup_web_metadata": "lookup_metadata",
     }
 
@@ -102,6 +110,7 @@ class WebSourcesPlugin:
         self._detail_spacing_sec: float = DETAIL_SPACING_SEC
         self._fetcher = http_client.fetch_html
         self._meta_cache: dict[tuple[str, int | None], tuple[float, dict[str, Any] | None]] = {}
+        self._hash_cache: dict[tuple[str, str], tuple[float, str]] = {}
 
     def _effective_config(self) -> dict[str, Any]:
         cfg = runtime.get_config()
@@ -511,7 +520,7 @@ class WebSourcesPlugin:
         return adapter, base_url, use_proxy, timeout, root_cfg
 
     def search_site(self, site_id: str, query: str) -> list[dict[str, Any]]:
-        """通过指定站点适配器执行站内搜索，返回统一影视卡片列表。"""
+        """通过指定站点适配器执行站内搜索，返回统一影视卡片列表（快速 8s 超时不拖慢界面）。"""
         import urllib.parse
 
         adapter, base_url, use_proxy, timeout, root_cfg = self._site_fetch_params(site_id)
@@ -519,7 +528,7 @@ class WebSourcesPlugin:
         if parse_search is None:
             raise ValueError(f"站点 {site_id} 暂不支持站内搜索")
         url = f"{base_url}/search/{urllib.parse.quote(query)}"
-        html_text = self._fetcher(url, timeout=timeout, use_proxy=use_proxy, cfg=root_cfg)
+        html_text = self._fetcher(url, timeout=min(timeout, 8.0), use_proxy=use_proxy, cfg=root_cfg)
         return list(parse_search(html_text, base_url))
 
     def fetch_site_resource(self, site_id: str, resource_id: str) -> dict[str, Any]:
@@ -532,10 +541,53 @@ class WebSourcesPlugin:
             raise ValueError("无效的 BT影视 作品编号")
         url = f"{base_url}/detail/{resource_id}.html"
         try:
-            html_text = self._fetcher(url, timeout=timeout, use_proxy=use_proxy, cfg=root_cfg)
+            html_text = self._fetcher(url, timeout=min(timeout, 10.0), use_proxy=use_proxy, cfg=root_cfg)
         except Exception as exc:  # noqa: BLE001
             raise ValueError(f"读取 BT影视 详情失败：{exc}") from None
         return dict(parse_work(html_text, resource_id, base_url))
+
+    def probe_site_hashes(self, site_id: str, item_ids: list[str]) -> dict[str, str]:
+        """并发提取候选条目的磁力链接/infohash（最多 12 条，带 5 分钟缓存）供 Tracker 测活。"""
+        import concurrent.futures
+
+        adapter, base_url, use_proxy, timeout, root_cfg = self._site_fetch_params(site_id)
+        wanted = list(dict.fromkeys(str(v).strip() for v in (item_ids or []) if str(v).strip().isdigit()))[:12]
+        if not wanted:
+            return {}
+
+        now = time.monotonic()
+        out: dict[str, str] = {}
+        missing: list[str] = []
+        for tid in wanted:
+            cached = self._hash_cache.get((site_id, tid))
+            if cached and now - cached[0] < 300.0:
+                out[tid] = cached[1]
+            else:
+                missing.append(tid)
+
+        if not missing:
+            return out
+
+        def _fetch_one(tid: str) -> tuple[str, str]:
+            detail_url = f"{base_url}/tdown/{tid}.html"
+            entry = FeedEntry(site=site_id, entry_id=tid, detail_url=detail_url, raw_title="")
+            try:
+                html_text = self._fetcher(detail_url, timeout=min(timeout, 6.0), use_proxy=use_proxy, cfg=root_cfg)
+                parsed_item = adapter.parse_detail(html_text, entry, base_url)
+                if parsed_item and parsed_item.magnet:
+                    return tid, parsed_item.magnet
+            except Exception:  # noqa: BLE001
+                pass
+            return tid, ""
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(missing))) as pool:
+            for tid, magnet in pool.map(_fetch_one, missing):
+                if magnet:
+                    out[tid] = magnet
+                    if len(self._hash_cache) > 400:
+                        self._hash_cache.clear()
+                    self._hash_cache[(site_id, tid)] = (now, magnet)
+        return out
 
     def resolve_site_items(
         self,
@@ -545,7 +597,9 @@ class WebSourcesPlugin:
         *,
         season: int | None = None,
     ) -> dict[str, Any]:
-        """批量解析选中下载页的磁力/电驴并组装结构化投递载荷。"""
+        """批量并发解析选中下载页的磁力/电驴并组装结构化投递载荷。"""
+        import concurrent.futures
+
         adapter, base_url, use_proxy, timeout, root_cfg = self._site_fetch_params(site_id)
         wanted = list(dict.fromkeys(str(v).strip() for v in (item_ids or []) if str(v).strip().isdigit()))
         if not wanted:
@@ -553,19 +607,23 @@ class WebSourcesPlugin:
         if len(wanted) > 30:
             raise ValueError("单次最多选择 30 条 BT影视 种子")
 
-        resolved_items: list[ResolvedItem] = []
-        for idx, tid in enumerate(wanted):
-            if idx > 0:
-                time.sleep(0.25)
+        def _fetch_item(tid: str) -> ResolvedItem | None:
             detail_url = f"{base_url}/tdown/{tid}.html"
             entry = FeedEntry(site=site_id, entry_id=tid, detail_url=detail_url, raw_title="")
-            try:
-                html_text = self._fetcher(detail_url, timeout=timeout, use_proxy=use_proxy, cfg=root_cfg)
-            except Exception as exc:  # noqa: BLE001
-                raise ValueError(f"读取 BT影视 下载页失败：{exc}") from None
+            html_text = self._fetcher(detail_url, timeout=timeout, use_proxy=use_proxy, cfg=root_cfg)
             parsed_item = adapter.parse_detail(html_text, entry, base_url)
             if parsed_item and (parsed_item.magnet or parsed_item.ed2k):
-                resolved_items.append(parsed_item)
+                return parsed_item
+            return None
+
+        resolved_items: list[ResolvedItem] = []
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(wanted))) as pool:
+                for item in pool.map(_fetch_item, wanted):
+                    if item is not None:
+                        resolved_items.append(item)
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"读取 BT影视 下载页失败：{exc}") from None
 
         if not resolved_items:
             raise ValueError("未能从选中的 BT影视 条目中提取到有效磁力或电驴链接")
@@ -769,3 +827,130 @@ class WebSourcesPlugin:
             state.delete("last_poll_at")
         self._next_poll_at = 0.0
         return {"ok": True, "cleared_sites": targets}
+
+    def list_yaml_templates(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """列举用户 data/sites/*.yaml 自定义模板及仓库内置示例。"""
+        from ...core import paths
+
+        directory = sites_dir()
+        templates: list[dict[str, Any]] = []
+        if directory.is_dir():
+            import yaml
+
+            for p in sorted(directory.iterdir()):
+                if (
+                    not p.is_file()
+                    or p.suffix.lower() not in (".yaml", ".yml")
+                    or p.name.startswith("_")
+                    or p.name.endswith(".example")
+                ):
+                    continue
+                content = p.read_text(encoding="utf-8", errors="replace")
+                site_id = p.stem
+                label = site_id
+                try:
+                    raw = yaml.safe_load(content)
+                    if isinstance(raw, dict):
+                        site_id = str(raw.get("id") or site_id).strip().lower()
+                        label = str(raw.get("label") or site_id).strip()
+                except Exception:  # noqa: BLE001
+                    pass
+                templates.append({
+                    "site_id": site_id,
+                    "label": label,
+                    "file": p.name,
+                    "content": content,
+                })
+
+        examples_dir = paths.PROJECT_ROOT / "sites"
+        html_example = ""
+        rss_example = ""
+        for fname, key in (("custom_site.yaml.example", "html"), ("rss_site.yaml.example", "rss")):
+            fpath = examples_dir / fname
+            if fpath.is_file():
+                text = fpath.read_text(encoding="utf-8", errors="replace")
+                if key == "html":
+                    html_example = text
+                else:
+                    rss_example = text
+
+        return {
+            "sites_dir": str(directory),
+            "templates": templates,
+            "examples": {
+                "html": html_example,
+                "rss": rss_example,
+            },
+            "yaml_errors": yaml_load_errors(),
+        }
+
+    def save_yaml_template(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """校验并保存用户自定义 YAML 资源站模板到 data/sites/<id>.yaml（立即生效）。"""
+        import yaml
+
+        content = payload.get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("请粘贴有效的 YAML 配置内容")
+        if len(content) > 64_000:
+            raise ValueError("YAML 内容过长（最多 64 KB）")
+        try:
+            raw = yaml.safe_load(content)
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"YAML 语法解析失败：{exc}") from None
+        if not isinstance(raw, dict):
+            raise ValueError("YAML 顶层必须是键值对对象")
+
+        adapter = YamlSiteAdapter(raw)
+        if adapter.site_id == "btbtla":
+            raise ValueError("站点 ID 不能与内置站点 btbtla 重名，请更换一个新的 id")
+
+        directory = sites_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        prev_id = str(payload.get("previous_id") or "").strip().lower()
+        target = directory / f"{adapter.site_id}.yaml"
+        target.write_text(content.rstrip() + "\n", encoding="utf-8")
+
+        if prev_id and prev_id != adapter.site_id:
+            for ext in (".yaml", ".yml"):
+                old = directory / f"{prev_id}{ext}"
+                if old.is_file():
+                    old.unlink(missing_ok=True)
+
+        reload_yaml_adapters()
+        return {
+            "ok": True,
+            "site_id": adapter.site_id,
+            "label": adapter.label,
+            "file": target.name,
+        }
+
+    def delete_yaml_template(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """删除用户自定义的 YAML 资源站模板（不影响内置站点）。"""
+        site_id = str(payload.get("site_id") or "").strip().lower()
+        if not site_id or "/" in site_id or "\\" in site_id or ".." in site_id:
+            raise ValueError("无效的站点 ID")
+        if site_id == "btbtla":
+            raise ValueError("内置站点无法删除，如需停用请关闭开关")
+
+        directory = sites_dir()
+        removed = False
+        if directory.is_dir():
+            import yaml
+
+            for p in list(directory.iterdir()):
+                if not p.is_file() or p.suffix.lower() not in (".yaml", ".yml"):
+                    continue
+                matched = p.stem.lower() == site_id
+                if not matched:
+                    try:
+                        raw = yaml.safe_load(p.read_text(encoding="utf-8", errors="replace"))
+                        if isinstance(raw, dict) and str(raw.get("id") or "").strip().lower() == site_id:
+                            matched = True
+                    except Exception:  # noqa: BLE001
+                        pass
+                if matched:
+                    p.unlink(missing_ok=True)
+                    removed = True
+
+        reload_yaml_adapters()
+        return {"ok": True, "site_id": site_id, "removed": removed}

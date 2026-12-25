@@ -173,6 +173,84 @@ class TestYamlWebSources(unittest.TestCase):
             finally:
                 paths.use_data_dir(prev)
 
+    def test_web_ui_save_list_delete_yaml_template_actions(self):
+        from reelay.plugins.web_sources import WebSourcesPlugin
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            prev = paths.configured_data_dir()
+            try:
+                paths.use_data_dir(data_dir)
+                plugin = WebSourcesPlugin()
+                sample = (
+                    "id: my_custom_rss\n"
+                    "label: 我的自定义站\n"
+                    "base_url: https://custom.example\n"
+                    "mode: rss\n"
+                    "listing:\n"
+                    "  path: /feed.xml\n"
+                )
+                saved = plugin.save_yaml_template({"content": sample})
+                self.assertTrue(saved["ok"])
+                self.assertEqual(saved["site_id"], "my_custom_rss")
+                self.assertIn("my_custom_rss", all_adapters())
+
+                listed = plugin.list_yaml_templates({})
+                self.assertEqual([t["site_id"] for t in listed["templates"]], ["my_custom_rss"])
+
+                with self.assertRaises(ValueError):
+                    plugin.save_yaml_template({"content": sample.replace("my_custom_rss", "btbtla")})
+
+                deleted = plugin.delete_yaml_template({"site_id": "my_custom_rss"})
+                self.assertTrue(deleted["removed"])
+                self.assertNotIn("my_custom_rss", all_adapters())
+            finally:
+                paths.use_data_dir(prev)
+
+    def test_movie_same_stem_dual_container_prefers_mkv_and_user_selection_works(self):
+        from reelay.core.contracts import ParsedResource
+        from reelay.providers.storage.selection import NeedsManual, _select_video_items
+
+        parsed = ParsedResource(title="无名火", media_type="movie", year=2026)
+        same_stem = [
+            {"name": "Movie.2026.2160p.WEB-DL-GRP.mp4", "size": 4_500_000_000},
+            {"name": "Movie.2026.2160p.WEB-DL-GRP.mkv", "size": 4_500_000_000},
+        ]
+        res = _select_video_items(same_stem, parsed)
+        self.assertEqual([f["name"] for f in res["files"]], ["Movie.2026.2160p.WEB-DL-GRP.mkv"])
+
+        different = [
+            {"name": "Movie.2026.Theatrical.2160p.mkv", "size": 4_500_000_000},
+            {"name": "Movie.2026.DirectorsCut.2160p.mkv", "size": 4_800_000_000},
+        ]
+        with self.assertRaises(NeedsManual):
+            _select_video_items(different, parsed)
+        picked = _select_video_items(
+            different,
+            parsed,
+            hints={"movie_file": "Movie.2026.Theatrical.2160p.mkv", "user_selected": True},
+        )
+        self.assertEqual([f["name"] for f in picked["files"]], ["Movie.2026.Theatrical.2160p.mkv"])
+
+    def test_tracker_probe_extracts_hex_and_base32_infohashes(self):
+        from reelay.core import tracker_probe
+
+        hex_hash = "0123456789abcdef0123456789abcdef01234567"
+        self.assertEqual(
+            tracker_probe.extract_infohash(f"magnet:?xt=urn:btih:{hex_hash.upper()}&dn=Demo"),
+            hex_hash,
+        )
+        # 32-char base32 hash
+        b32 = "AEBAGBAFAYDQQCIKBMGA2DQPCAIREEYU"
+        extracted = tracker_probe.extract_infohash(f"magnet:?xt=urn:btih:{b32}")
+        self.assertIsNotNone(extracted)
+        assert extracted is not None
+        self.assertEqual(len(extracted), 40)
+        self.assertEqual(tracker_probe.classify_liveness(25, 2), "hot")
+        self.assertEqual(tracker_probe.classify_liveness(3, 2), "warm")
+        self.assertEqual(tracker_probe.classify_liveness(0, 2), "cold")
+        self.assertEqual(tracker_probe.classify_liveness(0, 0), "unknown")
+
 
 if __name__ == "__main__":
     unittest.main()

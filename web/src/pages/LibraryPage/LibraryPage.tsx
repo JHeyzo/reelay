@@ -100,12 +100,51 @@ function episodeCount(group: ITitleGroup): number {
   return group.episode_pairs?.length ?? group.episodes.length;
 }
 
-/** 按季归并已收录的集；单季作品只有一组（季为 null）。 */
+/** 按季归并已收录的集：优先读后端按季映射 seasons，哪怕库里只有第 2 季也能保留准确季号。 */
 function seasonGroups(group: ITitleGroup): Array<[number | null, number[]]> {
-  if (!group.episode_pairs) return [[null, group.episodes]];
-  const bySeason = new Map<number, number[]>();
-  for (const [season, ep] of group.episode_pairs) bySeason.set(season, [...(bySeason.get(season) ?? []), ep]);
-  return [...bySeason].sort((a, b) => a[0] - b[0]).map(([season, eps]) => [season, eps.sort((a, b) => a - b)]);
+  if (group.seasons && Object.keys(group.seasons).length > 0) {
+    const out: Array<[number, number[]]> = [];
+    for (const [k, rawEps] of Object.entries(group.seasons)) {
+      const s = Number(k);
+      if (!Number.isInteger(s) || s < 0) continue;
+      const eps = [...new Set((rawEps ?? []).filter((n) => Number.isInteger(n) && n > 0))].sort((a, b) => a - b);
+      out.push([s, eps]);
+    }
+    if (out.length > 0) return out.sort((a, b) => a[0] - b[0]);
+  }
+  if (group.episode_pairs?.length) {
+    const bySeason = new Map<number, number[]>();
+    for (const [season, ep] of group.episode_pairs) {
+      bySeason.set(season, [...(bySeason.get(season) ?? []), ep]);
+    }
+    return [...bySeason].sort((a, b) => a[0] - b[0]).map(([season, eps]) => [season, [...new Set(eps)].sort((a, b) => a - b)]);
+  }
+  return [[null, [...new Set(group.episodes)].sort((a, b) => a - b)]];
+}
+
+/** 把缺失集号列表压缩成可读文案，例如 [6] → "E06"，[1,2,3,6] → "E01–E03、E06"。 */
+function formatMissingRanges(missing: number[]): string {
+  if (!missing.length) return '';
+  const sorted = [...new Set(missing)].sort((a, b) => a - b);
+  const parts: string[] = [];
+  let start = sorted[0];
+  let prev = sorted[0];
+  const push = (a: number, b: number) => {
+    const pa = `E${String(a).padStart(2, '0')}`;
+    if (a === b) parts.push(pa);
+    else if (b === a + 1) parts.push(pa, `E${String(b).padStart(2, '0')}`);
+    else parts.push(`${pa}–E${String(b).padStart(2, '0')}`);
+  };
+  for (let i = 1; i < sorted.length; i += 1) {
+    if (sorted[i] === prev + 1) {
+      prev = sorted[i];
+    } else {
+      push(start, prev);
+      start = prev = sorted[i];
+    }
+  }
+  push(start, prev);
+  return parts.length > 4 ? `${parts.slice(0, 4).join('、')} 等 ${sorted.length} 集` : parts.join('、');
 }
 
 /** 海报角标：剧集/动漫显示「已收/总集数」或「已收集数」，电影不显示集数。 */
@@ -133,14 +172,15 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
   const isSeries = Boolean(group && group.media_type !== 'movie' && group.tmdb_kind !== 'movie');
 
   const metaKind: 'tv' | 'movie' = isSeries ? 'tv' : 'movie';
+  const hasSeasonTotals = Boolean(group?.season_totals && Object.keys(group.season_totals).length > 0);
   const needsMetaFetch = Boolean(
-    group?.tmdbid && (metaKind === 'movie' || !group.total_episodes || !(group.genres?.length)),
+    group?.tmdbid && (metaKind === 'movie' || !hasSeasonTotals || !group.total_episodes || !(group.genres?.length)),
   );
   const fetchKey = needsMetaFetch && group?.tmdbid ? `${metaKind}:${group.tmdbid}` : null;
   const meta = fetchKey && metaState?.key === fetchKey ? metaState.data : null;
   const metaLoading = Boolean(fetchKey && metaState?.key !== fetchKey);
 
-  // 打开详情时按需补拉 TMDB 剧集总集数/类型 或 电影同系列合集
+  // 打开详情时按需补拉 TMDB 剧集总集数/各季信息/类型 或 电影同系列合集
   useEffect(() => {
     if (!fetchKey || !group?.tmdbid) return;
     let alive = true;
@@ -161,29 +201,62 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
     [group?.season_totals, meta?.season_totals],
   );
 
-  const resolvedTotal = useMemo(() => {
-    if (!group || !isSeries) return null;
-    if (group.total_episodes && group.total_episodes > 0) return group.total_episodes;
-    const ownedSeasons = seasonGroups(group)
-      .map(([s]) => s ?? 1)
-      .filter((s) => s > 0);
-    if (ownedSeasons.length === 1 && seasonTotals[String(ownedSeasons[0])]) {
-      return seasonTotals[String(ownedSeasons[0])];
+  // 合并「库里已有季」与「TMDB 全部正片季」生成按季进度表（始终标清 S01/S02 与具体缺集）
+  const seasonRows = useMemo(() => {
+    if (!group || !isSeries) return [];
+    const ownedMap = new Map<number, number[]>();
+    const unknownEps: number[] = [];
+    for (const [s, eps] of seasonGroups(group)) {
+      if (s === null) unknownEps.push(...eps);
+      else ownedMap.set(s, eps);
     }
-    if (ownedSeasons.length > 1 && ownedSeasons.every((s) => seasonTotals[String(s)])) {
-      return ownedSeasons.reduce((acc, s) => acc + seasonTotals[String(s)], 0);
+    const seasonNums = new Set<number>();
+    for (const s of ownedMap.keys()) if (s > 0) seasonNums.add(s);
+    for (const [k, cnt] of Object.entries(seasonTotals)) {
+      const s = Number(k);
+      if (Number.isInteger(s) && s > 0 && cnt > 0) seasonNums.add(s);
     }
-    return meta?.total_episodes ?? null;
+    const sortedSeasons = [...seasonNums].sort((a, b) => a - b);
+    if (!sortedSeasons.length && unknownEps.length) {
+      const total = meta?.total_episodes ?? group.total_episodes ?? null;
+      const ownedSet = new Set(unknownEps);
+      const missing = total && total > 0
+        ? Array.from({ length: total }, (_, i) => i + 1).filter((ep) => !ownedSet.has(ep))
+        : [];
+      return [{ season: null as number | null, owned: unknownEps, total, missing }];
+    }
+    return sortedSeasons.map((s) => {
+      const owned = ownedMap.get(s) ?? [];
+      const total = seasonTotals[String(s)] ?? null;
+      const ownedSet = new Set(owned);
+      const missing = total && total > 0
+        ? Array.from({ length: total }, (_, i) => i + 1).filter((ep) => !ownedSet.has(ep))
+        : [];
+      return { season: s as number | null, owned, total, missing };
+    });
   }, [group, isSeries, seasonTotals, meta?.total_episodes]);
 
+  const allSeasonsTotal = useMemo(() => {
+    const totals = Object.entries(seasonTotals)
+      .filter(([k, v]) => Number(k) > 0 && v > 0)
+      .map(([, v]) => v);
+    if (totals.length > 0) return totals.reduce((a, b) => a + b, 0);
+    return group?.total_episodes ?? meta?.total_episodes ?? null;
+  }, [seasonTotals, group?.total_episodes, meta?.total_episodes]);
+
   const ownedCount = group ? episodeCount(group) : 0;
-  const isComplete = Boolean(isSeries && resolvedTotal && ownedCount >= resolvedTotal);
+  const totalMissingCount = useMemo(
+    () => seasonRows.reduce((acc, row) => acc + row.missing.length, 0),
+    [seasonRows],
+  );
+  const isComplete = Boolean(isSeries && allSeasonsTotal && ownedCount >= allSeasonsTotal && totalMissingCount === 0);
 
   const openAddEpisodes = () => {
     if (!group) return;
-    const pairs: Array<[number | null, number]> = group.episode_pairs?.length
-      ? group.episode_pairs.map(([s, ep]) => [s, ep])
-      : group.episodes.map((ep) => [null, ep]);
+    const pairs: Array<[number | null, number]> = [];
+    for (const [s, eps] of seasonGroups(group)) {
+      for (const ep of eps) pairs.push([s, ep]);
+    }
     onClose();
     openSubmitDialog({
       tab: 'search',
@@ -257,9 +330,8 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
 
   const handleSubscribe = async () => {
     if (!group || subscribing) return;
-    const latestSeason = group.episode_pairs?.length
-      ? Math.max(...group.episode_pairs.map(([s]) => s))
-      : 1;
+    const knownSeasons = seasonRows.map((r) => r.season).filter((s): s is number => s !== null && s > 0);
+    const latestSeason = knownSeasons.length ? Math.max(...knownSeasons) : 1;
     setSubscribing(true);
     try {
       const res = await subscriptionApi.add({
@@ -419,49 +491,93 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
           ) : null}
 
           {isSeries ? (
-            <section className="space-y-2.5">
+            <section className="space-y-3">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-[13px] font-semibold tabular-nums">
                   {ownedCount > 0
-                    ? resolvedTotal
-                      ? `已收录 ${ownedCount} / ${resolvedTotal} 集`
+                    ? allSeasonsTotal
+                      ? `已收录 ${ownedCount} / ${allSeasonsTotal} 集${seasonRows.length > 1 ? `（共 ${seasonRows.length} 季）` : ''}`
                       : `已收录 ${ownedCount} 集`
-                    : resolvedTotal
-                      ? `共 ${resolvedTotal} 集`
+                    : allSeasonsTotal
+                      ? `共 ${allSeasonsTotal} 集`
                       : '剧集集数'}
                 </h3>
                 {isComplete ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-semibold text-success-ink">
-                    <CheckCircle2 className="size-3" />已收齐
+                    <CheckCircle2 className="size-3" />全剧已收齐
                   </span>
-                ) : resolvedTotal && ownedCount < resolvedTotal ? (
-                  <span className="text-xs text-muted-foreground tabular-nums">
-                    还缺 {resolvedTotal - ownedCount} 集
+                ) : totalMissingCount > 0 ? (
+                  <span className="text-xs text-warning-ink tabular-nums">
+                    共缺 {totalMissingCount} 集
                   </span>
                 ) : metaLoading ? (
                   <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
                 ) : null}
               </div>
-              {group.episodes.length ? (
-                seasonGroups(group).map(([season, eps]) => {
-                  const sTotal = season !== null ? seasonTotals[String(season)] : resolvedTotal;
-                  return (
-                    <div key={season ?? 'all'} className="flex items-start gap-2">
-                      {season !== null ? (
-                        <span className="w-16 shrink-0 pt-0.5 font-mono text-xs font-medium tabular-nums text-muted-foreground">
-                          S{String(season).padStart(2, '0')}{sTotal ? ` (${eps.length}/${sTotal})` : ''}
-                        </span>
-                      ) : null}
-                      <div className="flex flex-wrap gap-1.5">
-                        {eps.map((ep) => (
-                          <span key={ep} className="min-w-9 rounded-md bg-primary/10 px-1.5 py-0.5 text-center text-xs font-medium tabular-nums text-primary-ink">
-                            {String(ep).padStart(2, '0')}
-                          </span>
-                        ))}
+
+              {seasonRows.length ? (
+                <div className="space-y-2.5">
+                  {seasonRows.map((row) => {
+                    const seasonLabel = row.season !== null ? `S${String(row.season).padStart(2, '0')}` : '全部';
+                    const ownedSet = new Set(row.owned);
+                    const uncollected = row.owned.length === 0;
+                    const seasonComplete = Boolean(row.total && row.owned.length >= row.total && row.missing.length === 0);
+                    const showFullGrid = Boolean(!uncollected && row.total && row.total > 0 && row.total <= 60);
+                    const gridNums = showFullGrid
+                      ? Array.from({ length: row.total! }, (_, i) => i + 1)
+                      : row.owned;
+
+                    return (
+                      <div key={seasonLabel} className="rounded-xl border border-border/70 bg-muted/25 p-3 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="rounded-md bg-secondary px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-foreground">
+                              {seasonLabel}
+                            </span>
+                            <span className="text-xs font-medium tabular-nums text-muted-foreground">
+                              {row.total ? `${row.owned.length} / ${row.total} 集` : `已收 ${row.owned.length} 集`}
+                            </span>
+                          </div>
+                          {uncollected ? (
+                            <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                              未收录{row.total ? ` · 缺 E01–E${String(row.total).padStart(2, '0')}` : ''}
+                            </span>
+                          ) : seasonComplete ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-semibold text-success-ink">
+                              <CheckCircle2 className="size-3" />本季已收齐
+                            </span>
+                          ) : row.missing.length > 0 ? (
+                            <span className="rounded-full bg-warning/12 px-2 py-0.5 text-[11px] font-medium text-warning-ink tabular-nums">
+                              缺 {formatMissingRanges(row.missing)}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        {gridNums.length ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {gridNums.map((ep) => {
+                              const has = ownedSet.has(ep);
+                              return (
+                                <span
+                                  key={ep}
+                                  title={has ? `${seasonLabel}E${String(ep).padStart(2, '0')} 已收录` : `${seasonLabel}E${String(ep).padStart(2, '0')} 缺失`}
+                                  className={cn(
+                                    'min-w-8 rounded-md px-1.5 py-0.5 text-center text-xs font-medium tabular-nums',
+                                    has
+                                      ? 'bg-primary/14 text-primary-ink'
+                                      : 'border border-dashed border-warning/50 bg-warning/5 text-warning-ink/85',
+                                  )}
+                                >
+                                  {String(ep).padStart(2, '0')}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        ) : null}
                       </div>
-                    </div>
-                  );
-                })
+                    );
+                  })}
+                </div>
               ) : (
                 <p className="text-xs text-muted-foreground">暂未识别出具体集号，可点下方「加集数 / 补集」补充其余集数。</p>
               )}

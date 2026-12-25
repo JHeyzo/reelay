@@ -1,4 +1,7 @@
-import { AlertTriangle, CheckCircle2, ChevronDown, Clock3, ExternalLink, Globe, RefreshCw, RotateCcw } from 'lucide-react';
+import {
+  AlertTriangle, CheckCircle2, ChevronDown, Clock3, Copy, ExternalLink, FileCode2,
+  Globe, Pencil, Plus, RefreshCw, RotateCcw, Save, Trash2,
+} from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { configApi } from '@/api/config';
@@ -6,6 +9,7 @@ import { Select } from '@/components/app/Select';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
+import { Textarea } from '@/components/ui/textarea';
 import { useAsync } from '@/hooks/useAsync';
 import { fullTime, relativeTime } from '@/lib/format';
 import { cn, errorMessage } from '@/lib/utils';
@@ -61,6 +65,55 @@ interface StatusResp {
   recent_items: RecentItem[];
 }
 
+interface YamlTemplateItem {
+  site_id: string;
+  label: string;
+  file: string;
+  content: string;
+}
+
+interface YamlTemplatesResp {
+  sites_dir: string;
+  templates: YamlTemplateItem[];
+  examples: { html: string; rss: string };
+  yaml_errors: Array<{ file: string; error: string }>;
+}
+
+const FALLBACK_RSS_YAML = `id: my_rss_site
+label: 我的 RSS 订阅源
+description: 定时拉取 RSS 订阅并提取磁力链
+base_url: https://example.com
+mode: rss
+default_enabled: true
+default_media_types: [movie, tv]
+listing:
+  path: /rss.xml
+  magnet_in_feed: true
+  watermark_pattern: 'TC|TS|CAM|枪版|预告'
+`;
+
+const FALLBACK_HTML_YAML = `id: my_html_site
+label: 我的网页资源站
+description: 定时抓取静态网页并提取磁力链
+base_url: https://example.com
+mode: html
+default_enabled: true
+default_media_types: [movie, tv]
+listing:
+  path: /latest.html
+  item_split: '<tr class="row">'
+  link_pattern: '<a[^>]+href=["''](?P<url>/detail/(?P<id>\\d+)\\.html)["''][^>]*>(?P<title>.*?)</a>'
+detail:
+  infohash_pattern: '特征码[：:]\\s*([0-9a-fA-F]{40})'
+  title_pattern: '<h1[^>]*>(.*?)</h1>'
+`;
+
+const AI_CONFIG_PROMPT = `请参考下面这份 Reelay 通用资源站 YAML 模板，结合我随后发给你的网站列表页与详情页 HTML（或 RSS 片段），生成一份可以直接粘贴到 Reelay 的纯 YAML 配置：
+1. 保留所有必填字段（id / label / base_url / mode / listing.path），输出合法 YAML；
+2. 如果目标站点提供 RSS / Atom / Torznab，优先生成 mode: rss 版本；
+3. HTML 模式中 listing.link_pattern 必须包含命名捕获组 (?P<url>...) 和 (?P<title>...)，尽量包含 (?P<id>...)；
+4. 详情页默认会自动匹配标准 magnet:?xt=urn:btih:... 与 ed2k:// 链接，只有页面仅给 40 位 infohash 或格式特殊时才填写 detail.infohash_pattern / detail.magnet_pattern。`;
+
 interface FetchResp {
   ok: boolean;
   scanned: number;
@@ -97,12 +150,86 @@ export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
   const [resetting, setResetting] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
+  // 在线 YAML 资源站模板编辑器状态
+  const [yamlOpen, setYamlOpen] = useState(false);
+  const [yamlDraft, setYamlDraft] = useState('');
+  const [yamlEditingId, setYamlEditingId] = useState<string | null>(null);
+  const [yamlSaving, setYamlSaving] = useState(false);
+  const [yamlDeletingId, setYamlDeletingId] = useState<string | null>(null);
+
   const statusQuery = useAsync(
     () => configApi.extensionAction<StatusResp>('web_sources', 'status', {}),
     [],
-    '读取网页资源源状态失败',
+    '读取网页资源站状态失败',
+  );
+  const yamlQuery = useAsync(
+    () => configApi.extensionAction<YamlTemplatesResp>('web_sources', 'list_yaml_templates', {}),
+    [],
+    '读取自定义 YAML 模板失败',
   );
   const status = statusQuery.data;
+  const yamlData = yamlQuery.data;
+
+  const openNewYaml = (kind: 'rss' | 'html' = 'rss') => {
+    const sample = kind === 'html'
+      ? (yamlData?.examples?.html || FALLBACK_HTML_YAML)
+      : (yamlData?.examples?.rss || FALLBACK_RSS_YAML);
+    setYamlEditingId(null);
+    setYamlDraft(sample);
+    setYamlOpen(true);
+  };
+
+  const openEditYaml = (siteId: string) => {
+    const found = yamlData?.templates?.find((t) => t.site_id === siteId);
+    setYamlEditingId(siteId);
+    setYamlDraft(found?.content || FALLBACK_HTML_YAML);
+    setYamlOpen(true);
+  };
+
+  const handleCopyAiPrompt = async () => {
+    const sample = yamlData?.examples?.html || FALLBACK_HTML_YAML;
+    const bundle = `${AI_CONFIG_PROMPT}\n\n\`\`\`yaml\n${sample.trim()}\n\`\`\``;
+    try {
+      await navigator.clipboard.writeText(bundle);
+      toast.success('已复制 AI 配置提示词与示例 YAML，直接发给 AI 即可生成');
+    } catch {
+      toast.error('剪贴板写入失败，请点「导入 YAML 站」后手动复制示例');
+    }
+  };
+
+  const handleSaveYaml = async () => {
+    if (!yamlDraft.trim() || yamlSaving) return;
+    setYamlSaving(true);
+    try {
+      const res = await configApi.extensionAction<{ ok: boolean; site_id: string; label: string; file: string }>(
+        'web_sources',
+        'save_yaml_template',
+        { content: yamlDraft, previous_id: yamlEditingId ?? undefined },
+      );
+      toast.success(`已保存资源站「${res.label}」（${res.file}），即刻生效`);
+      setYamlOpen(false);
+      setYamlEditingId(null);
+      await Promise.all([statusQuery.reload(), yamlQuery.reload()]);
+    } catch (err) {
+      toast.error(errorMessage(err, '保存 YAML 模板失败'));
+    } finally {
+      setYamlSaving(false);
+    }
+  };
+
+  const handleDeleteYaml = async (siteId: string, label: string) => {
+    if (yamlDeletingId) return;
+    setYamlDeletingId(siteId);
+    try {
+      await configApi.extensionAction('web_sources', 'delete_yaml_template', { site_id: siteId });
+      toast.success(`已移除自定义站点「${label}」`);
+      await Promise.all([statusQuery.reload(), yamlQuery.reload()]);
+    } catch (err) {
+      toast.error(errorMessage(err, '删除 YAML 模板失败'));
+    } finally {
+      setYamlDeletingId(null);
+    }
+  };
 
   const updateSite = (siteId: string, patch: Record<string, unknown>) => {
     setSection((cur) => {
@@ -272,8 +399,61 @@ export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
       <div className="space-y-3">
         <EditorHeading
           title="已接入的资源站"
-          description="支持内置站点与自定义 YAML 模板：将配置文件放入容器 data/sites/*.yaml 即可自动加载，镜像升级不覆盖。"
+          description="支持内置站点与自定义 YAML 模板（存放在 data/sites/，升级镜像不覆盖）；懒得手写可直接复制提示词交给 AI 生成再粘贴。"
+          action={(
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" size="sm" variant="outline" onClick={() => void handleCopyAiPrompt()}>
+                <Copy className="size-3.5" />
+                复制 AI 提示词
+              </Button>
+              <Button type="button" size="sm" onClick={() => openNewYaml('rss')}>
+                <Plus className="size-3.5" />
+                导入 YAML 站
+              </Button>
+            </div>
+          )}
         />
+
+        {yamlOpen ? (
+          <div className="rounded-xl border border-primary/40 bg-card p-3.5 space-y-3 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                <FileCode2 className="size-4 text-primary-ink" />
+                <span>{yamlEditingId ? `编辑自定义模板：${yamlEditingId}` : '新增自定义资源站（粘贴 YAML）'}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-[11px]" onClick={() => setYamlDraft(yamlData?.examples?.rss || FALLBACK_RSS_YAML)}>
+                  填入 RSS 示例
+                </Button>
+                <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-[11px]" onClick={() => setYamlDraft(yamlData?.examples?.html || FALLBACK_HTML_YAML)}>
+                  填入 HTML 示例
+                </Button>
+              </div>
+            </div>
+            <Textarea
+              value={yamlDraft}
+              onChange={(e) => setYamlDraft(e.target.value)}
+              placeholder="在此粘贴由你或 AI 生成的资源站 YAML 配置..."
+              className="min-h-56 bg-background font-mono text-xs leading-5"
+              spellCheck={false}
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-muted-foreground">
+                保存后自动校验并写入 {yamlData?.sites_dir || 'data/sites'}/&lt;id&gt;.yaml
+              </span>
+              <div className="flex items-center gap-2">
+                <Button type="button" size="sm" variant="ghost" onClick={() => { setYamlOpen(false); setYamlEditingId(null); }}>
+                  取消
+                </Button>
+                <Button type="button" size="sm" disabled={yamlSaving || !yamlDraft.trim()} onClick={() => void handleSaveYaml()}>
+                  <Save className="size-3.5" />
+                  {yamlSaving ? '校验保存中…' : '校验并保存'}
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
         {status?.yaml_errors?.length ? (
           <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-ink space-y-1">
             {status.yaml_errors.map((e) => (
@@ -320,11 +500,40 @@ export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
                     </div>
                     <p className="mt-0.5 text-xs text-muted-foreground">{site.description}</p>
                   </div>
-                  <Switch
-                    checked={scfg.enabled}
-                    aria-label={`启用 ${site.label}`}
-                    onCheckedChange={(checked) => updateSite(site.id, { enabled: checked })}
-                  />
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {site.custom ? (
+                      <>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          className="size-7 text-muted-foreground hover:text-foreground"
+                          title="编辑 YAML 模板"
+                          aria-label={`编辑 ${site.label}`}
+                          onClick={() => openEditYaml(site.id)}
+                        >
+                          <Pencil className="size-3.5" />
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          disabled={yamlDeletingId === site.id}
+                          className="size-7 text-destructive-ink/80 hover:bg-destructive/10 hover:text-destructive-ink"
+                          title="删除 YAML 模板"
+                          aria-label={`删除 ${site.label}`}
+                          onClick={() => void handleDeleteYaml(site.id, site.label)}
+                        >
+                          <Trash2 className="size-3.5" />
+                        </Button>
+                      </>
+                    ) : null}
+                    <Switch
+                      checked={scfg.enabled}
+                      aria-label={`启用 ${site.label}`}
+                      onCheckedChange={(checked) => updateSite(site.id, { enabled: checked })}
+                    />
+                  </div>
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div className="space-y-1">

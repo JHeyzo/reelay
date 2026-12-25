@@ -727,12 +727,26 @@ class P115Storage(ShareStorage):
         videos = self._collect_staged_videos(client, manifest['staging_cid'], top=staged_top)
         if not videos:
             raise TransferUncertain('115 云下载已完成，但暂存目录内未找到视频文件，请核验')
+        storage_ns = ctx.ns('storage')
+        user_hints = storage_ns.get('selection_hints') if isinstance(storage_ns.get('selection_hints'), dict) else None
         try:
             selection = _select_video_items(
-                videos, ctx.parsed, scope=ctx.source_rule.get('episodes_from', 'share'), tmdb_ns=ctx.meta.get('tmdb'),
+                videos,
+                ctx.parsed,
+                scope=ctx.source_rule.get('episodes_from', 'share'),
+                tmdb_ns=ctx.meta.get('tmdb'),
+                hints=user_hints,
             )
         except NeedsManual as exc:
+            storage_ns['manual_candidates'] = [
+                {'name': str(v.get('name') or ''), 'size': v.get('size') if type(v.get('size')) is int else None}
+                for v in videos[:20]
+                if v.get('name')
+            ]
+            storage_ns['manual_selection_needed'] = True
             raise TransferUncertain(f'115 云下载已完成，但无法自动筛选视频：{exc}') from None
+        storage_ns.pop('manual_candidates', None)
+        storage_ns.pop('manual_selection_needed', None)
         manifest['files'] = selection['files']
         manifest['episodes'] = selection['episodes']
         manifest['season'] = selection['season']

@@ -323,6 +323,8 @@ export interface ITaskDetail extends ITaskSummary {
   auto_path?: string | null;
   /** 115 云下载 / 转存落盘的后台自动蹲守状态。 */
   cloud_recheck?: ICloudRecheck | null;
+  /** 电影多正片候选等待人工选择时的候选文件列表。 */
+  manual_candidates?: Array<{ name: string; size?: number | null }>;
   /** 失败或待人工任务的原因与建议操作。 */
   explanation?: IExplanation | null;
   actions: TaskActionName[];

@@ -83,4 +83,12 @@ def router(service) -> APIRouter:
             season=payload.season,
         )
 
+    @api.post("/api/search/probe")
+    async def media_probe(payload: dict):
+        source = str(payload.get("source") or "").strip()
+        rid = str(payload.get("id") or "").strip()
+        raw_ids = payload.get("item_ids") or []
+        item_ids = [str(v).strip() for v in raw_ids if str(v).strip()] if isinstance(raw_ids, list) else []
+        return await service.media_probe(source, rid, item_ids)
+
     return api

@@ -443,10 +443,11 @@ class _TransferMixin(_DeliveryMixin):
 
     @staticmethod
     def auto_rechecks(ctx: PipelineContext) -> bool:
-        """转存结果待核验的任务是否由 Worker 后台自动复查（已发出转存、有清单、还没放弃复查）。"""
+        """转存结果待核验的任务是否由 Worker 后台自动复查（已发出转存、有清单、还没放弃复查且非等待人工选片）。"""
         ns = ctx.ns("storage")
         return (ns.get("phase") == "receiving" and bool(ns.get("manifest"))
-                and not (ns.get("auto_recheck") or {}).get("gave_up"))
+                and not (ns.get("auto_recheck") or {}).get("gave_up")
+                and not ns.get("manual_selection_needed"))
 
     async def notify_uncertain(self, ctx: PipelineContext) -> None:
         """提醒转存结果待人工核验（通知渠道与 on_failed 事件）；由调用方保存任务。"""

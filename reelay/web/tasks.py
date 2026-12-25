@@ -110,6 +110,11 @@ def router(service) -> APIRouter:
         await service.reconcile_transfer(task_id)
         return {"ok": True}
 
+    @api.post("/api/tasks/{task_id}/select-file")
+    async def select_file(task_id: str, payload: dict[str, Any]):
+        await service.select_task_file(task_id, str(payload.get("movie_file") or ""))
+        return {"ok": True}
+
     @api.patch("/api/tasks/{task_id}/parsed")
     async def patch_parsed(task_id: str, payload: ParsePatchPayload):
         return await service.correct_parsed(task_id, payload.values)

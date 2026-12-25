@@ -55,11 +55,24 @@ export interface IMediaResource {
   items: IMediaResourceItem[];
 }
 
+export interface IMediaProbeItem {
+  seeders: number;
+  leechers: number;
+  status: 'hot' | 'warm' | 'cold' | 'unknown';
+}
+
+export interface IMediaProbeResp {
+  results: Record<string, IMediaProbeItem>;
+  trackers_ok: number;
+}
+
 export const mediaSearchApi = {
   search: (q: string, source: MediaSearchSource = 'all') =>
     get<IMediaSearchResp>(`search${query({ q, source })}`),
   resource: (source: ConcreteMediaSource, id: string) =>
     get<IMediaResource>(`search/resource/${encodeURIComponent(source)}/${encodeURIComponent(id)}`),
+  probe: (source: ConcreteMediaSource, id: string, itemIds: string[]) =>
+    post<IMediaProbeResp>('search/probe', { source, id, item_ids: itemIds }, 25_000),
   submit: (
     source: ConcreteMediaSource,
     id: string,

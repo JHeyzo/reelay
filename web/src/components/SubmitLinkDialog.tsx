@@ -1,5 +1,5 @@
 import {
-  AlertTriangle, ArrowLeft, CheckSquare, ExternalLink, Film, Link2, LoaderCircle, Plus, Search, Square, Tv,
+  Activity, AlertTriangle, ArrowLeft, CheckSquare, ExternalLink, Film, Link2, LoaderCircle, Plus, Search, Square, Tv,
 } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import {
   mediaSearchApi,
   type ConcreteMediaSource,
+  type IMediaProbeItem,
   type IMediaResource,
   type IMediaSearchItem,
   type IMediaSourceStatus,
@@ -35,6 +36,17 @@ const SOURCE_OPTIONS: Array<{ value: MediaSearchSource; label: string }> = [
   { value: 'btbtla', label: 'BT影视' },
   { value: 'yysub', label: 'YYSUB' },
 ];
+
+/** 交替合并两个来源的搜索结果，兼顾首屏曝光。 */
+function interleaveItems(a: IMediaSearchItem[], b: IMediaSearchItem[]): IMediaSearchItem[] {
+  const out: IMediaSearchItem[] = [];
+  const maxLen = Math.max(a.length, b.length);
+  for (let i = 0; i < maxLen; i += 1) {
+    if (i < a.length) out.push(a[i]);
+    if (i < b.length) out.push(b[i]);
+  }
+  return out;
+}
 
 function SourceTag({ source }: { source: ConcreteMediaSource }) {
   return (
@@ -77,6 +89,7 @@ export function SubmitLinkDialog({
 }: SubmitLinkDialogProps) {
   const navigate = useNavigate();
   const dialogId = useId();
+  const searchSeqRef = useRef(0);
   const onOpenChangeRef = useRef(onOpenChange);
   useEffect(() => {
     onOpenChangeRef.current = onOpenChange;
@@ -91,9 +104,10 @@ export function SubmitLinkDialog({
   const [dir, setDir] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // 聚合搜片状态
+  // 聚合搜片状态（支持分源先到先出）
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
+  const [pendingSources, setPendingSources] = useState<string[]>([]);
   const [results, setResults] = useState<IMediaSearchItem[] | null>(null);
   const [sourceNotes, setSourceNotes] = useState<Record<string, IMediaSourceStatus>>({});
   const [loadingRes, setLoadingRes] = useState(false);
@@ -101,6 +115,8 @@ export function SubmitLinkDialog({
   const [season, setSeason] = useState<number | null>(null);
   const [resFilter, setResFilter] = useState<string>('');
   const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [probing, setProbing] = useState(false);
+  const [probeMap, setProbeMap] = useState<Record<string, IMediaProbeItem>>({});
 
   // 同步手机侧滑手势返回：通过共享历史栈协调器登记，关闭详情抽屉紧接打开搜片时直接复用栈顶
   useEffect(() => {
@@ -111,6 +127,7 @@ export function SubmitLinkDialog({
   const openResource = async (src: ConcreteMediaSource, id: string) => {
     setLoadingRes(true);
     setPicked(new Set());
+    setProbeMap({});
     try {
       const res = await mediaSearchApi.resource(src, id);
       setResource(res);
@@ -129,9 +146,54 @@ export function SubmitLinkDialog({
     }
   };
 
+  /** 分源并发检索：all 模式下 BT影视 与 YYSUB 各自独立请求，谁先回来谁立刻上屏，不被慢源卡死整屏。 */
+  const executeProgressiveSearch = (q: string, targetSource: MediaSearchSource) => {
+    const seq = ++searchSeqRef.current;
+    setSearching(true);
+    setResource(null);
+    setPicked(new Set());
+    setProbeMap({});
+    setResults(null);
+    setSourceNotes({});
+
+    const targets: ConcreteMediaSource[] = targetSource === 'all' ? ['btbtla', 'yysub'] : [targetSource];
+    setPendingSources(targets);
+    const itemsBySrc: Record<string, IMediaSearchItem[]> = {};
+    const notesBySrc: Record<string, IMediaSourceStatus> = {};
+    let remaining = targets.length;
+
+    const finishOne = (srcKey: ConcreteMediaSource, items: IMediaSearchItem[], status: IMediaSourceStatus) => {
+      if (searchSeqRef.current !== seq) return;
+      itemsBySrc[srcKey] = items;
+      notesBySrc[srcKey] = status;
+      remaining -= 1;
+
+      const merged = targetSource === 'all'
+        ? interleaveItems(itemsBySrc.btbtla ?? [], itemsBySrc.yysub ?? [])
+        : (itemsBySrc[srcKey] ?? []);
+      setResults(merged);
+      setSourceNotes({ ...notesBySrc });
+      setPendingSources((prev) => prev.filter((k) => k !== srcKey));
+      if (remaining <= 0) {
+        setSearching(false);
+      }
+    };
+
+    for (const srcKey of targets) {
+      mediaSearchApi.search(q, srcKey)
+        .then((res) => {
+          const st = res.sources?.[srcKey] ?? { ok: true, count: res.items.length, note: '' };
+          finishOne(srcKey, res.items, st);
+        })
+        .catch((err) => {
+          finishOne(srcKey, [], { ok: false, count: 0, note: errorMessage(err, '检索失败') });
+        });
+    }
+  };
+
   const runSearch = async (rawQuery: string, targetSource: MediaSearchSource = source) => {
     const q = rawQuery.trim();
-    if (!q || searching) return;
+    if (!q) return;
 
     // 粘贴的是作品详情页 URL 时直接打开选版本页
     const yyMatch = YYSUB_URL_RE.exec(q);
@@ -149,18 +211,7 @@ export function SubmitLinkDialog({
       return;
     }
 
-    setSearching(true);
-    setResource(null);
-    setPicked(new Set());
-    try {
-      const res = await mediaSearchApi.search(q, targetSource);
-      setResults(res.items);
-      setSourceNotes(res.sources ?? {});
-    } catch (err) {
-      toast.error(errorMessage(err, '搜片失败'));
-    } finally {
-      setSearching(false);
-    }
+    executeProgressiveSearch(q, targetSource);
   };
 
   const [syncKey, setSyncKey] = useState('');
@@ -170,10 +221,14 @@ export function SubmitLinkDialog({
     setTab(resolvedInitialTab);
     setSource(resolvedInitialSource);
     setPicked(new Set());
+    setProbeMap({});
     if (resolvedInitialTab === 'search' && initialQuery.trim()) {
       setQuery(initialQuery.trim());
       setResource(null);
+      setResults(null);
+      setSourceNotes({});
       setSearching(true);
+      setPendingSources(resolvedInitialSource === 'all' ? ['btbtla', 'yysub'] : [resolvedInitialSource]);
     }
   } else if (!open && syncKey !== '') {
     setSyncKey('');
@@ -183,30 +238,80 @@ export function SubmitLinkDialog({
     if (!open || resolvedInitialTab !== 'search') return;
     const trimmed = initialQuery.trim();
     if (!trimmed) return;
-    let active = true;
-    mediaSearchApi.search(trimmed, resolvedInitialSource)
-      .then((res) => {
-        if (!active) return;
-        setResults(res.items);
-        setSourceNotes(res.sources ?? {});
-      })
-      .catch((err) => {
-        if (active) toast.error(errorMessage(err, '搜片失败'));
-      })
-      .finally(() => {
-        if (active) setSearching(false);
-      });
-    return () => { active = false; };
+    const seq = ++searchSeqRef.current;
+    const targets: ConcreteMediaSource[] = resolvedInitialSource === 'all' ? ['btbtla', 'yysub'] : [resolvedInitialSource];
+    const itemsBySrc: Record<string, IMediaSearchItem[]> = {};
+    const notesBySrc: Record<string, IMediaSourceStatus> = {};
+    let remaining = targets.length;
+
+    const finishOne = (srcKey: ConcreteMediaSource, items: IMediaSearchItem[], status: IMediaSourceStatus) => {
+      if (searchSeqRef.current !== seq) return;
+      itemsBySrc[srcKey] = items;
+      notesBySrc[srcKey] = status;
+      remaining -= 1;
+      const merged = resolvedInitialSource === 'all'
+        ? interleaveItems(itemsBySrc.btbtla ?? [], itemsBySrc.yysub ?? [])
+        : (itemsBySrc[srcKey] ?? []);
+      setResults(merged);
+      setSourceNotes({ ...notesBySrc });
+      setPendingSources((prev) => prev.filter((k) => k !== srcKey));
+      if (remaining <= 0) setSearching(false);
+    };
+
+    for (const srcKey of targets) {
+      mediaSearchApi.search(trimmed, srcKey)
+        .then((res) => {
+          const st = res.sources?.[srcKey] ?? { ok: true, count: res.items.length, note: '' };
+          finishOne(srcKey, res.items, st);
+        })
+        .catch((err) => {
+          finishOne(srcKey, [], { ok: false, count: 0, note: errorMessage(err, '检索失败') });
+        });
+    }
+    return () => { searchSeqRef.current += 1; };
   }, [open, resolvedInitialTab, resolvedInitialSource, initialQuery]);
 
   const visibleItems = useMemo(() => {
     if (!resource) return [];
-    return resource.items.filter((item) => {
+    const filtered = resource.items.filter((item) => {
       if (season !== null && item.season !== season) return false;
       if (resFilter && item.resolution !== resFilter) return false;
       return true;
     });
-  }, [resource, season, resFilter]);
+    if (!Object.keys(probeMap).length) return filtered;
+    // 测活后把做种数高的版本置顶，仍保留 0 做种与未探测条目（避免误杀 115 秒传）
+    return [...filtered].sort((a, b) => {
+      const pa = probeMap[a.item_id];
+      const pb = probeMap[b.item_id];
+      const sa = pa ? (pa.status === 'unknown' ? -1 : pa.seeders) : -2;
+      const sb = pb ? (pb.status === 'unknown' ? -1 : pb.seeders) : -2;
+      return sb - sa;
+    });
+  }, [resource, season, resFilter, probeMap]);
+
+  const handleProbeLiveness = async () => {
+    if (!resource || probing || !visibleItems.length) return;
+    const ids = visibleItems.filter((it) => it.has_magnet).slice(0, 12).map((it) => it.item_id);
+    if (!ids.length) {
+      toast.info('当前列表没有可测活的磁力链接');
+      return;
+    }
+    setProbing(true);
+    try {
+      const res = await mediaSearchApi.probe(resource.source, resource.id, ids);
+      setProbeMap((prev) => ({ ...prev, ...(res.results ?? {}) }));
+      const probedCount = Object.keys(res.results ?? {}).length;
+      if (res.trackers_ok <= 0) {
+        toast.info('公共 Tracker 暂不可达，无法获取公网做种数（115 仍可直接尝试秒传）');
+      } else {
+        toast.success(`已检测 ${probedCount} 条磁力活跃度，高做种版本已排到最前`);
+      }
+    } catch (err) {
+      toast.error(errorMessage(err, '检测磁力活跃度失败'));
+    } finally {
+      setProbing(false);
+    }
+  };
 
   const isOwnedEpisode = (item: IMediaResource['items'][number]): boolean => {
     if (!ownedEpisodes?.pairs.length || item.episode == null) return false;
@@ -495,11 +600,18 @@ export function SubmitLinkDialog({
                       正在拉取可选版本与集数…
                     </div>
                   ) : results === null ? (
-                    <div className="flex h-48 flex-col items-center justify-center gap-2 px-6 text-center text-xs text-muted-foreground">
-                      <Search className="size-6 opacity-40" />
-                      <p>输入片名即可同时搜 BT影视（免登录）与 YYSUB，选中后直接收进 115。</p>
-                    </div>
-                  ) : results.length === 0 ? (
+                    searching ? (
+                      <div className="flex h-48 items-center justify-center gap-2 text-sm text-muted-foreground">
+                        <LoaderCircle className="size-4 animate-spin" />
+                        正在并发检索片源…
+                      </div>
+                    ) : (
+                      <div className="flex h-48 flex-col items-center justify-center gap-2 px-6 text-center text-xs text-muted-foreground">
+                        <Search className="size-6 opacity-40" />
+                        <p>输入片名即可同时搜 BT影视（免登录）与 YYSUB，选中后直接收进 115。</p>
+                      </div>
+                    )
+                  ) : results.length === 0 && pendingSources.length === 0 ? (
                     <div className="flex h-48 flex-col items-center justify-center gap-1.5 px-6 text-center text-sm text-muted-foreground">
                       <p>没有搜到匹配片源，换个关键词或原名试试</p>
                       {noteEntries.map(([srcKey, st]) => (
@@ -508,6 +620,14 @@ export function SubmitLinkDialog({
                     </div>
                   ) : (
                     <div className="space-y-1.5">
+                      {pendingSources.length > 0 ? (
+                        <div className="flex items-center gap-1.5 rounded-lg bg-primary/10 px-2.5 py-1.5 text-[11.5px] text-primary-ink">
+                          <LoaderCircle className="size-3.5 animate-spin shrink-0" />
+                          <span>
+                            正在继续加载 {pendingSources.map((k) => (k === 'yysub' ? 'YYSUB' : 'BT影视')).join('、')}…
+                          </span>
+                        </div>
+                      ) : null}
                       {results.map((item) => (
                         <button
                           key={`${item.source}:${item.id}`}
@@ -563,8 +683,9 @@ export function SubmitLinkDialog({
             ) : (
               /* 第二步：两家完全统一的选版本 / 选集页 */
               <>
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
+                <div className="space-y-2">
+                  {/* 第一行：返回 + 完整片名与来源徽标（不再被右侧按钮挤成单字） */}
+                  <div className="flex items-start gap-2">
                     <Button
                       type="button"
                       variant="ghost"
@@ -572,34 +693,58 @@ export function SubmitLinkDialog({
                       onClick={() => {
                         setResource(null);
                         setPicked(new Set());
+                        setProbeMap({});
                       }}
-                      className="h-8 px-2"
+                      className="h-7 shrink-0 px-1.5"
                     >
                       <ArrowLeft className="size-4" />
                       返回
                     </Button>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate font-semibold text-foreground">{resource.title}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-sm font-semibold leading-5 text-foreground">{resource.title}</span>
                         {resource.year ? (
                           <span className="shrink-0 font-mono text-xs text-muted-foreground">({resource.year})</span>
                         ) : null}
                         <SourceTag source={resource.source} />
                       </div>
                       {resource.status_text ? (
-                        <p className="truncate text-[11.5px] text-muted-foreground">{resource.status_text}</p>
+                        <p className="mt-0.5 text-[11.5px] text-muted-foreground">{resource.status_text}</p>
                       ) : null}
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {ownedVisibleCount > 0 && missingVisibleIds.length > 0 ? (
-                      <Button type="button" variant="default" size="sm" onClick={pickMissingVisible}>
-                        只选未入库 ({missingVisibleIds.length})
-                      </Button>
-                    ) : null}
-                    <Button type="button" variant="outline" size="sm" onClick={togglePickAllVisible} disabled={!visibleItems.length}>
-                      {allVisiblePicked ? '取消全选' : `全选 (${visibleItems.length})`}
+
+                  {/* 第二行：测活跃度 + 选集操作按钮 */}
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={probing || !visibleItems.some((it) => it.has_magnet)}
+                      onClick={() => void handleProbeLiveness()}
+                      className="h-7 px-2.5 text-xs"
+                      title="通过公共 BT Tracker 查前 12 条磁力的公网做种数并置顶活跃版本（0 做种仍保留，115 可能秒传）"
+                    >
+                      {probing ? <LoaderCircle className="size-3.5 animate-spin" /> : <Activity className="size-3.5 text-success-ink" />}
+                      <span>{probing ? '测活中…' : Object.keys(probeMap).length ? '重测活跃度' : '测活跃度'}</span>
                     </Button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {ownedVisibleCount > 0 && missingVisibleIds.length > 0 ? (
+                        <Button type="button" variant="default" size="sm" className="h-7 px-2.5 text-xs" onClick={pickMissingVisible}>
+                          只选未入库 ({missingVisibleIds.length})
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 px-2.5 text-xs"
+                        onClick={togglePickAllVisible}
+                        disabled={!visibleItems.length}
+                      >
+                        {allVisiblePicked ? '取消全选' : `全选 (${visibleItems.length})`}
+                      </Button>
+                    </div>
                   </div>
                 </div>
 
@@ -669,6 +814,7 @@ export function SubmitLinkDialog({
                       {visibleItems.map((item) => {
                         const checked = picked.has(item.item_id);
                         const owned = isOwnedEpisode(item);
+                        const probe = probeMap[item.item_id];
                         return (
                           <button
                             key={item.item_id}
@@ -705,6 +851,25 @@ export function SubmitLinkDialog({
                                 {item.size ? <span>{item.size}</span> : null}
                                 {item.has_magnet ? <span className="text-success-ink">磁力</span> : null}
                                 {!item.has_magnet && item.has_ed2k ? <span className="text-info-ink">电驴</span> : null}
+                                {probe ? (
+                                  <span
+                                    title={probe.status === 'cold' ? '公网 0 做种，但 115 仍可能已有缓存秒传' : `公网做种 ${probe.seeders} · 下载 ${probe.leechers}`}
+                                    className={cn(
+                                      'rounded px-1.5 py-0.5 font-sans text-[10.5px] font-semibold tabular-nums',
+                                      probe.status === 'hot'
+                                        ? 'bg-success/15 text-success-ink'
+                                        : probe.status === 'warm'
+                                          ? 'bg-warning/15 text-warning-ink'
+                                          : 'bg-muted text-muted-foreground',
+                                    )}
+                                  >
+                                    {probe.status === 'unknown'
+                                      ? '未连上 Tracker'
+                                      : probe.seeders > 0
+                                        ? `${probe.seeders} 做种`
+                                        : '0 做种'}
+                                  </span>
+                                ) : null}
                                 {item.has_watermark ? (
                                   <span className="inline-flex items-center gap-0.5 text-warning-ink">
                                     <AlertTriangle className="size-3" />水印版

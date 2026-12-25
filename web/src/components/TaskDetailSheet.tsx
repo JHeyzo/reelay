@@ -261,6 +261,42 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
   const conflict = can('resolve_conflict') ? meta.organize?.pending_conflict : undefined;
   const reorganize = () => (conflict ? setChoosing(true) : void run('reorganize'));
 
+  // 多正片候选列表：优先用后端结构化 manual_candidates，历史旧任务自动从报错文案「需人工选择：A、B」兜底解析
+  const manualCandidates: Array<{ name: string; size?: number | null }> = (() => {
+    if (!detail || detail.state !== 'need_manual') return [];
+    if (detail.manual_candidates?.length) return detail.manual_candidates;
+    const rawErr = detail.error ?? '';
+    const m = rawErr.match(/需人工选择[：:]\s*(.+)$/);
+    if (!m) return [];
+    return m[1]
+      .split('、')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((name) => ({ name, size: null }));
+  })();
+  const isManualSelectionBlock = Boolean(
+    manualCandidates.length > 0 || detail?.error?.includes('无法自动筛选视频'),
+  );
+
+  const selectCandidate = async (movieFile: string) => {
+    if (!detail || busy) return;
+    setBusy(true);
+    setActionError('');
+    try {
+      await taskApi.selectFile(detail.task_id, movieFile);
+      toast.success(`已选定「${movieFile}」，正在自动核验并整理入库`);
+      void refreshDashboard();
+      onChanged?.();
+      onClose();
+    } catch (err) {
+      const msg = errorMessage(err, '选定文件失败');
+      setActionError(msg);
+      toast.error(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   // 底部按钮明确主次：每个状态只突出一个主推荐操作
   const primaryAction = can('approve') ? 'approve'
     : (conflict || can('reorganize')) ? 'reorganize'
@@ -550,8 +586,8 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
             </Section>
           ) : null}
 
-          {/* 115 云下载 / 转存落盘后台自动蹲守提示 */}
-          {cloudRecheck ? (
+          {/* 115 云下载 / 转存落盘后台自动蹲守提示（已下完等人工选片时隐藏，避免误导） */}
+          {cloudRecheck && !isManualSelectionBlock ? (
             <div className={cn(
               'flex gap-2.5 rounded-md border-l-[3px] px-3.5 py-3 text-sm',
               cloudRecheck.active
@@ -578,8 +614,48 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
             </div>
           ) : null}
 
+          {/* 多个正片候选：网页端直接点选保留哪一份，无需切回 115 App */}
+          {manualCandidates.length > 0 ? (
+            <div className="rounded-xl border border-primary/40 bg-primary/8 p-3.5 space-y-2.5">
+              <div className="space-y-0.5">
+                <p className="text-[13px] font-semibold text-foreground">115 已下载完成 · 请点选要保留的正片文件</p>
+                <p className="text-xs text-muted-foreground">
+                  点击下方任意一个文件，后台会立刻按你选的版本完成核验并整理入库（推荐优先选 `.mkv`）。
+                </p>
+              </div>
+              <div className="space-y-1.5">
+                {manualCandidates.map((cand) => {
+                  const ext = cand.name.includes('.') ? cand.name.split('.').pop()?.toUpperCase() : '';
+                  const sizeGb = typeof cand.size === 'number' && cand.size > 0
+                    ? `${(cand.size / (1024 ** 3)).toFixed(2)} GB`
+                    : null;
+                  return (
+                    <button
+                      key={cand.name}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void selectCandidate(cand.name)}
+                      className="press flex w-full items-center justify-between gap-2.5 rounded-lg border border-border/80 bg-card px-3 py-2.5 text-left transition-colors hover:border-primary/60 hover:bg-primary/10 disabled:opacity-60"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="break-all font-mono text-xs leading-5 text-foreground">{cand.name}</p>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                          {ext ? <span className="rounded bg-secondary px-1.5 py-0.5 font-medium text-foreground">{ext}</span> : null}
+                          {sizeGb ? <span className="tabular-nums">{sizeGb}</span> : null}
+                        </div>
+                      </div>
+                      <span className="shrink-0 rounded-md bg-primary px-2.5 py-1 text-xs font-semibold text-primary-foreground">
+                        选这个
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
           {/* 异常与待人工诊断块（统一安全灯红） */}
-          {detail.error || organizeError || detail.explanation ? (
+          {(detail.error || organizeError || detail.explanation) && manualCandidates.length === 0 ? (
             <div className="flex gap-2.5 rounded-md border-l-[3px] border-destructive bg-destructive/10 px-3.5 py-3 text-sm">
               <AlertTriangle className="mt-0.5 size-4 shrink-0 text-destructive-ink" />
               <div className="min-w-0 space-y-1">

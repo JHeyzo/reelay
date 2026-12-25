@@ -606,18 +606,18 @@ export default function SettingsPage() {
                           <Globe className="size-4" />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="text-[13.5px] font-medium text-foreground">BT影视 (btbtla)</div>
+                          <div className="text-[13.5px] font-medium text-foreground">网页资源站</div>
                           <div className="mt-0.5 truncate text-xs text-muted-foreground">
                             {btEnabled
-                              ? `已开启${btRule.saveTo ? ` · 存至 ${btRule.saveTo}` : ' · 定时抓磁力'}`
-                              : '免登录自动抓热门电影/剧集磁力'}
+                              ? `已开启 · BT影视 / 自定义 YAML${btRule.saveTo ? ` · 存至 ${btRule.saveTo}` : ''}`
+                              : '支持 BT影视与自定义 RSS / HTML 模板'}
                           </div>
                         </div>
                       </button>
                       <Switch
                         checked={btEnabled}
                         disabled={busy}
-                        aria-label="开启或关闭 BT影视"
+                        aria-label="开启或关闭网页资源站"
                         onCheckedChange={(v) => void toggleBtbtla(v)}
                       />
                     </div>
@@ -648,14 +648,24 @@ export default function SettingsPage() {
                       />
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => { setTgSub('rules'); selectSection('channel_tg'); }}
-                      className="press flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-xs font-medium text-primary-ink transition-colors hover:bg-accent/40"
-                    >
-                      <Plus className="size-3.5" />
-                      <span>接入新 Telegram 频道</span>
-                    </button>
+                    <div className="grid grid-cols-2 divide-x divide-border/70">
+                      <button
+                        type="button"
+                        onClick={() => { setTgSub('rules'); selectSection('channel_tg'); }}
+                        className="press flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium text-primary-ink transition-colors hover:bg-accent/40"
+                      >
+                        <Plus className="size-3.5" />
+                        <span>接入 TG 频道</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => selectSection('channel_bt')}
+                        className="press flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium text-primary-ink transition-colors hover:bg-accent/40"
+                      >
+                        <Plus className="size-3.5" />
+                        <span>添加 YAML 站</span>
+                      </button>
+                    </div>
                   </div>
                 </section>
 
