@@ -384,7 +384,7 @@ class P115Storage(ShareStorage):
             self._abandon_sync,
             int(manifest['staging_cid']),
             parent_cid,
-            cleanup_parent=bool(parent_stage),
+            bool(parent_stage),
         )
 
     def _cloud_cancel_sync(self, manifest: dict) -> None:
@@ -393,7 +393,7 @@ class P115Storage(ShareStorage):
         tasks = manifest.get('cloud_tasks') or manifest['files']
         cloud_drop(client, sorted(cloud_tasks(client, {f['id'] for f in tasks})))
 
-    def _abandon_sync(self, stage: int, parent: int, *, cleanup_parent: bool = False) -> None:
+    def _abandon_sync(self, stage: int, parent: int, cleanup_parent: bool = False) -> None:
         client = self._require_client()
         if not any(x['id'] == stage for x in list_dir(client, parent)):
             return  # 上次已删除
