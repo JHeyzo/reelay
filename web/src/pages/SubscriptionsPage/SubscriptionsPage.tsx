@@ -214,7 +214,7 @@ function SubscriptionRow({ item, busy, onRemove, onReopen, onToggleWatched, onCl
           </div>
         ) : item.media_type === 'movie' ? (
           <p className="mt-1.5 text-xs text-muted-foreground">
-            正在自动盯守新资源，TG / BT影视 / YYSUB 匹配到这部电影后将自动转存至 115。
+            正在自动盯守新资源，TG 频道与网页资源站匹配到这部电影后将自动转存至 115。
           </p>
         ) : (
           <>

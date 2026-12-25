@@ -353,7 +353,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
               size="sm"
               disabled={busy}
               onClick={searchAlternative}
-              title="按片名在 BT影视 / YYSUB 重新搜索其他种子或磁力，选好直通 115"
+              title="按片名在已启用资源站重新搜索其他种子或磁力，选好直通 115"
             >
               <Search />换源重搜
             </Button>

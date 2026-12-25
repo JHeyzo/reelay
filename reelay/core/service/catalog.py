@@ -10,7 +10,7 @@ from .base import ConflictError, NotFoundError, ServiceBase
 
 # 管理台媒体库页每部作品需要的字段
 _WEB_FIELDS = ("title", "original_title", "media_type", "tmdb_kind", "year", "tmdbid", "episodes", "episode_pairs",
-               "season_totals", "total_episodes", "collection_id", "collection_name",
+               "seasons", "season_totals", "total_episodes", "collection_id", "collection_name",
                "tasks", "bytes", "poster_path", "backdrop_path", "rating", "rating_source", "overview",
                "save_dir_alias", "files", "updated_at", "resolution", "release", "origin_country",
                "genre_ids", "genres", "source", "storage_kind")

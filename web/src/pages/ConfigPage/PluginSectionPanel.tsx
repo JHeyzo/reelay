@@ -31,14 +31,19 @@ function usePluginSection(config: Obj, saved: Obj, update: (key: string, value: 
   return { section, savedSection, enabled, setSection };
 }
 
-/** 设置 → 资源渠道 → 网页资源站（BT影视 + 自定义 YAML 模板） */
-export function BtbtlaSettingsSection({ config, saved, update }: PluginSectionProps) {
+/** 设置 → 资源渠道 → 网页资源站（自定义 RSS / HTML 站点抓取） */
+export function BtbtlaSettingsSection({
+  config,
+  saved,
+  update,
+  initialAddOpen = false,
+}: PluginSectionProps & { initialAddOpen?: boolean }) {
   const { section, savedSection, enabled, setSection } = usePluginSection(config, saved, update, 'web_sources', false);
   return (
     <Panel
       icon={Globe}
       title="网页资源站自动抓取"
-      description="支持内置站点与自定义 YAML 模板（RSS / HTML），定时抓磁力并按画质优选，与 Telegram 并行入库。"
+      description="支持添加自定义网页影视站（RSS / HTML 配置），定时抓磁力并按画质优选，与 Telegram 并行入库。"
       actions={(
         <div className="flex items-center gap-2 text-xs">
           <span className="text-muted-foreground">{enabled ? '已开启' : '已关闭'}</span>
@@ -51,7 +56,12 @@ export function BtbtlaSettingsSection({ config, saved, update }: PluginSectionPr
       )}
       bodyClassName="p-4 sm:p-5"
     >
-      <WebSourcesEditor section={section} savedSection={savedSection} setSection={setSection} />
+      <WebSourcesEditor
+        section={section}
+        savedSection={savedSection}
+        setSection={setSection}
+        initialAddOpen={initialAddOpen}
+      />
     </Panel>
   );
 }
@@ -134,7 +144,7 @@ export function MorePluginsSection({
       <Panel
         icon={Puzzle}
         title="日报与更多插件"
-        description="高频的文件重命名整理、本地库去重与 BT影视已直接移入「资源渠道」和「网盘与整理」；这里是其余辅助扩展开关。"
+        description="高频的文件重命名整理、本地库去重与网页资源站已直接移入「资源渠道」和「网盘与整理」；这里是其余辅助扩展开关。"
         actions={(
           <Button asChild variant="outline" size="sm">
             <Link to="/extensions">高级扩展视图<ArrowRight className="size-3.5" /></Link>

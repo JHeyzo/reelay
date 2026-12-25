@@ -235,6 +235,7 @@ export default function SettingsPage() {
 
   const [tgSub, setTgSub] = useState<'rules' | 'account'>('rules');
   const [organizerSub, setOrganizerSub] = useState<'rename' | 'local'>('rename');
+  const [openAddWebSite, setOpenAddWebSite] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
 
   useEffect(() => {
@@ -247,6 +248,7 @@ export default function SettingsPage() {
   const activeSection: SettingsSectionId | null = requestedSection ?? (isDesktop ? DEFAULT_DESKTOP_SECTION : null);
 
   const selectSection = (id: SettingsSectionId | null) => {
+    if (id !== 'channel_bt') setOpenAddWebSite(false);
     const next = new URLSearchParams(searchParams);
     next.delete('tab');
     next.delete('channel');
@@ -285,7 +287,7 @@ export default function SettingsPage() {
     if (ok) toast.success(`${label}入库策略已保存并生效`);
   };
 
-  /** 即时开关 BT影视（同时同步插件与站点开关）。 */
+  /** 即时开关网页资源站（同时同步插件与站点开关）。 */
   const toggleBtbtla = async (enabled: boolean) => {
     if (!data || busy) return;
     if (dirty) {
@@ -297,7 +299,7 @@ export default function SettingsPage() {
     const bt = { ...obj(ws.btbtla), enabled };
     const nextPlugins = { ...plugins, web_sources: { ...ws, enabled, btbtla: bt } };
     const ok = await draft.applySections({ plugins: nextPlugins }, data.revision);
-    if (ok) toast.success(`BT影视已${enabled ? '开启' : '关闭'}并立即生效`);
+    if (ok) toast.success(`网页资源站已${enabled ? '开启' : '关闭'}并立即生效`);
   };
 
   /** 即时开关 YYSUB 字幕组。 */
@@ -338,7 +340,10 @@ export default function SettingsPage() {
 
   const plugins = obj(config.plugins);
   const wsCfg = obj(plugins.web_sources);
-  const btEnabled = wsCfg.enabled === true && obj(wsCfg.btbtla).enabled !== false;
+  const btEnabled = wsCfg.enabled === true;
+  const wsEnabledSites = Object.entries(wsCfg).filter(
+    ([, val]) => val && typeof val === 'object' && !Array.isArray(val) && (val as Obj).enabled !== false,
+  ).length;
   const yyEnabled = obj(config.yysub).enabled === true;
   const orgEnabled = obj(plugins.organizer).enabled !== false;
   const tgCount = countTelegramChannels(config);
@@ -375,12 +380,17 @@ export default function SettingsPage() {
           <div className="space-y-4">
             <ChannelQuickRuleCard
               channelKey="btbtla"
-              channelLabel="BT影视"
+              channelLabel="网页资源站"
               config={config}
               busy={busy}
-              onUpdateSources={(next) => void handleQuickSourcesUpdate('BT影视', next)}
+              onUpdateSources={(next) => void handleQuickSourcesUpdate('网页资源站', next)}
             />
-            <BtbtlaSettingsSection config={config} saved={data.config} update={update} />
+            <BtbtlaSettingsSection
+              config={config}
+              saved={data.config}
+              update={update}
+              initialAddOpen={openAddWebSite}
+            />
           </div>
         );
 
@@ -599,7 +609,7 @@ export default function SettingsPage() {
                     <div className="flex items-center gap-3 px-3.5 py-3">
                       <button
                         type="button"
-                        onClick={() => selectSection('channel_bt')}
+                        onClick={() => { setOpenAddWebSite(false); selectSection('channel_bt'); }}
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                       >
                         <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/12 text-primary-ink">
@@ -609,8 +619,8 @@ export default function SettingsPage() {
                           <div className="text-[13.5px] font-medium text-foreground">网页资源站</div>
                           <div className="mt-0.5 truncate text-xs text-muted-foreground">
                             {btEnabled
-                              ? `已开启 · BT影视 / 自定义 YAML${btRule.saveTo ? ` · 存至 ${btRule.saveTo}` : ''}`
-                              : '支持 BT影视与自定义 RSS / HTML 模板'}
+                              ? `已开启${wsEnabledSites > 0 ? ` · ${wsEnabledSites} 个站点` : ''}${btRule.saveTo ? ` · 存至 ${btRule.saveTo}` : ''}`
+                              : '支持自定义 RSS / HTML 网页资源站'}
                           </div>
                         </div>
                       </button>
@@ -636,7 +646,7 @@ export default function SettingsPage() {
                           <div className="mt-0.5 truncate text-xs text-muted-foreground">
                             {yyEnabled
                               ? `${data.secrets.yysub_cookie?.set ? 'Cookie 已就绪' : '待填 Cookie'}${yyRule.saveTo ? ` · 存至 ${yyRule.saveTo}` : ''}`
-                              : '人人影视追剧巡检与搜片'}
+                              : '字幕组追剧巡检与搜片'}
                           </div>
                         </div>
                       </button>
@@ -659,11 +669,11 @@ export default function SettingsPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => selectSection('channel_bt')}
+                        onClick={() => { setOpenAddWebSite(true); selectSection('channel_bt'); }}
                         className="press flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium text-primary-ink transition-colors hover:bg-accent/40"
                       >
                         <Plus className="size-3.5" />
-                        <span>添加 YAML 站</span>
+                        <span>添加资源站</span>
                       </button>
                     </div>
                   </div>

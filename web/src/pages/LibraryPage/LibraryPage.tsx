@@ -100,7 +100,10 @@ function episodeCount(group: ITitleGroup): number {
   return group.episode_pairs?.length ?? group.episodes.length;
 }
 
-/** 按季归并已收录的集：优先读后端按季映射 seasons，哪怕库里只有第 2 季也能保留准确季号。 */
+const FILE_SE_RE = /S(\d{1,2})E(\d{1,4})/i;
+const FILE_SEASON_DIR_RE = /(?:^|\/)Season\s+(\d{1,2})(?:\/|$)/i;
+
+/** 按季归并已收录的集：优先读后端按季映射 seasons，缺失时从 episode_pairs 与文件路径 SxxExx 兜底提取。 */
 function seasonGroups(group: ITitleGroup): Array<[number | null, number[]]> {
   if (group.seasons && Object.keys(group.seasons).length > 0) {
     const out: Array<[number, number[]]> = [];
@@ -119,7 +122,38 @@ function seasonGroups(group: ITitleGroup): Array<[number | null, number[]]> {
     }
     return [...bySeason].sort((a, b) => a[0] - b[0]).map(([season, eps]) => [season, [...new Set(eps)].sort((a, b) => a - b)]);
   }
-  return [[null, [...new Set(group.episodes)].sort((a, b) => a - b)]];
+  // 兜底：从整理后的文件路径（如 Season 01/...S01E13...）恢复季号
+  const byFileSeason = new Map<number, Set<number>>();
+  const inferredSeasons = new Set<number>();
+  for (const file of group.files ?? []) {
+    const m = FILE_SE_RE.exec(file);
+    if (m) {
+      const s = Number(m[1]);
+      const e = Number(m[2]);
+      if (s > 0 && e > 0) {
+        inferredSeasons.add(s);
+        if (!byFileSeason.has(s)) byFileSeason.set(s, new Set());
+        byFileSeason.get(s)!.add(e);
+      }
+      continue;
+    }
+    const dm = FILE_SEASON_DIR_RE.exec(file);
+    if (dm) {
+      const s = Number(dm[1]);
+      if (s > 0) inferredSeasons.add(s);
+    }
+  }
+  if (byFileSeason.size > 0) {
+    return [...byFileSeason.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([s, set]) => [s, [...set].sort((a, b) => a - b)]);
+  }
+  const cleanEps = [...new Set(group.episodes)].sort((a, b) => a - b);
+  if (inferredSeasons.size === 1 && cleanEps.length > 0) {
+    const [onlySeason] = inferredSeasons;
+    return [[onlySeason, cleanEps]];
+  }
+  return [[null, cleanEps]];
 }
 
 /** 把缺失集号列表压缩成可读文案，例如 [6] → "E06"，[1,2,3,6] → "E01–E03、E06"。 */
@@ -201,14 +235,14 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
     [group?.season_totals, meta?.season_totals],
   );
 
-  // 合并「库里已有季」与「TMDB 全部正片季」生成按季进度表（始终标清 S01/S02 与具体缺集）
+  // 合并「库里已有季」与「TMDB 全部正片季」生成按季进度表（始终标清 S01/S02 与具体缺集，绝不丢弃无季号集数）
   const seasonRows = useMemo(() => {
     if (!group || !isSeries) return [];
     const ownedMap = new Map<number, number[]>();
     const unknownEps: number[] = [];
     for (const [s, eps] of seasonGroups(group)) {
       if (s === null) unknownEps.push(...eps);
-      else ownedMap.set(s, eps);
+      else ownedMap.set(s, [...new Set([...(ownedMap.get(s) ?? []), ...eps])].sort((a, b) => a - b));
     }
     const seasonNums = new Set<number>();
     for (const s of ownedMap.keys()) if (s > 0) seasonNums.add(s);
@@ -217,23 +251,41 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
       if (Number.isInteger(s) && s > 0 && cnt > 0) seasonNums.add(s);
     }
     const sortedSeasons = [...seasonNums].sort((a, b) => a - b);
-    if (!sortedSeasons.length && unknownEps.length) {
+    const remainingUnknown = [...new Set(unknownEps)].sort((a, b) => a - b);
+    if (remainingUnknown.length > 0 && sortedSeasons.length > 0) {
+      // 单季剧或仅有 S01 尚未归集时，将无季号集自动并入对应季，避免出现「已收录 1 集但 S01 显示 0/24」
+      const fallbackSeason = sortedSeasons.length === 1
+        ? sortedSeasons[0]
+        : (sortedSeasons.includes(1) && !(ownedMap.get(1)?.length) ? 1 : null);
+      if (fallbackSeason !== null) {
+        ownedMap.set(
+          fallbackSeason,
+          [...new Set([...(ownedMap.get(fallbackSeason) ?? []), ...remainingUnknown])].sort((a, b) => a - b),
+        );
+        remainingUnknown.length = 0;
+      }
+    }
+    if (!sortedSeasons.length && remainingUnknown.length) {
       const total = meta?.total_episodes ?? group.total_episodes ?? null;
-      const ownedSet = new Set(unknownEps);
+      const ownedSet = new Set(remainingUnknown);
       const missing = total && total > 0
         ? Array.from({ length: total }, (_, i) => i + 1).filter((ep) => !ownedSet.has(ep))
         : [];
-      return [{ season: null as number | null, owned: unknownEps, total, missing }];
+      return [{ season: null as number | null, owned: remainingUnknown, total, missing }];
     }
-    return sortedSeasons.map((s) => {
+    const rows: Array<{ season: number | null; owned: number[]; total: number | null; missing: number[] }> = sortedSeasons.map((s) => {
       const owned = ownedMap.get(s) ?? [];
-      const total = seasonTotals[String(s)] ?? null;
+      const total: number | null = seasonTotals[String(s)] ?? null;
       const ownedSet = new Set(owned);
       const missing = total && total > 0
         ? Array.from({ length: total }, (_, i) => i + 1).filter((ep) => !ownedSet.has(ep))
         : [];
-      return { season: s as number | null, owned, total, missing };
+      return { season: s, owned, total, missing };
     });
+    if (remainingUnknown.length > 0) {
+      rows.push({ season: null, owned: remainingUnknown, total: null, missing: [] });
+    }
+    return rows;
   }, [group, isSeries, seasonTotals, meta?.total_episodes]);
 
   const allSeasonsTotal = useMemo(() => {
@@ -393,7 +445,7 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
             size="sm"
             disabled={deleting !== null || subscribing}
             onClick={openAddEpisodes}
-            title="搜索 BT影视 / YYSUB 或粘贴链接，给这部剧补齐缺失集数"
+            title="在已启用资源站搜片或粘贴链接，给这部剧补齐缺失集数"
           >
             <Plus />加集数 / 补集
           </Button>

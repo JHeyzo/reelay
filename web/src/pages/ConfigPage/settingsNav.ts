@@ -46,7 +46,7 @@ export const SETTINGS_GROUPS: SettingsNavGroup[] = [
       {
         id: 'channel_bt',
         label: '网页资源站',
-        subtitle: 'BT影视 · 自定义 YAML 模板抓取',
+        subtitle: '自定义影视站抓取（RSS / HTML）',
         icon: Globe,
         dirtyPaths: ['plugins.web_sources', 'sources'],
       },

@@ -324,6 +324,12 @@ class TestYamlWebSources(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_catalog_web_fields_includes_seasons(self):
+        from reelay.core.service.catalog import _WEB_FIELDS
+
+        self.assertIn("seasons", _WEB_FIELDS)
+        self.assertIn("season_totals", _WEB_FIELDS)
+
 
 if __name__ == "__main__":
     unittest.main()

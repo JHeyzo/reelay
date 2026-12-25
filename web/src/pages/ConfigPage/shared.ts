@@ -86,7 +86,7 @@ export const CONFIG_SECTIONS = [
   { label: '默认处理方式', tab: 'common', paths: ['defaults.approval_mode', 'defaults.bot_notify', 'defaults.subscriptions_only', 'defaults.save_to', 'defaults.preferences'] },
   { label: '识别后转发', tab: 'common', paths: ['forward'] },
   { label: '监听来源', tab: 'sources', paths: ['sources'] },
-  { label: 'BT影视 (btbtla)', tab: 'sources', paths: ['plugins.web_sources'] },
+  { label: '网页资源站', tab: 'sources', paths: ['plugins.web_sources'] },
   { label: 'YYSUB', tab: 'sources', paths: ['yysub'] },
   { label: '文件重命名整理', tab: 'sources', paths: ['plugins.organizer'] },
   { label: '本地库去重', tab: 'sources', paths: ['plugins.local_library'] },

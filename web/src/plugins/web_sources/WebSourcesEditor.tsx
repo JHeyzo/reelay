@@ -128,7 +128,11 @@ interface FetchResp {
 }
 
 /** 网页资源源（web_sources）专用配置编辑器。 */
-export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
+export function WebSourcesEditor({
+  section,
+  setSection,
+  initialAddOpen = false,
+}: PluginEditorProps & { initialAddOpen?: boolean }) {
   const interval = section.poll_interval_minutes ?? 15;
   const maxItems = section.max_items_per_poll ?? 20;
   const holdMinutes = section.hold_minutes ?? 0;
@@ -150,9 +154,9 @@ export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
   const [resetting, setResetting] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
-  // 在线 YAML 资源站模板编辑器状态
-  const [yamlOpen, setYamlOpen] = useState(false);
-  const [yamlDraft, setYamlDraft] = useState('');
+  // 在线自定义资源站配置编辑器状态
+  const [yamlOpen, setYamlOpen] = useState(initialAddOpen);
+  const [yamlDraft, setYamlDraft] = useState(() => (initialAddOpen ? FALLBACK_RSS_YAML : ''));
   const [yamlEditingId, setYamlEditingId] = useState<string | null>(null);
   const [yamlSaving, setYamlSaving] = useState(false);
   const [yamlDeletingId, setYamlDeletingId] = useState<string | null>(null);
@@ -165,7 +169,7 @@ export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
   const yamlQuery = useAsync(
     () => configApi.extensionAction<YamlTemplatesResp>('web_sources', 'list_yaml_templates', {}),
     [],
-    '读取自定义 YAML 模板失败',
+    '读取自定义资源站配置失败',
   );
   const status = statusQuery.data;
   const yamlData = yamlQuery.data;
@@ -191,9 +195,9 @@ export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
     const bundle = `${AI_CONFIG_PROMPT}\n\n\`\`\`yaml\n${sample.trim()}\n\`\`\``;
     try {
       await navigator.clipboard.writeText(bundle);
-      toast.success('已复制 AI 配置提示词与示例 YAML，直接发给 AI 即可生成');
+      toast.success('已复制 AI 提示词与配置示例，直接发给 AI 即可生成');
     } catch {
-      toast.error('剪贴板写入失败，请点「导入 YAML 站」后手动复制示例');
+      toast.error('剪贴板写入失败，请点「添加资源站」后手动复制示例');
     }
   };
 
@@ -211,7 +215,7 @@ export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
       setYamlEditingId(null);
       await Promise.all([statusQuery.reload(), yamlQuery.reload()]);
     } catch (err) {
-      toast.error(errorMessage(err, '保存 YAML 模板失败'));
+      toast.error(errorMessage(err, '保存自定义资源站失败'));
     } finally {
       setYamlSaving(false);
     }
@@ -222,10 +226,10 @@ export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
     setYamlDeletingId(siteId);
     try {
       await configApi.extensionAction('web_sources', 'delete_yaml_template', { site_id: siteId });
-      toast.success(`已移除自定义站点「${label}」`);
+      toast.success(`已移除自定义资源站「${label}」`);
       await Promise.all([statusQuery.reload(), yamlQuery.reload()]);
     } catch (err) {
-      toast.error(errorMessage(err, '删除 YAML 模板失败'));
+      toast.error(errorMessage(err, '删除自定义资源站失败'));
     } finally {
       setYamlDeletingId(null);
     }
@@ -398,8 +402,8 @@ export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
       {/* 站点列表 */}
       <div className="space-y-3">
         <EditorHeading
-          title="已接入的资源站"
-          description="支持内置站点与自定义 YAML 模板（存放在 data/sites/，升级镜像不覆盖）；懒得手写可直接复制提示词交给 AI 生成再粘贴。"
+          title="已接入的网页资源站"
+          description="可添加任意 RSS 或静态网页影视站（保存在 data/sites/，升级镜像不覆盖）。不懂规则？点「复制 AI 提示词」把网页发给 AI 生成配置，粘贴进来保存即可。"
           action={(
             <div className="flex flex-wrap items-center gap-2">
               <Button type="button" size="sm" variant="outline" onClick={() => void handleCopyAiPrompt()}>
@@ -408,7 +412,7 @@ export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
               </Button>
               <Button type="button" size="sm" onClick={() => openNewYaml('rss')}>
                 <Plus className="size-3.5" />
-                导入 YAML 站
+                添加资源站
               </Button>
             </div>
           )}
@@ -419,7 +423,7 @@ export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
                 <FileCode2 className="size-4 text-primary-ink" />
-                <span>{yamlEditingId ? `编辑自定义模板：${yamlEditingId}` : '新增自定义资源站（粘贴 YAML）'}</span>
+                <span>{yamlEditingId ? `编辑自定义资源站：${yamlEditingId}` : '新增自定义网页资源站'}</span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-[11px]" onClick={() => setYamlDraft(yamlData?.examples?.rss || FALLBACK_RSS_YAML)}>
@@ -433,13 +437,13 @@ export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
             <Textarea
               value={yamlDraft}
               onChange={(e) => setYamlDraft(e.target.value)}
-              placeholder="在此粘贴由你或 AI 生成的资源站 YAML 配置..."
+              placeholder="在此粘贴站点配置（不懂手写可点上方「复制 AI 提示词」让 AI 帮你生成，或先点右侧示例参考）..."
               className="min-h-56 bg-background font-mono text-xs leading-5"
               spellCheck={false}
             />
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] text-muted-foreground">
-                保存后自动校验并写入 {yamlData?.sites_dir || 'data/sites'}/&lt;id&gt;.yaml
+                保存后自动校验并写入 {yamlData?.sites_dir || 'data/sites'}/&lt;id&gt;.yaml（升级镜像不会丢失）
               </span>
               <div className="flex items-center gap-2">
                 <Button type="button" size="sm" variant="ghost" onClick={() => { setYamlOpen(false); setYamlEditingId(null); }}>
@@ -459,7 +463,7 @@ export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
             {status.yaml_errors.map((e) => (
               <div key={e.file} className="flex items-start gap-1.5">
                 <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-                <span>YAML 模板 {e.file} 解析失败：{e.error}</span>
+                <span>自定义站点配置 {e.file} 解析失败：{e.error}</span>
               </div>
             ))}
           </div>
@@ -473,7 +477,7 @@ export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
                 id: s.site_id,
                 label: s.label || s.site_id,
                 defaultUrl: s.base_url || '',
-                description: s.description || '自定义 YAML 资源站模板',
+                description: s.description || '自定义网页资源站',
                 custom: Boolean(s.custom ?? true),
               })),
           ].map((site) => {
@@ -488,7 +492,7 @@ export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
                       <span className="text-[13px] font-medium">{site.label}</span>
                       {site.custom ? (
                         <span className="rounded bg-primary/12 px-1.5 py-0.5 text-[10.5px] font-medium text-primary-ink">
-                          YAML 模板
+                          自定义站
                         </span>
                       ) : null}
                       {sstatus?.watermark_id ? (
@@ -508,7 +512,7 @@ export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
                           size="icon"
                           variant="ghost"
                           className="size-7 text-muted-foreground hover:text-foreground"
-                          title="编辑 YAML 模板"
+                          title="编辑站点配置"
                           aria-label={`编辑 ${site.label}`}
                           onClick={() => openEditYaml(site.id)}
                         >
@@ -520,7 +524,7 @@ export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
                           variant="ghost"
                           disabled={yamlDeletingId === site.id}
                           className="size-7 text-destructive-ink/80 hover:bg-destructive/10 hover:text-destructive-ink"
-                          title="删除 YAML 模板"
+                          title="删除自定义资源站"
                           aria-label={`删除 ${site.label}`}
                           onClick={() => void handleDeleteYaml(site.id, site.label)}
                         >

@@ -477,8 +477,8 @@ export function SubmitLinkDialog({
           </DialogTitle>
           <DialogDescription>
             {tab === 'search'
-              ? '同时检索 BT影视 与 YYSUB，选好版本/集数后直接进入 115 转存队列，无需审片。'
-              : '支持磁力 / 电驴 / 115 分享 / BT影视 / YYSUB 链接，提交后自动识别。'}
+              ? '跨已启用资源站聚合检索，选好版本/集数后直接进入 115 转存队列，无需审片。'
+              : '支持磁力 / 电驴 / 115 分享或资源站作品网址，提交后自动识别。'}
           </DialogDescription>
         </DialogHeader>
 
@@ -626,7 +626,7 @@ export function SubmitLinkDialog({
                     ) : (
                       <div className="flex h-48 flex-col items-center justify-center gap-2 px-6 text-center text-xs text-muted-foreground">
                         <Search className="size-6 opacity-40" />
-                        <p>输入片名即可同时搜 BT影视（免登录）与 YYSUB，选中后直接收进 115。</p>
+                        <p>输入片名即可聚合检索已启用的资源站，选中后直接收进 115。</p>
                       </div>
                     )
                   ) : results.length === 0 && pendingSources.length === 0 ? (
@@ -936,7 +936,7 @@ export function SubmitLinkDialog({
               <Textarea
                 value={text}
                 onChange={(e) => setText(e.target.value)}
-                placeholder={'粘贴磁力链接、电驴链接、115 分享链接，或 BT影视 / YYSUB 作品网址\n例如：magnet:?xt=urn:btih:...'}
+                placeholder={'粘贴磁力链接、电驴链接、115 分享链接或资源站作品网址\n例如：magnet:?xt=urn:btih:...'}
                 className="min-h-32 font-mono text-xs leading-6"
                 autoFocus={open && tab === 'paste'}
               />
