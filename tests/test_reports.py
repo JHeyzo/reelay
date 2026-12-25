@@ -137,7 +137,7 @@ class TestDailyAndEpisodeTracker(PipelineCase):
         with self.assertRaises(ValueError):
             subscriptions.normalize({"season": 1})
         self.assertEqual(subscriptions.normalize({"title": " 剧 ", "total": 12}),
-                         {"title": "剧", "season": 1, "total": 12, "tmdbid": None, "auto": True})
+                         {"title": "剧", "media_type": "tv", "season": 1, "total": 12, "tmdbid": None, "auto": True})
 
 
 class TestDailyNarrative(ServiceCase):
