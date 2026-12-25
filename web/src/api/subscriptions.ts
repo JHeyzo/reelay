@@ -109,6 +109,9 @@ export interface IAddSubscriptionResp {
   subscription: { id?: number; title: string; season: number; tmdbid?: number; total?: number; auto?: boolean; media_type?: 'tv' | 'movie' };
   /** 审片里属于这部作品的任务。 */
   pending: string[];
+  /** 若该作品原在「不再接收」中并已自动移出，则为 true。 */
+  unignored?: boolean;
+  unignored_title?: string | null;
 }
 
 /** 一部剧的一季或一部电影：已有订阅带上 id；订阅建议只有片名、季与 tmdbid。 */

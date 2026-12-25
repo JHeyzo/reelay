@@ -46,6 +46,12 @@ export interface ITitleGroup {
   source?: 'reelay' | 'local' | 'both';
   /** 存储形式：cloud（网盘）/ strm / video / mixed。 */
   storage_kind?: 'cloud' | 'strm' | 'video' | 'mixed';
+  /** 剧集订阅状态（由后端按 TMDB ID 或片名实时计算）。 */
+  subscribed?: boolean;
+  subscription_finished?: boolean;
+  subscription_id?: number | null;
+  subscription_season?: number | null;
+  subscribed_seasons?: number[];
 }
 
 export interface IMovieCollectionPart {
@@ -81,6 +87,11 @@ export interface ILibraryWorkMeta {
   total_episodes?: number | null;
   status?: string | null;
   collection?: IMovieCollection | null;
+  subscribed?: boolean;
+  subscription_finished?: boolean;
+  subscription_id?: number | null;
+  subscription_season?: number | null;
+  subscribed_seasons?: number[];
 }
 
 export type LibrarySourceFilter = 'all' | 'reelay' | 'local';

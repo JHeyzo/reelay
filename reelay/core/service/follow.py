@@ -232,21 +232,49 @@ class FollowMixin(ServiceBase):
                                    "seasons": [s for s in details["seasons"] if s["season"]]})
         return {"query": query, "candidates": candidates, "tmdb": bool(tmdb.api_key())}
 
+    def _auto_unignore_for_entry(self, entry: dict[str, Any]) -> dict[str, Any] | None:
+        """用户主动追更/恢复追更某部作品时，自动将其移出「不再接收」名单，防止后续新集被静默吞掉。"""
+        want_kind = "movie" if entry.get("media_type") == "movie" else "tv"
+        want_tid = entry.get("tmdbid")
+        want_norm = tmdb.normalize(str(entry.get("title") or ""))
+        removed: dict[str, Any] | None = None
+        for work in self.store.ignored_works():
+            w_kind = work.get("kind")
+            if w_kind and w_kind != want_kind:
+                continue
+            w_tid = work.get("tmdbid")
+            matched = False
+            if want_tid is not None and w_tid is not None:
+                matched = int(w_tid) == int(want_tid)
+            elif want_norm and work.get("title") and tmdb.normalize(str(work["title"])) == want_norm:
+                matched = True
+            if matched and work.get("id") is not None:
+                self.store.remove_ignored_work(int(work["id"]))
+                if removed is None:
+                    removed = work
+        return removed
+
     async def add_subscription(self, item: dict[str, Any]) -> dict[str, Any]:
-        """新增订阅（剧集某季或电影续集）；同时返回待审批里匹配的同作品任务，供用户一并批准。"""
+        """新增订阅（剧集某季或电影续集）；若作品原在「不再接收」中则自动恢复接收，并返回待审批里匹配的同作品任务。"""
         entry = subscriptions.normalize(item)
         record = self.store.add_subscription(subscriptions.key(entry), entry)
         if record is None:
             if entry["media_type"] == "movie":
                 raise ConflictError(f"已经追更过电影《{entry['title']}》")
             raise ConflictError(f"已经订阅过《{entry['title']}》第 {entry['season']} 季")
+        unignored = self._auto_unignore_for_entry(entry)
         if entry["media_type"] != "movie":
             await self._remember_genres(record)
         pending = [ctx.task_id for _, ctx in self.store.list_task_contexts([TaskState.PENDING_APPROVAL], 1000)
                    if subscriptions.match(
                        [record], ctx.parsed, ctx.meta.get("tmdb", {}), seasons=subscriptions.seasons_of(ctx),
                        auto_only=False)]
-        return {"subscription": record, "pending": pending}
+        return {
+            "subscription": record,
+            "pending": pending,
+            "unignored": unignored is not None,
+            "unignored_title": unignored["title"] if unignored else None,
+        }
 
     async def subscribe_show(self, tmdbid: int, season: int) -> dict[str, Any]:
         """按 TMDB 条目与季号订阅（控制 Bot 里「/subs 片名」找到后点选的那一季）：片名与总集数取 TMDB 条目详情。"""
@@ -291,11 +319,12 @@ class FollowMixin(ServiceBase):
         return await self.add_subscription(item)
 
     def reopen_subscription(self, item: dict[str, Any]) -> None:
-        """已完结的订阅继续订阅：恢复自动放行与缺集巡检（如出了特别篇、补了集），同时清除已看完标记。"""
+        """已完结的订阅继续订阅：恢复自动放行与缺集巡检（如出了特别篇、补了集），同时清除已看完标记与不再接收记录。"""
         found = self.find_subscription(item)
         if not self.store.set_subscription_finished(found["id"], None):
             raise NotFoundError("这条订阅没有标为已完结")
         self._drop_watched(found)
+        self._auto_unignore_for_entry(found)
 
     async def remove_subscription(self, item: dict[str, Any]) -> None:
         found = self.find_subscription(item)

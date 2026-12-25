@@ -710,6 +710,106 @@ detail:
         mock_direct.assert_called_once()
         mock_env_urlopen.assert_not_called()
 
+    def test_library_and_meta_reflect_tv_subscription_status(self):
+        from reelay.core.bootstrap import open_service
+        from reelay.core.contracts import ParsedResource, PipelineContext, RawMessage, TaskState
+
+        async def _run():
+            with tempfile.TemporaryDirectory() as tmp:
+                svc = open_service(Path(tmp))
+                try:
+                    ctx = PipelineContext(
+                        raw=RawMessage(source="@chan", msg_id="lib-sub-1", text="《哈利·波特》S01E01"),
+                        parsed=ParsedResource(
+                            is_media=True,
+                            media_type="tv",
+                            title="哈利·波特",
+                            year=2026,
+                            season=1,
+                            episodes=[1, 2],
+                            resolution="2160p",
+                            raw_fields={"tmdbid": 225171},
+                        ),
+                        state=TaskState.DONE,
+                        meta={"tmdb": {"matched": True, "tmdbid": 225171, "media_type": "tv"}},
+                    )
+                    svc.store.save_task(ctx)
+
+                    # 订阅前：影库与详情元数据均显示未订阅
+                    before_lib = svc.library()
+                    self.assertFalse(before_lib["groups"][0]["subscribed"])
+                    before_meta = await svc.library_work_meta(tmdbid=225171, media_type="tv")
+                    self.assertFalse(before_meta["subscribed"])
+
+                    # 加入追剧后：均回显 subscribed=True 及 subscription_id
+                    added = await svc.add_subscription({"title": "哈利·波特", "season": 1, "tmdbid": 225171, "total": 8})
+                    sub_id = added["subscription"]["id"]
+                    after_lib = svc.library()
+                    self.assertTrue(after_lib["groups"][0]["subscribed"])
+                    self.assertEqual(after_lib["groups"][0]["subscription_id"], sub_id)
+                    after_meta = await svc.library_work_meta(tmdbid=225171, media_type="tv")
+                    self.assertTrue(after_meta["subscribed"])
+                    self.assertEqual(after_meta["subscription_id"], sub_id)
+                    self.assertEqual(after_meta["subscribed_seasons"], [1])
+
+                    # 标为已完结后：subscribed=False, subscription_finished=True
+                    svc.store.set_subscription_finished(sub_id, {"date": "2026-12-25", "episodes": 8})
+                    fin_meta = await svc.library_work_meta(tmdbid=225171, media_type="tv")
+                    self.assertFalse(fin_meta["subscribed"])
+                    self.assertTrue(fin_meta["subscription_finished"])
+                finally:
+                    svc.store.close()
+
+        asyncio.run(_run())
+
+    def test_subscribe_reopen_and_submit_auto_unignore_blocked_work(self):
+        from reelay.core.bootstrap import open_service
+        from reelay.core.contracts import TaskState
+
+        async def _run():
+            with tempfile.TemporaryDirectory() as tmp:
+                svc = open_service(Path(tmp))
+                try:
+                    # 1. 添加订阅时自动移出「不再接收」
+                    svc.store.add_ignored_work("tv:297430", {"title": "紫色大丽花", "tmdbid": 297430, "kind": "tv"})
+                    self.assertEqual(len(svc.store.ignored_works()), 1)
+                    added = await svc.add_subscription({"title": "紫色大丽花", "season": 1, "tmdbid": 297430})
+                    self.assertTrue(added["unignored"])
+                    self.assertEqual(added["unignored_title"], "紫色大丽花")
+                    self.assertEqual(svc.store.ignored_works(), [])
+
+                    # 2. 恢复已完结订阅时同样自动移出「不再接收」
+                    sub_id = added["subscription"]["id"]
+                    svc.store.set_subscription_finished(sub_id, {"date": "2026-12-25", "episodes": 12})
+                    svc.store.add_ignored_work("tv:297430", {"title": "紫色大丽花", "tmdbid": 297430, "kind": "tv"})
+                    svc.reopen_subscription({"id": sub_id, "title": "紫色大丽花", "season": 1, "tmdbid": 297430})
+                    self.assertEqual(svc.store.ignored_works(), [])
+
+                    # 3. 聚合搜片直存（submit_message auto_approve=True）时自动移出「不再接收」
+                    svc.store.add_ignored_work("title:紫色大丽花", {"title": "紫色大丽花", "kind": "tv"})
+                    self.assertEqual(len(svc.store.ignored_works()), 1)
+                    task = await svc.submit_message(
+                        "《紫色大丽花》第1季 S01E01 1080p",
+                        urls=["magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+                        source="btbtla",
+                        extra={
+                            "structured_media": {
+                                "title": "紫色大丽花",
+                                "media_type": "tv",
+                                "season": 1,
+                                "episodes": [1],
+                            }
+                        },
+                        auto_approve=True,
+                    )
+                    self.assertEqual(task["state"], TaskState.QUEUED.value)
+                    self.assertEqual(svc.store.ignored_works(), [])
+                    self.assertEqual(task["context"]["meta"]["task"].get("auto_unignored"), "紫色大丽花")
+                finally:
+                    svc.store.close()
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

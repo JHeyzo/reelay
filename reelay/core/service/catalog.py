@@ -71,6 +71,38 @@ class CatalogMixin(ServiceBase):
         return library.merge_library_groups(reelay_groups, external_groups,
                                             query=query, media_type=media_type, source=source)
 
+    @staticmethod
+    def _match_tv_subscriptions(
+        all_subs: list[dict[str, Any]],
+        *,
+        tmdbid: int | None,
+        title: str | None = None,
+    ) -> dict[str, Any]:
+        norm_title = tmdb.normalize(title or "") if title else ""
+        matched: list[dict[str, Any]] = []
+        for s in all_subs:
+            if s.get("media_type") == "movie":
+                continue
+            sub_tid = s.get("tmdbid")
+            if tmdbid is not None and sub_tid is not None:
+                if int(sub_tid) == int(tmdbid):
+                    matched.append(s)
+            elif norm_title and s.get("title") and tmdb.normalize(str(s["title"])) == norm_title:
+                matched.append(s)
+        active = [s for s in matched if not s.get("finished")]
+        primary = (
+            max(active, key=lambda s: int(s.get("season") or 0))
+            if active
+            else (max(matched, key=lambda s: int(s.get("season") or 0)) if matched else None)
+        )
+        return {
+            "subscribed": bool(active),
+            "subscription_finished": bool(matched and not active),
+            "subscription_id": int(primary["id"]) if primary and primary.get("id") is not None else None,
+            "subscription_season": int(primary["season"]) if primary and primary.get("season") is not None else None,
+            "subscribed_seasons": sorted({int(s["season"]) for s in active if type(s.get("season")) is int}),
+        }
+
     def _enrich_group_display(
         self,
         group: dict[str, Any],
@@ -78,6 +110,7 @@ class CatalogMixin(ServiceBase):
         tv_meta: dict[str, Any],
         movie_meta: dict[str, Any],
         sub_totals: dict[tuple[int, int], int],
+        all_subs: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         out = {key: group.get(key) for key in _WEB_FIELDS}
         tmdbid = group.get("tmdbid")
@@ -128,6 +161,12 @@ class CatalogMixin(ServiceBase):
         out["genres"] = _clean_genres(gids)
         out["season_totals"] = season_totals
         out["total_episodes"] = total_episodes if not is_movie else None
+        if not is_movie and all_subs is not None:
+            out.update(self._match_tv_subscriptions(
+                all_subs,
+                tmdbid=int(tmdbid) if tmdbid is not None else None,
+                title=str(group.get("title") or ""),
+            ))
         return out
 
     def library(self, *, query: str | None = None, media_type: str | None = None, sort: str = "recent",
@@ -166,14 +205,17 @@ class CatalogMixin(ServiceBase):
         page = tail[:limit] if limit is not None else tail
         tv_meta = self.store.state_get(*_TV_META_STATE, {}) or {}
         movie_meta = self.store.state_get(*_MOVIE_META_STATE, {}) or {}
+        all_subs = self.store.subscriptions()
         sub_totals = {
             (int(s["tmdbid"]), int(s["season"])): int(s["total"])
-            for s in self.store.subscriptions()
+            for s in all_subs
             if s.get("media_type") != "movie" and s.get("tmdbid") and s.get("total")
         }
         return {
             "groups": [
-                self._enrich_group_display(group, tv_meta=tv_meta, movie_meta=movie_meta, sub_totals=sub_totals)
+                self._enrich_group_display(
+                    group, tv_meta=tv_meta, movie_meta=movie_meta, sub_totals=sub_totals, all_subs=all_subs,
+                )
                 for group in page
             ],
             "total_groups": len(found),
@@ -217,6 +259,7 @@ class CatalogMixin(ServiceBase):
                     entry = {}
             entry = entry if isinstance(entry, dict) else {}
             gids = list(entry.get("genre_ids") or [])
+            sub_info = self._match_tv_subscriptions(self.store.subscriptions(), tmdbid=int(tmdbid))
             return {
                 "tmdbid": int(tmdbid),
                 "media_type": "tv",
@@ -225,6 +268,7 @@ class CatalogMixin(ServiceBase):
                 "season_totals": entry.get("season_totals") or {},
                 "total_episodes": entry.get("total_episodes"),
                 "status": entry.get("status"),
+                **sub_info,
             }
 
         cache = dict(self.store.state_get(*_MOVIE_META_STATE, {}) or {})

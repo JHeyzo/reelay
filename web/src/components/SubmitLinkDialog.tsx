@@ -527,12 +527,14 @@ export function SubmitLinkDialog({
     try {
       const task = await taskApi.submit(trimmed, dir || undefined, replaceTask?.taskId);
       const title = task.context.parsed?.title || '链接';
+      const unignored = (task.context.meta?.task as { auto_unignored?: string } | undefined)?.auto_unignored;
+      const unignoreSuffix = unignored ? '（已自动移出「不再接收」）' : '';
       toast.success(
         replaceTask
-          ? `已提交新源「${title}」，旧任务已自动关闭`
+          ? `已提交新源「${title}」，旧任务已自动关闭${unignoreSuffix}`
           : task.state === 'pending_approval'
-            ? `已提交「${title}」，请在审片页确认`
-            : `已提交「${title}」`,
+            ? `已提交「${title}」，请在审片页确认${unignoreSuffix}`
+            : `已提交「${title}」${unignoreSuffix}`,
       );
       setText('');
       setDir('');
@@ -557,10 +559,12 @@ export function SubmitLinkDialog({
         replaceTaskId: replaceTask?.taskId,
       });
       const title = task.context.parsed?.title || resource.title;
+      const unignored = (task.context.meta?.task as { auto_unignored?: string } | undefined)?.auto_unignored;
+      const unignoreSuffix = unignored ? '，已自动移出「不再接收」' : '';
       toast.success(
         replaceTask
-          ? `已换源加入 115 队列「${title}」（共 ${itemIds.length} 条），旧任务已自动关闭`
-          : `已直接加入 115 转存队列「${title}」（共 ${itemIds.length} 条），无需审片`,
+          ? `已换源加入 115 队列「${title}」（共 ${itemIds.length} 条），旧任务已自动关闭${unignoreSuffix}`
+          : `已直接加入 115 转存队列「${title}」（共 ${itemIds.length} 条），无需审片${unignoreSuffix}`,
       );
       setPicked(new Set());
       setDir('');

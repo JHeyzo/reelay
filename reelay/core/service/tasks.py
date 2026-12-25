@@ -668,6 +668,12 @@ class TaskOpsMixin(ServiceBase):
         await self.pipeline.process_received(ctx)
         fresh = self.store.get_task(ctx.task_id)
         if fresh and fresh.parsed and fresh.parsed.has_link():
+            # 用户主动通过聚合搜片或手动粘贴提交该作品：若原本在「不再接收」中，自动恢复接收，避免后续新集被静默吞掉
+            blocked = ignored.match(self.store.ignored_works(), fresh.parsed, fresh.meta.get("tmdb", {}))
+            if blocked and blocked.get("id") is not None:
+                self.store.remove_ignored_work(int(blocked["id"]))
+                fresh.ns("task")["auto_unignored"] = blocked["title"]
+                fresh.log(f"主动提交该作品，已自动移出「不再接收」名单：《{blocked['title']}》")
             if auto_approve:
                 if fresh.state not in (
                     TaskState.QUEUED,
@@ -681,10 +687,14 @@ class TaskOpsMixin(ServiceBase):
                     fresh.ns("library")["preview"] = self.pipeline.display_target(self.pipeline.target_preview(fresh))
                     fresh.log("搜片直通 115：已跳过审片，直接加入转存队列")
                     self.store.save_task(fresh)
+                elif blocked:
+                    self.store.save_task(fresh)
             elif fresh.state in (TaskState.SKIPPED, TaskState.REJECTED):
                 fresh.state = TaskState.PENDING_APPROVAL
                 fresh.ns("library")["preview"] = self.pipeline.display_target(self.pipeline.target_preview(fresh))
                 fresh.log("手动提交：保留在待确认列表供人工决定")
+                self.store.save_task(fresh)
+            elif blocked:
                 self.store.save_task(fresh)
         if replace_task_id and replace_task_id.strip():
             try:

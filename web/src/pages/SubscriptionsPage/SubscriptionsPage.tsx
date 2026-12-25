@@ -308,14 +308,16 @@ export function FinishedArchiveSection({ count, watchedCount = 0, defaultOpen = 
   );
 }
 
-const IGNORED_PAGE = 8;
+const IGNORED_PAGE = 12;
 
 export default function SubscriptionsPage() {
   const subs = useAsync(() => subscriptionApi.list(), [], '读取订阅失败');
   const ignoredWorks = useAsync(() => subscriptionApi.ignoredWorks(), [], '读取不再接收的作品失败');
   const data = subs.data;
   const ignored = ignoredWorks.data?.items;
+  const [sectionTab, setSectionTab] = useState<'active' | 'finished' | 'ignored'>('active');
   const [query, setQuery] = useState('');
+  const [ignoredQuery, setIgnoredQuery] = useState('');
   const [resolved, setResolved] = useState<IResolveResp | null>(null);
   const [searching, setSearching] = useState(false);
   // 按动作对象加锁：只禁用正在操作的那一行，不锁整页所有订阅/建议。
@@ -324,7 +326,15 @@ export default function SubscriptionsPage() {
   const [watchedFilter, setWatchedFilter] = useState<'all' | 'watched' | 'unwatched'>('all');
   const [syncingWatched, setSyncingWatched] = useState(false);
   const [page, setPage] = useState(0);
-  const ignoredPages = Math.max(1, Math.ceil((ignored?.length ?? 0) / IGNORED_PAGE));
+
+  const normalizedIgnoredQuery = ignoredQuery.trim().toLowerCase();
+  const filteredIgnored = (ignored ?? []).filter((item) => {
+    if (!normalizedIgnoredQuery) return true;
+    const titleHit = item.title.toLowerCase().includes(normalizedIgnoredQuery);
+    const idHit = item.tmdbid != null && String(item.tmdbid).includes(normalizedIgnoredQuery);
+    return titleHit || idHit;
+  });
+  const ignoredPages = Math.max(1, Math.ceil(filteredIgnored.length / IGNORED_PAGE));
   const ignoredPage = Math.min(page, ignoredPages - 1);
 
   const subKey = (x: { title: string; season: number; tmdbid?: number | null }) =>
@@ -365,6 +375,9 @@ export default function SubscriptionsPage() {
     try {
       const r = await subscriptionApi.add(item);
       announceSubscription(r.subscription, r.pending);
+      if (r.unignored) {
+        toast.info(`已自动将《${r.unignored_title || item.title}》移出「不再接收」名单`);
+      }
       setResolved(null);
       setQuery('');
       load();
@@ -419,7 +432,8 @@ export default function SubscriptionsPage() {
         season: item.season,
         delete_cloud_files: true,
       });
-      toast.success(`已清理《${item.title}》第 ${item.season} 季，${res.trashed_files} 个文件已移入 115 回收站`);
+      const dirPart = res.pruned_dirs ? `、${res.pruned_dirs} 个空目录` : '';
+      toast.success(`已清理《${item.title}》第 ${item.season} 季，${res.trashed_files} 个文件${dirPart}已移入 115 回收站`);
       void refreshDashboard();
       load();
     } catch (e) {
@@ -467,6 +481,7 @@ export default function SubscriptionsPage() {
   const totalMissing = allItems.reduce((sum, i) => sum + (i.finished ? 0 : i.missing.length), 0);
   const totalFinished = allItems.filter((i) => i.finished).length;
   const totalWatched = allItems.filter((i) => i.finished && i.watched).length;
+  const totalIgnored = ignored?.length ?? 0;
 
   const renderRow = (item: ISubscription) => (
     <SubscriptionRow
@@ -522,318 +537,397 @@ export default function SubscriptionsPage() {
         </div>
       ) : null}
 
-      {/* 顶部快速解析添加条：无双层卡片嵌套 */}
-      <section className="mb-6 rounded-lg bg-card px-4 py-4 shadow-card sm:px-5">
-        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="text-[13px] font-semibold text-foreground">添加订阅</span>
-            <span className="hidden font-mono text-[11.5px] text-faint sm:inline">AI 解析片名与季数 · 自动匹配 TMDB</span>
-          </div>
-          {resolved ? (
-            <button
-              type="button"
-              onClick={() => setResolved(null)}
-              className="inline-flex items-center gap-1 text-xs text-faint hover:text-foreground"
-            >
-              <X className="size-3.5" />收起结果
-            </button>
-          ) : null}
-        </div>
-        <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); void search(); }}>
-          <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="输入片名或一句话，如：我在追《人生切割术》第二季"
-              className="pl-9"
-              aria-label="在追的剧"
-            />
-          </div>
-          <Button type="submit" disabled={searching || !query.trim()} className="px-4">
-            {searching ? <Loader2 className="animate-spin" /> : <BellPlus />}
-            <span>查找剧集</span>
-          </Button>
-        </form>
-
-        {resolved ? (
-          <div className="mt-3.5 border-t border-border/80 pt-2">
-            {resolved.candidates.length ? (
-              <div className="divide-y divide-border/70">
-                {resolved.candidates.map((c) => (
-                  <CandidateRow
-                    key={c.tmdbid}
-                    candidate={c}
-                    wanted={resolved.query.season}
-                    busy={isBusy(candidateKey(c))}
-                    onSubscribe={(season, total) =>
-                      void subscribe({ title: c.title, season, tmdbid: c.tmdbid, total }, candidateKey(c))}
-                  />
-                ))}
-              </div>
-            ) : (
-              <div className="flex flex-col gap-2.5 py-2.5 text-sm sm:flex-row sm:items-center sm:justify-between">
-                <p className="text-xs leading-5 text-muted-foreground">
-                  {resolved.tmdb ? 'TMDB 未找到匹配剧集；仍可按规范片名订阅，识别片名一致时自动放行。' : '未配置 TMDB，无法检索候选；可先按片名订阅。'}
-                </p>
-                {resolved.query.title ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="shrink-0 self-start sm:self-auto"
-                    disabled={isBusy('title-subscribe')}
-                    onClick={() => void subscribe(
-                      { title: resolved.query.title, season: resolved.query.season ?? 1 }, 'title-subscribe')}
-                  >
-                    <BellPlus />按片名订阅《{resolved.query.title}》S{String(resolved.query.season ?? 1).padStart(2, '0')}
-                  </Button>
-                ) : null}
-              </div>
-            )}
-          </div>
+      {/* 顶部分段切换：追更中 / 已完结 / 不再接收 一键直达 */}
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <Segmented
+          label="追剧视图"
+          value={sectionTab}
+          onChange={setSectionTab}
+          options={[
+            {
+              value: 'active',
+              label: (
+                <>
+                  <BellRing className="size-3.5" />
+                  <span>追更中</span>
+                  <span className="font-mono text-[11px] tabular-nums opacity-75">{totalActive}</span>
+                </>
+              ),
+            },
+            {
+              value: 'finished',
+              label: (
+                <>
+                  <Flag className="size-3.5" />
+                  <span>已完结</span>
+                  <span className="font-mono text-[11px] tabular-nums opacity-75">{totalFinished}</span>
+                </>
+              ),
+            },
+            {
+              value: 'ignored',
+              label: (
+                <>
+                  <Ban className="size-3.5" />
+                  <span>不再接收</span>
+                  <span className="font-mono text-[11px] tabular-nums opacity-75">{totalIgnored}</span>
+                </>
+              ),
+            },
+          ]}
+        />
+        {sectionTab !== 'ignored' && categories.length > 1 ? (
+          <Segmented
+            label="类型"
+            size="sm"
+            value={category}
+            onChange={setCategory}
+            options={['', ...categories].map((c) => ({
+              value: c,
+              label: (
+                <>
+                  {c ? categoryLabel(c) : '全部'}
+                  <span className="font-mono text-[11px] tabular-nums text-faint">
+                    {allItems.filter((i) => (sectionTab === 'finished' ? Boolean(i.finished) : !i.finished) && (!c || i.category === c)).length}
+                  </span>
+                </>
+              ),
+            }))}
+          />
         ) : null}
-      </section>
+      </div>
 
-      {/* 主工作区：左侧 35mm 追剧连续轨目录 + 右侧建议与屏蔽轨 */}
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start">
-        <div className="min-w-0 space-y-5">
-          {/* 列表标头与图例 */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3">
-              <h2 className="inline-flex items-center gap-2 text-sm font-semibold text-foreground">
-                <BellRing className="size-4 text-primary-ink" />
-                在追目录
-              </h2>
-              {categories.length > 1 ? (
-                <Segmented
-                  label="类型"
-                  size="sm"
-                  value={category}
-                  onChange={setCategory}
-                  options={['', ...categories].map((c) => ({
-                    value: c,
-                    label: (
-                      <>
-                        {c ? categoryLabel(c) : '全部'}
-                        <span className="font-mono text-[11px] tabular-nums text-faint">
-                          {allItems.filter((i) => !c || i.category === c).length}
-                        </span>
-                      </>
-                    ),
-                  }))}
-                />
+      {/* 视图 1：追更中 */}
+      {sectionTab === 'active' ? (
+        <>
+          {/* 快速解析添加条 */}
+          <section className="mb-6 rounded-lg bg-card px-4 py-4 shadow-card sm:px-5">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-[13px] font-semibold text-foreground">添加订阅</span>
+                <span className="hidden font-mono text-[11.5px] text-faint sm:inline">AI 解析片名与季数 · 自动匹配 TMDB</span>
+              </div>
+              {resolved ? (
+                <button
+                  type="button"
+                  onClick={() => setResolved(null)}
+                  className="inline-flex items-center gap-1 text-xs text-faint hover:text-foreground"
+                >
+                  <X className="size-3.5" />收起结果
+                </button>
               ) : null}
             </div>
-            <div className="flex items-center gap-3 text-[11.5px] text-faint">
-              <span className="inline-flex items-center gap-1.5">
-                <i className="inline-block size-2 rounded-[1px] bg-success/80" />已入库
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <i className="inline-block size-2 rounded-[1px] bg-destructive/80" />缺集
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <i className="inline-block size-2 rounded-[1px] bg-muted-foreground/30" />未播
-              </span>
-            </div>
-          </div>
-
-          {!data ? (
-            subs.error ? (
-              <p className="text-sm text-muted-foreground">读取失败，请点击上方重试。</p>
-            ) : (
-              <div className="space-y-3">
-                {[0, 1, 2].map((i) => <Skeleton key={i} className="h-24 rounded-lg" />)}
+            <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); void search(); }}>
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="输入片名或一句话，如：我在追《人生切割术》第二季"
+                  className="pl-9"
+                  aria-label="在追的剧"
+                />
               </div>
-            )
-          ) : active.length ? (
-            <div className="divide-y divide-border/75 overflow-hidden rounded-lg bg-card shadow-card">
-              {active.map(renderRow)}
-            </div>
-          ) : allItems.length ? (
-            <div className="rounded-lg bg-card px-5 py-8 text-center text-sm text-muted-foreground shadow-card">
-              这个类型目前没有在追的剧集。
-            </div>
-          ) : (
-            <div className="rounded-lg bg-card px-5 py-10 text-center text-sm text-muted-foreground shadow-card">
-              还没有订阅。在审片页点「追这部剧」，或在上方输入剧名快速添加。
-            </div>
-          )}
+              <Button type="submit" disabled={searching || !query.trim()} className="px-4">
+                {searching ? <Loader2 className="animate-spin" /> : <BellPlus />}
+                <span>查找剧集</span>
+              </Button>
+            </form>
 
-          {finished.length ? (
-            <FinishedArchiveSection
-              count={finished.length}
-              watchedCount={finishedWatchedCount}
-              toolbar={(
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                    {([
-                      { key: 'all', label: `全部 (${finished.length})` },
-                      { key: 'watched', label: `已看完 · 待清理 (${finishedWatchedCount})` },
-                      { key: 'unwatched', label: `未看完 (${finished.length - finishedWatchedCount})` },
-                    ] as const).map((opt) => (
-                      <button
-                        key={opt.key}
-                        type="button"
-                        onClick={() => setWatchedFilter(opt.key)}
-                        className={cn(
-                          'press rounded-full px-2.5 py-1 font-medium transition-colors',
-                          watchedFilter === opt.key
-                            ? 'bg-primary text-primary-foreground shadow-sm'
-                            : 'bg-card text-muted-foreground hover:text-foreground',
-                        )}
-                      >
-                        {opt.label}
-                      </button>
+            {resolved ? (
+              <div className="mt-3.5 border-t border-border/80 pt-2">
+                {resolved.candidates.length ? (
+                  <div className="divide-y divide-border/70">
+                    {resolved.candidates.map((c) => (
+                      <CandidateRow
+                        key={c.tmdbid}
+                        candidate={c}
+                        wanted={resolved.query.season}
+                        busy={isBusy(candidateKey(c))}
+                        onSubscribe={(season, total) =>
+                          void subscribe({ title: c.title, season, tmdbid: c.tmdbid, total }, candidateKey(c))}
+                      />
                     ))}
                   </div>
-                  {data?.media_server_ready ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={syncingWatched}
-                      onClick={() => void syncWatched()}
-                    >
-                      {syncingWatched ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
-                      检测观看记录
-                    </Button>
+                ) : (
+                  <div className="flex flex-col gap-2.5 py-2.5 text-sm sm:flex-row sm:items-center sm:justify-between">
+                    <p className="text-xs leading-5 text-muted-foreground">
+                      {resolved.tmdb ? 'TMDB 未找到匹配剧集；仍可按规范片名订阅，识别片名一致时自动放行。' : '未配置 TMDB，无法检索候选；可先按片名订阅。'}
+                    </p>
+                    {resolved.query.title ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="shrink-0 self-start sm:self-auto"
+                        disabled={isBusy('title-subscribe')}
+                        onClick={() => void subscribe(
+                          { title: resolved.query.title, season: resolved.query.season ?? 1 }, 'title-subscribe')}
+                      >
+                        <BellPlus />按片名订阅《{resolved.query.title}》S{String(resolved.query.season ?? 1).padStart(2, '0')}
+                      </Button>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </section>
+
+          {/* 主工作区：在追目录 + 右侧订阅建议 */}
+          <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start">
+            <div className="min-w-0 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="inline-flex items-center gap-2 text-sm font-semibold text-foreground">
+                  <BellRing className="size-4 text-primary-ink" />
+                  在追目录
+                </h2>
+                <div className="flex items-center gap-3 text-[11.5px] text-faint">
+                  <span className="inline-flex items-center gap-1.5">
+                    <i className="inline-block size-2 rounded-[1px] bg-success/80" />已入库
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <i className="inline-block size-2 rounded-[1px] bg-destructive/80" />缺集
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <i className="inline-block size-2 rounded-[1px] bg-muted-foreground/30" />未播
+                  </span>
+                </div>
+              </div>
+
+              {!data ? (
+                subs.error ? (
+                  <p className="text-sm text-muted-foreground">读取失败，请点击上方重试。</p>
+                ) : (
+                  <div className="space-y-3">
+                    {[0, 1, 2].map((i) => <Skeleton key={i} className="h-24 rounded-lg" />)}
+                  </div>
+                )
+              ) : active.length ? (
+                <div className="divide-y divide-border/75 overflow-hidden rounded-lg bg-card shadow-card">
+                  {active.map(renderRow)}
+                </div>
+              ) : allItems.length ? (
+                <div className="rounded-lg bg-card px-5 py-8 text-center text-sm text-muted-foreground shadow-card">
+                  这个类型目前没有在追的剧集。
+                </div>
+              ) : (
+                <div className="rounded-lg bg-card px-5 py-10 text-center text-sm text-muted-foreground shadow-card">
+                  还没有订阅。在审片或影库详情点「追这部剧」，或在上方输入剧名快速添加。
+                </div>
+              )}
+            </div>
+
+            {/* 订阅建议 */}
+            <aside className="min-w-0">
+              <section className="overflow-hidden rounded-lg bg-card shadow-card">
+                <div className="flex items-center justify-between border-b border-border/80 px-4 py-3">
+                  <h2 className="inline-flex items-center gap-2 text-[13px] font-semibold text-foreground">
+                    <Lightbulb className="size-4 text-primary-ink" />订阅建议
+                  </h2>
+                  <span className="font-mono text-[11px] text-faint">满 3 集自动提示</span>
+                </div>
+                <div className="px-4 py-3">
+                  {!data ? (
+                    subs.error ? null : <Skeleton className="h-16" />
+                  ) : data.suggestions.length ? (
+                    <div className="divide-y divide-border/70">
+                      {data.suggestions.map((s) => (
+                        <div key={`${s.tmdbid ?? s.title}-${s.season}`} className="py-3 first:pt-0 last:pb-0">
+                          <p className="text-[13px] leading-5 text-foreground/95">{s.text}</p>
+                          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                            <Button
+                              size="sm"
+                              disabled={isBusy(subKey(s))}
+                              onClick={() => void subscribe({ title: s.title, season: s.season, tmdbid: s.tmdbid }, subKey(s))}
+                            >
+                              <BellPlus />订阅 S{String(s.season).padStart(2, '0')}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="text-muted-foreground"
+                              disabled={isBusy(subKey(s))}
+                              onClick={() => void dismiss({ title: s.title, season: s.season, tmdbid: s.tmdbid })}
+                            >
+                              不用了
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   ) : (
-                    <Link
-                      to="/config?section=media_server"
-                      className="text-xs font-medium text-primary-ink hover:underline"
-                    >
-                      连接 Jellyfin 自动检测 →
-                    </Link>
+                    <p className="py-1 text-xs leading-5 text-muted-foreground">暂时没有新建议，连续批准同一部剧多集后会出现。</p>
                   )}
                 </div>
-              )}
-            >
-              {visibleFinished.length ? (
-                visibleFinished.map(renderRow)
-              ) : (
-                <div className="px-5 py-6 text-center text-xs text-muted-foreground">
-                  {watchedFilter === 'watched'
-                    ? '还没有已看完的完结剧；看完最后一集后点击「检测观看记录」或手动点「标为已看」。'
-                    : '这一筛选下暂无剧集。'}
-                </div>
-              )}
-            </FinishedArchiveSection>
-          ) : null}
-        </div>
+              </section>
+            </aside>
+          </div>
+        </>
+      ) : null}
 
-        {/* 右侧辅助轨：订阅建议 + 不再接收 */}
-        <aside className="min-w-0 space-y-5">
-          <section className="overflow-hidden rounded-lg bg-card shadow-card">
-            <div className="flex items-center justify-between border-b border-border/80 px-4 py-3">
-              <h2 className="inline-flex items-center gap-2 text-[13px] font-semibold text-foreground">
-                <Lightbulb className="size-4 text-primary-ink" />订阅建议
-              </h2>
-              <span className="font-mono text-[11px] text-faint">满 3 集自动提示</span>
+      {/* 视图 2：已完结（默认直接展开，不再藏在折叠抽屉里） */}
+      {sectionTab === 'finished' ? (
+        <section className="overflow-hidden rounded-lg bg-card shadow-card">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border/80 bg-secondary/20 px-4 py-3 sm:px-5">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              {([
+                { key: 'all', label: `全部 (${finished.length})` },
+                { key: 'watched', label: `已看完 · 待清理 (${finishedWatchedCount})` },
+                { key: 'unwatched', label: `未看完 (${finished.length - finishedWatchedCount})` },
+              ] as const).map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setWatchedFilter(opt.key)}
+                  className={cn(
+                    'press rounded-full px-2.5 py-1 font-medium transition-colors',
+                    watchedFilter === opt.key
+                      ? 'bg-primary text-primary-foreground shadow-sm'
+                      : 'bg-card text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {opt.label}
+                </button>
+              ))}
             </div>
-            <div className="px-4 py-3">
-              {!data ? (
-                subs.error ? null : <Skeleton className="h-16" />
-              ) : data.suggestions.length ? (
+            {data?.media_server_ready ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={syncingWatched}
+                onClick={() => void syncWatched()}
+              >
+                {syncingWatched ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+                检测观看记录
+              </Button>
+            ) : (
+              <Link
+                to="/config?section=media_server"
+                className="text-xs font-medium text-primary-ink hover:underline"
+              >
+                连接媒体服务器自动检测 →
+              </Link>
+            )}
+          </div>
+          {!data ? (
+            <div className="space-y-3 p-4">
+              {[0, 1].map((i) => <Skeleton key={i} className="h-20 rounded-lg" />)}
+            </div>
+          ) : visibleFinished.length ? (
+            <div className="divide-y divide-border/75">
+              {visibleFinished.map(renderRow)}
+            </div>
+          ) : (
+            <div className="px-5 py-10 text-center text-sm text-muted-foreground">
+              {finished.length === 0
+                ? '暂无已完结的追剧记录。剧集全部入库且播完、或手动标为已看完后会自动归入这里。'
+                : watchedFilter === 'watched'
+                  ? '还没有已看完的完结剧；看完最后一集后点击「检测观看记录」或手动点「标为已看」。'
+                  : '当前筛选下暂无完结剧集。'}
+            </div>
+          )}
+        </section>
+      ) : null}
+
+      {/* 视图 3：不再接收（独立标签 + 片名/TMDB 搜索框） */}
+      {sectionTab === 'ignored' ? (
+        <section className="overflow-hidden rounded-lg bg-card shadow-card">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border/80 px-4 py-3 sm:px-5">
+            <div className="flex items-center gap-2">
+              <Ban className="size-4 text-muted-foreground" />
+              <h2 className="text-[13px] font-semibold text-foreground">不再接收名单</h2>
+              {ignored?.length ? (
+                <span className="font-mono text-[11px] text-faint tabular-nums">
+                  {normalizedIgnoredQuery ? `${filteredIgnored.length} / ${ignored.length} 部` : `${ignored.length} 部`}
+                </span>
+              ) : null}
+            </div>
+            {ignored?.length ? (
+              <div className="relative w-full sm:w-64">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={ignoredQuery}
+                  onChange={(e) => { setIgnoredQuery(e.target.value); setPage(0); }}
+                  placeholder="搜索片名或 TMDB 编号"
+                  className="h-8 pl-8 pr-7 text-xs"
+                  aria-label="搜索不再接收的作品"
+                />
+                {ignoredQuery ? (
+                  <button
+                    type="button"
+                    aria-label="清空搜索"
+                    onClick={() => { setIgnoredQuery(''); setPage(0); }}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+          <div className="px-4 py-3 sm:px-5">
+            {!ignored ? (
+              ignoredWorks.error ? (
+                <ErrorState title="读取失败" error={ignoredWorks.error} onRetry={ignoredWorks.reload} retrying={ignoredWorks.loading} className="border-none py-4" />
+              ) : (
+                <Skeleton className="h-16" />
+              )
+            ) : filteredIgnored.length ? (
+              <>
                 <div className="divide-y divide-border/70">
-                  {data.suggestions.map((s) => (
-                    <div key={`${s.tmdbid ?? s.title}-${s.season}`} className="py-3 first:pt-0 last:pb-0">
-                      <p className="text-[13px] leading-5 text-foreground/95">{s.text}</p>
-                      <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                        <Button
-                          size="sm"
-                          disabled={isBusy(subKey(s))}
-                          onClick={() => void subscribe({ title: s.title, season: s.season, tmdbid: s.tmdbid }, subKey(s))}
-                        >
-                          <BellPlus />订阅 S{String(s.season).padStart(2, '0')}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="text-muted-foreground"
-                          disabled={isBusy(subKey(s))}
-                          onClick={() => void dismiss({ title: s.title, season: s.season, tmdbid: s.tmdbid })}
-                        >
-                          不用了
-                        </Button>
+                  {filteredIgnored.slice(ignoredPage * IGNORED_PAGE, (ignoredPage + 1) * IGNORED_PAGE).map((item) => (
+                    <div key={`${item.kind ?? ''}-${item.tmdbid ?? item.title}`} className="flex items-center gap-3 py-2.5 first:pt-0 last:pb-0">
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[13px] font-medium text-foreground">{item.title}</p>
+                        <p className="font-mono text-[11px] text-faint">
+                          {item.kind ? MEDIA_TYPE_LABELS[item.kind] : '按片名'}
+                          {item.tmdbid ? ` · TMDB #${item.tmdbid}` : ''}
+                        </p>
                       </div>
+                      <Button size="sm" variant="outline" disabled={isBusy(ignoredKey(item))} onClick={() => void restore(item)}>
+                        <Undo2 />恢复
+                      </Button>
                     </div>
                   ))}
                 </div>
-              ) : (
-                <p className="py-1 text-xs leading-5 text-muted-foreground">暂时没有新建议，连续批准同一部剧多集后会出现。</p>
-              )}
-            </div>
-          </section>
-
-          <section className="overflow-hidden rounded-lg bg-card shadow-card">
-            <div className="flex items-center justify-between border-b border-border/80 px-4 py-3">
-              <h2 className="inline-flex items-center gap-2 text-[13px] font-semibold text-foreground">
-                <Ban className="size-4 text-muted-foreground" />不再接收
-              </h2>
-              {ignored?.length ? (
-                <span className="font-mono text-[11px] text-faint tabular-nums">{ignored.length} 部</span>
-              ) : null}
-            </div>
-            <div className="px-4 py-3">
-              {!ignored ? (
-                ignoredWorks.error ? (
-                  <ErrorState title="读取失败" error={ignoredWorks.error} onRetry={ignoredWorks.reload} retrying={ignoredWorks.loading} className="border-none py-4" />
-                ) : (
-                  <Skeleton className="h-12" />
-                )
-              ) : ignored.length ? (
-                <>
-                  <div className="divide-y divide-border/70">
-                    {ignored.slice(ignoredPage * IGNORED_PAGE, (ignoredPage + 1) * IGNORED_PAGE).map((item) => (
-                      <div key={`${item.kind ?? ''}-${item.tmdbid ?? item.title}`} className="flex items-center gap-3 py-2.5 first:pt-0 last:pb-0">
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-[13px] font-medium text-foreground">{item.title}</p>
-                          <p className="font-mono text-[11px] text-faint">
-                            {item.kind ? MEDIA_TYPE_LABELS[item.kind] : '按片名'}
-                            {item.tmdbid ? ` · TMDB #${item.tmdbid}` : ''}
-                          </p>
-                        </div>
-                        <Button size="sm" variant="outline" disabled={isBusy(ignoredKey(item))} onClick={() => void restore(item)}>
-                          <Undo2 />恢复
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                  {ignoredPages > 1 ? (
-                    <div className="mt-3 flex items-center justify-between border-t border-border/70 pt-2.5 text-xs text-muted-foreground">
-                      <span className="font-mono tabular-nums">第 {ignoredPage + 1} / {ignoredPages} 页</span>
-                      <div className="flex items-center gap-1">
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="size-8"
-                          aria-label="上一页"
-                          disabled={ignoredPage === 0}
-                          onClick={() => setPage(ignoredPage - 1)}
-                        >
-                          <ChevronLeft />
-                        </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="size-8"
-                          aria-label="下一页"
-                          disabled={ignoredPage >= ignoredPages - 1}
-                          onClick={() => setPage(ignoredPage + 1)}
-                        >
-                          <ChevronRight />
-                        </Button>
-                      </div>
+                {ignoredPages > 1 ? (
+                  <div className="mt-3 flex items-center justify-between border-t border-border/70 pt-2.5 text-xs text-muted-foreground">
+                    <span className="font-mono tabular-nums">第 {ignoredPage + 1} / {ignoredPages} 页</span>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="size-8"
+                        aria-label="上一页"
+                        disabled={ignoredPage === 0}
+                        onClick={() => setPage(ignoredPage - 1)}
+                      >
+                        <ChevronLeft />
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="size-8"
+                        aria-label="下一页"
+                        disabled={ignoredPage >= ignoredPages - 1}
+                        onClick={() => setPage(ignoredPage + 1)}
+                      >
+                        <ChevronRight />
+                      </Button>
                     </div>
-                  ) : null}
-                </>
-              ) : (
-                <p className="py-1 text-xs leading-5 text-muted-foreground">暂无屏蔽作品。在审片、任务详情或 Telegram 审批卡片点「不再接收」后会记录在这里。</p>
-              )}
-            </div>
-          </section>
-        </aside>
-      </div>
+                  </div>
+                ) : null}
+              </>
+            ) : ignored.length ? (
+              <p className="py-6 text-center text-xs text-muted-foreground">没有匹配「{ignoredQuery.trim()}」的屏蔽作品。</p>
+            ) : (
+              <p className="py-6 text-center text-xs leading-5 text-muted-foreground">
+                暂无屏蔽作品。在审片、任务详情或 Telegram 审批卡片点「不再接收」后会记录在这里；若之后主动搜片或追更，也会自动移出。
+              </p>
+            )}
+          </div>
+        </section>
+      ) : null}
     </Page>
   );
 }

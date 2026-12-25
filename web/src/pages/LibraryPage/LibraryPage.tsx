@@ -380,22 +380,84 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
     }
   };
 
+  const [subOverride, setSubOverride] = useState<{
+    key: string;
+    subscribed: boolean;
+    finished: boolean;
+    id: number | null;
+    season: number | null;
+  } | null>(null);
+
+  const subStateKey = group ? `${group.tmdbid ?? group.title}` : '';
+  const activeSubOverride = subOverride && subOverride.key === subStateKey ? subOverride : null;
+  const isSubscribed = activeSubOverride
+    ? activeSubOverride.subscribed
+    : Boolean(meta?.subscribed ?? group?.subscribed);
+  const isSubFinished = activeSubOverride
+    ? activeSubOverride.finished
+    : Boolean(meta?.subscription_finished ?? group?.subscription_finished);
+  const currentSubId = activeSubOverride
+    ? activeSubOverride.id
+    : (meta?.subscription_id ?? group?.subscription_id ?? null);
+  const currentSubSeason = activeSubOverride
+    ? activeSubOverride.season
+    : (meta?.subscription_season ?? group?.subscription_season ?? null);
+
   const handleSubscribe = async () => {
     if (!group || subscribing) return;
     const knownSeasons = seasonRows.map((r) => r.season).filter((s): s is number => s !== null && s > 0);
     const latestSeason = knownSeasons.length ? Math.max(...knownSeasons) : 1;
     setSubscribing(true);
     try {
-      const res = await subscriptionApi.add({
-        title: group.title,
-        season: latestSeason,
-        tmdbid: group.tmdbid,
-        total: seasonTotals[String(latestSeason)] ?? null,
-      });
-      announceSubscription(res.subscription, res.pending);
-      void refreshDashboard();
+      if (isSubscribed && currentSubId !== null) {
+        const targetSeason = currentSubSeason ?? latestSeason;
+        await subscriptionApi.remove({
+          id: currentSubId,
+          title: group.title,
+          season: targetSeason,
+          tmdbid: group.tmdbid ?? null,
+          media_type: 'tv',
+        });
+        setSubOverride({ key: subStateKey, subscribed: false, finished: false, id: null, season: null });
+        toast.success(`已取消追更《${group.title}》第 ${targetSeason} 季`);
+        void refreshDashboard();
+        onDeleted();
+      } else if (isSubFinished && currentSubId !== null) {
+        const targetSeason = currentSubSeason ?? latestSeason;
+        await subscriptionApi.reopen({
+          id: currentSubId,
+          title: group.title,
+          season: targetSeason,
+          tmdbid: group.tmdbid ?? null,
+          media_type: 'tv',
+        });
+        setSubOverride({ key: subStateKey, subscribed: true, finished: false, id: currentSubId, season: targetSeason });
+        toast.success(`已恢复追更《${group.title}》第 ${targetSeason} 季`);
+        void refreshDashboard();
+        onDeleted();
+      } else {
+        const res = await subscriptionApi.add({
+          title: group.title,
+          season: latestSeason,
+          tmdbid: group.tmdbid,
+          total: seasonTotals[String(latestSeason)] ?? null,
+        });
+        setSubOverride({
+          key: subStateKey,
+          subscribed: true,
+          finished: false,
+          id: res.subscription.id ?? null,
+          season: res.subscription.season,
+        });
+        announceSubscription(res.subscription, res.pending);
+        if (res.unignored) {
+          toast.info(`已自动将《${res.unignored_title || group.title}》移出「不再接收」名单`);
+        }
+        void refreshDashboard();
+        onDeleted();
+      }
     } catch (err) {
-      toast.error(errorMessage(err, '加入追剧失败'));
+      toast.error(errorMessage(err, isSubscribed ? '取消追更失败' : '加入追剧失败'));
     } finally {
       setSubscribing(false);
     }
@@ -453,14 +515,20 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
         ) : null}
         {isSeries ? (
           <Button
-            variant="outline"
+            variant={isSubscribed ? 'secondary' : 'outline'}
             size="sm"
             disabled={deleting !== null || subscribing}
             onClick={() => void handleSubscribe()}
-            title="加入追剧列表，后续自动检测缺集并转存新集"
+            title={
+              isSubscribed
+                ? '已在追剧列表中，点击可取消追更'
+                : isSubFinished
+                  ? '该剧此前已归入完结追剧，点击恢复追更'
+                  : '加入追剧列表，后续自动检测缺集并转存新集'
+            }
           >
-            {subscribing ? <Loader2 className="animate-spin" /> : <BellPlus />}
-            追这部剧
+            {subscribing ? <Loader2 className="animate-spin" /> : isSubscribed ? <Check /> : <BellPlus />}
+            {isSubscribed ? '已追更' : isSubFinished ? '恢复追更' : '追这部剧'}
           </Button>
         ) : null}
       </div>
