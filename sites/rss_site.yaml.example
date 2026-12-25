@@ -1,0 +1,34 @@
+# ==============================================================================
+# Reelay 通用 RSS / Atom / Torznab 资源站模板（最简示例）
+# ==============================================================================
+# 适用于任何提供 RSS / Atom / Torznab 订阅的影视站、字幕组、Jackett 或 Prowlarr。
+# 使用方法：
+#   复制本文件为 data/sites/你的站点名.yaml（Docker 容器内为 /app/data/sites/你的站点名.yaml），
+#   改好 id / label / base_url / listing.path 即可，镜像更新永不覆盖。
+#
+# 🤖 懒得自己改？直接把本文件和你的 RSS 链接（或前 20 行 XML）发给 AI，让它替你填好保存即可。
+# ==============================================================================
+
+id: my_rss_site
+label: 我的 RSS 订阅源
+description: 定时拉取 RSS 订阅并自动提取磁力/电驴链接进入 Reelay 流水线
+base_url: https://example.com
+mode: rss
+default_enabled: true
+default_media_types:
+  - movie
+  - tv
+
+listing:
+  # 相对路径或完整 RSS / Atom / Torznab URL 均可
+  path: /rss.xml
+  # true：优先直接从 RSS 的 link / enclosure / description 提取 magnet/ed2k（免拉详情页，更快）
+  # false：强制访问每条目的详情页 link 再按 detail 规则抓磁力
+  magnet_in_feed: true
+  # 可选：命中则标为水印/抢先版并在开启过滤时剔除
+  watermark_pattern: 'TC|TS|CAM|枪版|预告'
+
+# 可选：如果 RSS 里不直接带磁力，只在详情页里给磁力，取消下面注释即可自动跟进详情页：
+# detail:
+#   title_pattern: '<h1[^>]*>(.*?)</h1>'
+#   infohash_pattern: 'InfoHash[：:]\s*([0-9a-fA-F]{40})'

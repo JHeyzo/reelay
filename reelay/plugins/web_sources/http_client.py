@@ -19,13 +19,24 @@ def _proxy_url(cfg: dict[str, Any] | None) -> str | None:
     return proxy.with_password(str(section["url"]), secret_store.get("proxy_password"))
 
 
-def fetch_html(url: str, *, timeout: float = 15.0, use_proxy: bool = False, cfg: dict[str, Any] | None = None) -> str:
-    """抓取指定 URL 的 HTML 文本；启用代理且系统配置了 proxy.url 时自动走代理。"""
+def fetch_html(
+    url: str,
+    *,
+    timeout: float = 15.0,
+    use_proxy: bool = False,
+    cfg: dict[str, Any] | None = None,
+    extra_headers: dict[str, str] | None = None,
+) -> str:
+    """抓取指定 URL 的 HTML/XML 文本；启用代理且系统配置了 proxy.url 时自动走代理。"""
     headers = {
         "User-Agent": USER_AGENT,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
     }
+    if extra_headers:
+        for k, v in extra_headers.items():
+            if k and v is not None:
+                headers[str(k)] = str(v)
     if use_proxy:
         p_url = _proxy_url(cfg)
         if p_url:

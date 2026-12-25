@@ -57,6 +57,49 @@ def _normalize_keywords(value: Any, key: str) -> list[str]:
     return cleaned
 
 
+_SITE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,48}$")
+
+
+def _normalize_site_entry(site_id: str, raw: Any, defaults: dict[str, Any] | None) -> dict[str, Any]:
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"plugins.web_sources.sites.{site_id} 必须是对象")
+    unknown = set(raw) - {"enabled", "base_url", "media_types"}
+    if unknown:
+        raise ValueError(f"plugins.web_sources.sites.{site_id} 包含未知字段：{'、'.join(sorted(unknown))}")
+
+    base_defaults = defaults or {"enabled": True, "base_url": "", "media_types": ["movie", "tv"]}
+    enabled = raw.get("enabled", base_defaults["enabled"])
+    if type(enabled) is not bool:
+        raise ValueError(f"plugins.web_sources.sites.{site_id}.enabled 必须是布尔值")
+
+    base_url = raw.get("base_url", base_defaults["base_url"])
+    if type(base_url) is not str:
+        raise ValueError(f"plugins.web_sources.sites.{site_id}.base_url 必须是字符串")
+    base_url = base_url.strip().rstrip("/")
+    if base_url and not _URL_RE.match(base_url):
+        raise ValueError(f"plugins.web_sources.sites.{site_id}.base_url 必须是有效的 http(s):// 地址")
+    if defaults is not None and not base_url:
+        raise ValueError(f"plugins.web_sources.sites.{site_id}.base_url 必须是有效的 http(s):// 地址")
+
+    raw_types = raw.get("media_types", base_defaults["media_types"])
+    if not isinstance(raw_types, list) or not raw_types:
+        raise ValueError(f"plugins.web_sources.sites.{site_id}.media_types 至少选择电影或剧集之一")
+    media_types: list[str] = []
+    for item in raw_types:
+        if item not in MEDIA_TYPES:
+            raise ValueError(f"plugins.web_sources.sites.{site_id}.media_types 只能包含 movie 或 tv")
+        if item not in media_types:
+            media_types.append(item)
+
+    return {
+        "enabled": enabled,
+        "base_url": base_url,
+        "media_types": media_types,
+    }
+
+
 def normalize(section: dict[str, Any]) -> None:
     interval = section.get("poll_interval_minutes")
     if type(interval) is not int or not (interval == 0 or 5 <= interval <= 1440):
@@ -89,41 +132,14 @@ def normalize(section: dict[str, Any]) -> None:
 
     normalized_sites: dict[str, dict[str, Any]] = {}
     for site_id, defaults in SITE_DEFAULTS.items():
-        raw = sites.get(site_id)
-        if raw is None:
-            raw = {}
-        if not isinstance(raw, dict):
-            raise ValueError(f"plugins.web_sources.sites.{site_id} 必须是对象")
-        unknown = set(raw) - {"enabled", "base_url", "media_types"}
-        if unknown:
-            raise ValueError(f"plugins.web_sources.sites.{site_id} 包含未知字段：{'、'.join(sorted(unknown))}")
+        normalized_sites[site_id] = _normalize_site_entry(site_id, sites.get(site_id), defaults)
 
-        enabled = raw.get("enabled", defaults["enabled"])
-        if type(enabled) is not bool:
-            raise ValueError(f"plugins.web_sources.sites.{site_id}.enabled 必须是布尔值")
+    # 动态兼容用户放进 data/sites/*.yaml 的自定义资源站配置
+    for site_id, raw in sites.items():
+        if site_id in SITE_DEFAULTS:
+            continue
+        if not isinstance(site_id, str) or not _SITE_ID_RE.match(site_id):
+            raise ValueError(f"plugins.web_sources.sites 包含无效站点标识：{site_id}")
+        normalized_sites[site_id] = _normalize_site_entry(site_id, raw, None)
 
-        base_url = raw.get("base_url", defaults["base_url"])
-        if type(base_url) is not str or not _URL_RE.match(base_url.strip()):
-            raise ValueError(f"plugins.web_sources.sites.{site_id}.base_url 必须是有效的 http(s):// 地址")
-        base_url = base_url.strip().rstrip("/")
-
-        raw_types = raw.get("media_types", defaults["media_types"])
-        if not isinstance(raw_types, list) or not raw_types:
-            raise ValueError(f"plugins.web_sources.sites.{site_id}.media_types 至少选择电影或剧集之一")
-        media_types: list[str] = []
-        for item in raw_types:
-            if item not in MEDIA_TYPES:
-                raise ValueError(f"plugins.web_sources.sites.{site_id}.media_types 只能包含 movie 或 tv")
-            if item not in media_types:
-                media_types.append(item)
-
-        normalized_sites[site_id] = {
-            "enabled": enabled,
-            "base_url": base_url,
-            "media_types": media_types,
-        }
-
-    extra_sites = set(sites) - set(SITE_DEFAULTS)
-    if extra_sites:
-        raise ValueError(f"plugins.web_sources.sites 包含不支持的站点：{'、'.join(sorted(extra_sites))}")
     section["sites"] = normalized_sites

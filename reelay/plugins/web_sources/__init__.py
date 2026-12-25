@@ -16,7 +16,7 @@ from ...core import runtime, tmdb
 from ...core.contracts import PipelineContext
 from ...core.registry import register
 from . import http_client, selector, settings
-from .adapters import ADAPTERS, list_adapters
+from .adapters import all_adapters, list_adapters, yaml_load_errors
 from .models import FeedEntry, ResolvedItem
 
 log = logging.getLogger("reelay.plugin.web_sources")
@@ -82,8 +82,8 @@ class WebSourcesPlugin:
     event = "on_daily"
     ui_label = "网页资源源"
     ui_description = (
-        "定时抓取免登录影视资源站（如 BT影视 btbtla.com），提取磁力链接并按你的版本偏好"
-        "执行三层异步优选（去水印/最低清晰度 → 同轮去重 → 跨轮高配递进），与 Telegram 监听并行进入同一套审批与入库链路。"
+        "定时抓取免登录影视资源站（如 BT影视或放进 data/sites/*.yaml 的自定义 RSS/HTML 站点），"
+        "提取磁力链接并按你的版本偏好执行三层异步优选，与 Telegram 监听并行进入同一套审批与入库链路。"
     )
     ui_config_type = "web_sources"
     ui_actions = ("status", "fetch_now", "reset_state")
@@ -106,18 +106,29 @@ class WebSourcesPlugin:
     def _effective_config(self) -> dict[str, Any]:
         cfg = runtime.get_config()
         section = dict(settings.DEFAULTS)
+        adapters = all_adapters()
+        merged_sites: dict[str, dict[str, Any]] = {
+            sid: dict(sdef, media_types=list(sdef["media_types"]))
+            for sid, sdef in settings.SITE_DEFAULTS.items()
+        }
+        for sid, adapter in adapters.items():
+            if sid not in merged_sites:
+                merged_sites[sid] = {
+                    "enabled": bool(getattr(adapter, "default_enabled", True)),
+                    "base_url": adapter.default_base_url,
+                    "media_types": list(getattr(adapter, "default_media_types", ["movie", "tv"])),
+                }
+        section["sites"] = merged_sites
+
         raw = runtime.plugin_config(self.name, cfg)
         if raw:
             for key, val in raw.items():
                 if key == "sites" and isinstance(val, dict):
-                    merged_sites = {
-                        sid: dict(sdef, media_types=list(sdef["media_types"]))
-                        for sid, sdef in settings.SITE_DEFAULTS.items()
-                    }
                     for sid, sval in val.items():
                         if sid in merged_sites and isinstance(sval, dict):
-                            merged_sites[sid].update(sval)
-                    section["sites"] = merged_sites
+                            merged_sites[sid].update(
+                                {k: v for k, v in sval.items() if k != "base_url" or (isinstance(v, str) and v.strip())}
+                            )
                 else:
                     section[key] = val
         return section
@@ -187,8 +198,9 @@ class WebSourcesPlugin:
             return 0
         submitted = 0
         recent = list(state.get("recent_items") or [])
+        adapters = all_adapters()
         for gkey, item in ready:
-            adapter = ADAPTERS.get(item.site)
+            adapter = adapters.get(item.site)
             if adapter is None:
                 continue
             raw = adapter.format_raw_message(item, group_key=gkey)
@@ -237,8 +249,9 @@ class WebSourcesPlugin:
         ledger = selector.SelectionLedger(state.get("ledger"))
         recent = list(state.get("recent_items") or [])
 
+        adapters = all_adapters()
         sites_cfg = plugin_cfg.get("sites") or {}
-        target_ids = [site_filter] if site_filter else list(ADAPTERS.keys())
+        target_ids = [site_filter] if site_filter else list(adapters.keys())
         site_results: dict[str, dict[str, Any]] = {}
         errors: dict[str, str] = {}
 
@@ -250,16 +263,23 @@ class WebSourcesPlugin:
         total_submitted = 0
         total_duplicate_tasks = 0
 
-        def _fetch_html(url: str) -> str:
-            return self._fetcher(url, timeout=15.0, use_proxy=use_proxy, cfg=root_cfg)
-
         for site_id in target_ids:
-            adapter = ADAPTERS.get(site_id)
+            adapter = adapters.get(site_id)
             if adapter is None:
                 raise ValueError(f"不支持的站点：{site_id}")
             scfg = sites_cfg.get(site_id) or {}
             if site_filter is None and not scfg.get("enabled", False):
                 continue
+
+            extra_headers = adapter.build_headers() if hasattr(adapter, "build_headers") else None
+
+            def _fetch_html(url: str, _headers: dict[str, str] | None = extra_headers) -> str:
+                if _headers:
+                    try:
+                        return self._fetcher(url, timeout=15.0, use_proxy=use_proxy, cfg=root_cfg, extra_headers=_headers)
+                    except TypeError:
+                        pass
+                return self._fetcher(url, timeout=15.0, use_proxy=use_proxy, cfg=root_cfg)
 
             base_url = str(scfg.get("base_url") or adapter.default_base_url).rstrip("/")
             allowed_types = set(scfg.get("media_types") or ["movie", "tv"])
@@ -461,7 +481,7 @@ class WebSourcesPlugin:
         if host not in allowed_hosts and not host.endswith(".btbtla.com"):
             return None
 
-        adapter = ADAPTERS["btbtla"]
+        adapter = all_adapters()["btbtla"]
         url = m.group(0)
         entry = FeedEntry(site="btbtla", entry_id=m.group(2), detail_url=url, raw_title="")
         base_url = f"{urllib.parse.urlsplit(url).scheme}://{urllib.parse.urlsplit(url).netloc}"
@@ -479,7 +499,7 @@ class WebSourcesPlugin:
         return raw.text, raw.urls
 
     def _site_fetch_params(self, site_id: str) -> tuple[Any, str, bool, float, dict[str, Any]]:
-        adapter = ADAPTERS.get(site_id)
+        adapter = all_adapters().get(site_id)
         if adapter is None:
             raise ValueError(f"不支持的资源站点：{site_id}")
         plugin_cfg = self._effective_config()
@@ -697,6 +717,7 @@ class WebSourcesPlugin:
                 "label": adapter.label,
                 "description": adapter.description,
                 "enabled": bool(scfg.get("enabled", False)),
+                "custom": bool(getattr(adapter, "is_custom_yaml", False)),
                 "base_url": scfg.get("base_url") or adapter.default_base_url,
                 "watermark_id": sstate.get("watermark_id"),
                 "last_run_at": sstate.get("last_run_at"),
@@ -712,12 +733,14 @@ class WebSourcesPlugin:
             "pending_count": len(ledger.pending),
             "tracked_groups": len(ledger.best_sent),
             "sites": sites_info,
+            "yaml_errors": yaml_load_errors(),
             "recent_items": list(state.get("recent_items") or [])[:10],
         }
 
     async def fetch_now(self, payload: dict[str, Any]) -> dict[str, Any]:
         site_filter = payload.get("site")
-        if site_filter is not None and (type(site_filter) is not str or site_filter not in ADAPTERS):
+        adapters = all_adapters()
+        if site_filter is not None and (type(site_filter) is not str or site_filter not in adapters):
             raise ValueError("site 参数必须是已支持的站点标识")
         async with self._poll_lock:
             services = runtime.services()
@@ -732,11 +755,12 @@ class WebSourcesPlugin:
     def reset_state(self, payload: dict[str, Any]) -> dict[str, Any]:
         """重置水位线与优选账本（可按站点或全部清除）。"""
         site_filter = payload.get("site")
-        if site_filter is not None and (type(site_filter) is not str or site_filter not in ADAPTERS):
+        adapters = all_adapters()
+        if site_filter is not None and (type(site_filter) is not str or site_filter not in adapters):
             raise ValueError("site 参数必须是已支持的站点标识")
         services = runtime.services()
         state = services.state(self.name)
-        targets = [site_filter] if site_filter else list(ADAPTERS.keys())
+        targets = [site_filter] if site_filter else list(adapters.keys())
         for sid in targets:
             state.delete(f"site:{sid}")
         if site_filter is None:
