@@ -397,6 +397,8 @@ async def sync_watched_with_store(
         candidates: list[tuple[dict[str, Any], int]] = []
         skipped_incomplete = 0
         for sub in subs:
+            if sub.get("media_type") == "movie":
+                continue
             sub_key = subscriptions.key(sub)
             if sub_key in watched_map:
                 continue

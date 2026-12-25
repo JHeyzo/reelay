@@ -22,13 +22,17 @@ describe('settingsNav 路由兼容与状态计算', () => {
     expect(resolveRequestedSection(new URLSearchParams('tab=yysub'))).toBe('channel_yysub');
     expect(resolveRequestedSection(new URLSearchParams('tab=connections'))).toBe('storage_115');
     expect(resolveRequestedSection(new URLSearchParams('tab=common'))).toBe('storage_115');
-    expect(resolveRequestedSection(new URLSearchParams('tab=advanced'))).toBe('advanced_system');
-    expect(resolveRequestedSection(new URLSearchParams('tab=services'))).toBe('advanced_system');
-    expect(resolveRequestedSection(new URLSearchParams('tab=proxy'))).toBe('advanced_system');
-    expect(resolveRequestedSection(new URLSearchParams('tab=appearance'))).toBe('advanced_system');
-    expect(resolveRequestedSection(new URLSearchParams('tab=system'))).toBe('advanced_system');
+    expect(resolveRequestedSection(new URLSearchParams('tab=media_server'))).toBe('media_server');
+    expect(resolveRequestedSection(new URLSearchParams('tab=services'))).toBe('ai_proxy');
+    expect(resolveRequestedSection(new URLSearchParams('tab=proxy'))).toBe('ai_proxy');
+    expect(resolveRequestedSection(new URLSearchParams('tab=advanced'))).toBe('appearance_system');
+    expect(resolveRequestedSection(new URLSearchParams('tab=appearance'))).toBe('appearance_system');
+    expect(resolveRequestedSection(new URLSearchParams('tab=system'))).toBe('appearance_system');
     expect(resolveRequestedSection(new URLSearchParams('section=local_library'))).toBe('organizer');
-    expect(resolveRequestedSection(new URLSearchParams('section=rules'))).toBe('advanced_system');
+    expect(resolveRequestedSection(new URLSearchParams('section=advanced_system'))).toBe('appearance_system');
+    expect(resolveRequestedSection(new URLSearchParams('section=rules'))).toBe('appearance_system');
+    expect(resolveRequestedSection(new URLSearchParams('section=media_server'))).toBe('media_server');
+    expect(resolveRequestedSection(new URLSearchParams('section=ai_proxy'))).toBe('ai_proxy');
     expect(resolveRequestedSection(new URLSearchParams('section=channel_bt'))).toBe('channel_bt');
   });
 
@@ -40,7 +44,7 @@ describe('settingsNav 路由兼容与状态计算', () => {
     expect(resolveP115Status({ status: 'not_configured', configured: false })).toEqual({ label: '待登录', tone: 'warn' });
   });
 
-  it('正确计算资源渠道与网盘状态徽章', () => {
+  it('正确计算资源渠道、网盘与外部服务状态徽章', () => {
     const cfg = {
       sources: [{ bot: '@movie_bot' }, { bot: 'btbtla', save_to: '电影' }],
       plugins: {
@@ -50,12 +54,16 @@ describe('settingsNav 路由兼容与状态计算', () => {
       },
       yysub: { enabled: true },
       save_dirs: { 电影: '1001' },
+      media_server: { enabled: true, type: 'jellyfin', url: 'http://192.168.1.2:8096' },
+      proxy: { url: 'http://127.0.0.1:7890' },
       defaults: { approval_mode: 'auto' },
     };
     const secrets = {
       tg_api_id: { set: true, label: 'API ID' },
       tg_api_hash: { set: true, label: 'API Hash' },
       yysub_cookie: { set: true, label: 'YYSUB Cookie' },
+      media_server_api_key: { set: true, label: 'API Key' },
+      llm_api_key: { set: true, label: 'LLM Key' },
     };
     const p115Active = { status: 'active', configured: true };
     expect(getSectionStatus('channel_tg', cfg, secrets, p115Active)).toEqual({ label: '1 个频道', tone: 'ok' });
@@ -63,6 +71,8 @@ describe('settingsNav 路由兼容与状态计算', () => {
     expect(getSectionStatus('channel_yysub', cfg, secrets, p115Active)).toEqual({ label: '已开启', tone: 'ok' });
     expect(getSectionStatus('storage_115', cfg, secrets, p115Active)).toEqual({ label: '已连接 · 1 目录', tone: 'ok' });
     expect(getSectionStatus('organizer', cfg, secrets, p115Active)).toEqual({ label: '整理 + 去重', tone: 'ok' });
+    expect(getSectionStatus('media_server', cfg, secrets, p115Active)).toEqual({ label: 'Jellyfin 已接入', tone: 'ok' });
+    expect(getSectionStatus('ai_proxy', cfg, secrets, p115Active)).toEqual({ label: 'AI/代理 已配', tone: 'ok' });
   });
 });
 

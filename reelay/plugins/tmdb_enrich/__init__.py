@@ -265,7 +265,7 @@ class TmdbEnrich:
         except Exception as exc:  # noqa: BLE001 - 语言与主演只用于展示，拿不到不影响识别
             log.warning("TMDB 条目详情查询失败：%s", exc)
             extra = {}
-        for key in ("languages", "cast", "rating"):
+        for key in ("languages", "cast", "rating", "season_totals", "total_episodes", "collection_id", "collection_name"):
             if extra.get(key):
                 p.raw_fields[key] = extra[key]
         p.genre_ids = [int(value) for value in hit.get("genre_ids") or []

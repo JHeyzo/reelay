@@ -434,6 +434,102 @@ class BroadcastSafetyAndYysubProxyTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 svc.store.close()
 
+    async def test_library_genres_totals_and_movie_collection_subscription(self):
+        from reelay.core.contracts import Decision, ParsedResource, PipelineContext, RawMessage, TaskState
+        from reelay.providers.decision import SubscriptionDecision
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = open_service(Path(tmp))
+            try:
+                # 1) 入库一部剧集（1/20 集）与一部电影（沙丘 1）
+                tv_ctx = PipelineContext(
+                    task_id="done-tv-1",
+                    raw=RawMessage(source="@bot", msg_id="tv-1", text="悠长假期 S01E08"),
+                    parsed=ParsedResource(
+                        is_media=True, media_type="tv", title="悠长假期", year=2026,
+                        season=1, episodes=[8], genre_ids=[18, 35],
+                        raw_fields={"tmdbid": 5001, "season_totals": {"1": 20}, "total_episodes": 20},
+                    ),
+                    state=TaskState.DONE,
+                )
+                tv_ctx.ns("storage").update(
+                    phase="stored",
+                    landed=[{"id": "f1", "name": "S01E08.mkv", "size": 700_000_000}],
+                    manifest={"pairs": [[1, 8]], "files": [{"id": "f1", "name": "S01E08.mkv", "season": 1, "episode": 8}]},
+                )
+                svc.store.accept_task(tv_ctx)
+                svc.store.save_task(tv_ctx)
+
+                mv_ctx = PipelineContext(
+                    task_id="done-mv-1",
+                    raw=RawMessage(source="@bot", msg_id="mv-1", text="沙丘 2021"),
+                    parsed=ParsedResource(
+                        is_media=True, media_type="movie", title="沙丘", year=2021, genre_ids=[878, 12],
+                        raw_fields={"tmdbid": 438631},
+                    ),
+                    state=TaskState.DONE,
+                )
+                mv_ctx.ns("storage").update(phase="stored", landed=[{"id": "f2", "name": "Dune.mkv", "size": 5_000_000_000}])
+                svc.store.accept_task(mv_ctx)
+                svc.store.save_task(mv_ctx)
+
+                lib = svc.library()
+                by_title = {g["title"]: g for g in lib["groups"]}
+                self.assertEqual(by_title["悠长假期"]["total_episodes"], 20)
+                self.assertEqual(by_title["悠长假期"]["season_totals"], {"1": 20})
+                self.assertIn("剧情", by_title["悠长假期"]["genres"])
+                self.assertIn("喜剧", by_title["悠长假期"]["genres"])
+                self.assertIn("科幻", by_title["沙丘"]["genres"])
+
+                # 2) 追更续集电影《沙丘3》
+                sub_res = await svc.add_subscription({"title": "沙丘3", "tmdbid": 999003, "media_type": "movie"})
+                self.assertEqual(sub_res["subscription"]["media_type"], "movie")
+                self.assertEqual(sub_res["subscription"]["season"], 0)
+
+                # 3) 模拟 TMDB 返回沙丘系列合集（含已入库的沙丘1、未入库的沙丘2、待上映且已追更的沙丘3）
+                fake_col = {
+                    "genre_ids": [878, 12],
+                    "collection": {
+                        "id": 726871,
+                        "name": "沙丘（系列）",
+                        "parts": [
+                            {"tmdbid": 438631, "title": "沙丘", "original_title": "Dune", "release_date": "2021-09-15", "year": 2021, "poster_path": None, "rating": 7.8, "overview": ""},
+                            {"tmdbid": 693134, "title": "沙丘2", "original_title": "Dune: Part Two", "release_date": "2024-02-27", "year": 2024, "poster_path": None, "rating": 8.2, "overview": ""},
+                            {"tmdbid": 999003, "title": "沙丘3", "original_title": "Dune: Messiah", "release_date": "2099-12-18", "year": 2099, "poster_path": None, "rating": None, "overview": ""},
+                        ],
+                    },
+                }
+                with mock.patch("reelay.core.tmdb.api_key", return_value="fake-key"), \
+                        mock.patch("reelay.core.tmdb.movie_collection", return_value=fake_col):
+                    meta = await svc.library_work_meta(tmdbid=438631, media_type="movie")
+                col = meta["collection"]
+                self.assertEqual(col["owned_count"], 1)
+                self.assertEqual(col["total_count"], 3)
+                parts = {p["tmdbid"]: p for p in col["parts"]}
+                self.assertTrue(parts[438631]["in_library"])
+                self.assertFalse(parts[693134]["in_library"])
+                self.assertFalse(parts[693134]["upcoming"])
+                self.assertTrue(parts[999003]["subscribed"])
+                self.assertTrue(parts[999003]["upcoming"])
+
+                # 4) 未来收到《沙丘3》资源时，SubscriptionDecision 自动放行入库
+                incoming = PipelineContext(
+                    task_id="incoming-dune3",
+                    raw=RawMessage(source="btbtla", msg_id="m-dune3", text="沙丘3 2160p"),
+                    parsed=ParsedResource(
+                        is_media=True, media_type="movie", title="沙丘3", year=2099, confidence=1.0,
+                        magnet=[{"url": "magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc", "name": "Dune3"}],
+                        raw_fields={"tmdbid": 999003},
+                    ),
+                    source_rule={"approval_mode": "manual"},
+                )
+                incoming.ns("tmdb").update(matched=True, tmdbid=999003)
+                with svc.pipeline.scope():
+                    verdict = await SubscriptionDecision().decide(incoming)
+                self.assertEqual(verdict, Decision.SAVE)
+            finally:
+                svc.store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

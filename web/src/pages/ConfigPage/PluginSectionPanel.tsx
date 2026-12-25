@@ -1,5 +1,5 @@
 /** 在设置页内直接承载高频插件（文件重命名整理、本地库去重、BT影视、日报与其余插件），避免用户去「更多 → 扩展插件」翻找。 */
-import { ArrowRight, FolderSync, Globe, HardDrive, Puzzle, Radio } from 'lucide-react';
+import { ArrowRight, FolderSync, Globe, HardDrive, Puzzle } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Panel } from '@/components/app/Panel';
 import { Button } from '@/components/ui/button';
@@ -32,33 +32,21 @@ function usePluginSection(config: Obj, saved: Obj, update: (key: string, value: 
 }
 
 /** 设置 → 资源渠道 → BT影视 (btbtla) */
-export function BtbtlaSettingsSection({
-  config,
-  saved,
-  update,
-  hasBtRule,
-  onCreateBtRule,
-}: PluginSectionProps & { hasBtRule: boolean; onCreateBtRule: () => void }) {
+export function BtbtlaSettingsSection({ config, saved, update }: PluginSectionProps) {
   const { section, savedSection, enabled, setSection } = usePluginSection(config, saved, update, 'web_sources', false);
   return (
     <Panel
       icon={Globe}
-      title="BT影视 (btbtla.com) 自动抓取"
-      description="免登录定时拉取实时更新列表并解析磁力链接，按你的「画质偏好」执行三层异步优选，与 Telegram 监听并行入库。"
+      title="BT影视 (btbtla) 自动抓取"
+      description="免登录定时拉取最新电影/剧集磁力并自动优选清晰度，与 Telegram 监听并行入库。"
       actions={(
-        <div className="flex flex-wrap items-center gap-3">
-          <Button type="button" variant="outline" size="sm" onClick={onCreateBtRule}>
-            <Radio className="size-3.5" />
-            {hasBtRule ? '查看 btbtla 规则' : '创建 btbtla 专属规则'}
-          </Button>
-          <div className="flex items-center gap-2 text-xs">
-            <span className="text-muted-foreground">{enabled ? '已开启' : '已关闭'}</span>
-            <Switch
-              checked={enabled}
-              aria-label="开启 BT影视 自动抓取"
-              onCheckedChange={(checked) => setSection((cur) => ({ ...cur, enabled: checked }))}
-            />
-          </div>
+        <div className="flex items-center gap-2 text-xs">
+          <span className="text-muted-foreground">{enabled ? '已开启' : '已关闭'}</span>
+          <Switch
+            checked={enabled}
+            aria-label="开启 BT影视 自动抓取"
+            onCheckedChange={(checked) => setSection((cur) => ({ ...cur, enabled: checked }))}
+          />
         </div>
       )}
       bodyClassName="p-4 sm:p-5"

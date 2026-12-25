@@ -30,13 +30,20 @@ WATCHED = ("subscriptions", "watched")
 
 
 def normalize(item: Any) -> dict[str, Any]:
-    """新增订阅的输入 → {title, season, total, tmdbid, auto}；不合法抛 ValueError。季没写时为第 1 季。"""
+    """新增订阅的输入 → {title, season, total, tmdbid, auto, media_type}；不合法抛 ValueError。季没写时为第 1 季；电影固定 season=0。"""
     if not isinstance(item, dict) or type(item.get("title")) is not str or not item["title"].strip():
         raise ValueError("订阅需要片名")
-    out: dict[str, Any] = {"title": item["title"].strip()[:200],
-                           "season": item.get("season") if item.get("season") is not None else 1}
+    raw_type = item.get("media_type")
+    if raw_type is not None and raw_type not in ("tv", "movie"):
+        raise ValueError("media_type 只能是 tv 或 movie")
+    media_type = raw_type or "tv"
+    out: dict[str, Any] = {
+        "title": item["title"].strip()[:200],
+        "media_type": media_type,
+        "season": 0 if media_type == "movie" else (item.get("season") if item.get("season") is not None else 1),
+    }
     for key, low in (("season", 0), ("total", 1), ("tmdbid", 1)):
-        value = out[key] if key == "season" else item.get(key)
+        value = out[key] if key == "season" else (None if media_type == "movie" and key == "total" else item.get(key))
         if value is not None and (type(value) is not int or not low <= value <= 10 ** 9):
             raise ValueError(f"{key} 必须是不小于 {low} 的整数")
         out[key] = value
@@ -47,7 +54,11 @@ def normalize(item: Any) -> dict[str, Any]:
 
 
 def key(item: dict) -> str:
-    """一部剧一季的身份：有 tmdbid 时按 ID，否则按 TMDB 规范片名。"""
+    """一部剧一季或一部电影的身份：有 tmdbid 时按 ID，否则按 TMDB 规范片名。"""
+    if item.get("media_type") == "movie":
+        if item.get("tmdbid"):
+            return f"tmdb:{int(item['tmdbid'])}:movie"
+        return f"title:{tmdb.normalize(item['title'])}:movie"
     season = item.get("season") if item.get("season") is not None else 1
     if item.get("tmdbid"):
         return f"tmdb:{int(item['tmdbid'])}:S{season}"
@@ -64,16 +75,33 @@ def seasons_of(ctx) -> set[int]:
 
 def match(subscriptions: list[dict], parsed, tmdb_ns: dict, *, seasons: set[int] | None = None,
           auto_only: bool = True) -> dict | None:
-    """TMDB 匹配成功的剧集资源对应的订阅（任一季命中即可）；只认 TMDB 规范结果，不认 AI 自己给的片名。
+    """TMDB 匹配成功的剧集或电影资源对应的订阅；只认 TMDB 规范结果，不认 AI 自己给的片名。
 
-    seasons 默认取识别结果的季（未写视为第 1 季）。auto_only 时跳过只做缺集提醒与已完结的订阅。
+    剧集按季匹配；电影（media_type == 'movie' 且无集号）按 tmdbid 或规范片名匹配电影订阅。
+    auto_only 时跳过只做缺集提醒与已完结的订阅。
     """
-    if not parsed or not tmdb_ns.get("matched") or not (parsed.media_type in ("tv", "anime") or parsed.episodes):
+    if not parsed or not tmdb_ns.get("matched"):
+        return None
+    found = tmdb_ns.get("tmdbid") or parsed.raw_fields.get("tmdbid")
+    is_movie = parsed.media_type == "movie" and not parsed.episodes
+    if is_movie:
+        for item in subscriptions:
+            if item.get("media_type") != "movie":
+                continue
+            if auto_only and (not item["auto"] or item.get("finished")):
+                continue
+            if item["tmdbid"] and item["tmdbid"] == found:
+                return item
+            if not item["tmdbid"] and tmdb.normalize(item["title"]) == tmdb.normalize(parsed.title):
+                return item
+        return None
+    if not (parsed.media_type in ("tv", "anime") or parsed.episodes):
         return None
     if seasons is None:
         seasons = {parsed.season if parsed.season is not None else 1}
-    found = tmdb_ns.get("tmdbid") or parsed.raw_fields.get("tmdbid")
     for item in subscriptions:
+        if item.get("media_type") == "movie":
+            continue
         if (auto_only and (not item["auto"] or item.get("finished"))) or item["season"] not in seasons:
             continue
         if item["tmdbid"] and item["tmdbid"] == found:

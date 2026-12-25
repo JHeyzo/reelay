@@ -335,12 +335,20 @@ class SubscriptionDecision(DefaultDecision):
             return decision
         if rules.check(rule.get("filters", {}) or {}, p):
             return decision
-        pairs = planned_pairs(ctx)
-        seasons = {season for season, _ in pairs} or ({p.season} if p.season is not None else set())
         try:
             subs = runtime.services().subscriptions()  # 已完结的不再放行（见 subscriptions.match）
         except RuntimeError:
             return decision
+        # 电影追更：按 tmdbid 或规范片名匹配电影订阅，直接放行入库
+        if p.media_type == "movie" and not p.episodes:
+            item = subscriptions.match(subs, p, ctx.meta.get("tmdb", {}), seasons=None)
+            if not item:
+                return decision
+            ctx.ns("subscription").update(title=item["title"], season=0, tmdbid=item["tmdbid"], media_type="movie")
+            ctx.log(f"追更电影《{item['title']}》：自动放行入库")
+            return Decision.SAVE
+        pairs = planned_pairs(ctx)
+        seasons = {season for season, _ in pairs} or ({p.season} if p.season is not None else set())
         # 季未知时与这部剧任何一季的订阅比对，只为在轨迹里说明为什么没有放行
         item = subscriptions.match(subs, p, ctx.meta.get("tmdb", {}), seasons=seasons or {s["season"] for s in subs})
         if not item:

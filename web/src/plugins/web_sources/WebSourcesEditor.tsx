@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Clock3, ExternalLink, Globe, RefreshCw, RotateCcw } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, Clock3, ExternalLink, Globe, RefreshCw, RotateCcw } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { configApi } from '@/api/config';
@@ -29,6 +29,7 @@ interface SiteStatus {
   label: string;
   description: string;
   enabled: boolean;
+  custom?: boolean;
   base_url: string;
   watermark_id: string | null;
   last_run_at: number | null;
@@ -56,6 +57,7 @@ interface StatusResp {
   pending_count: number;
   tracked_groups: number;
   sites: SiteStatus[];
+  yaml_errors?: Array<{ file: string; error: string }>;
   recent_items: RecentItem[];
 }
 
@@ -93,6 +95,7 @@ export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
   const [includeDraft, setIncludeDraft] = useState<string | null>(null);
   const [fetching, setFetching] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
   const statusQuery = useAsync(
     () => configApi.extensionAction<StatusResp>('web_sources', 'status', {}),
@@ -269,19 +272,45 @@ export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
       <div className="space-y-3">
         <EditorHeading
           title="已接入的资源站"
-          description="站点抓到的磁力链接会直接进入 Reelay 主管线，放行方式与 Telegram 来源一致（默认走全局规则，也可在「来源」里为站点名如 btbtla 单独建规则覆盖）。"
+          description="支持内置站点与自定义 YAML 模板：将配置文件放入容器 data/sites/*.yaml 即可自动加载，镜像升级不覆盖。"
         />
+        {status?.yaml_errors?.length ? (
+          <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-ink space-y-1">
+            {status.yaml_errors.map((e) => (
+              <div key={e.file} className="flex items-start gap-1.5">
+                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                <span>YAML 模板 {e.file} 解析失败：{e.error}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
         <div className="space-y-2.5">
-          {KNOWN_SITES.map((site) => {
+          {[
+            ...KNOWN_SITES.map((s) => ({ ...s, custom: false })),
+            ...(status?.sites ?? [])
+              .filter((s) => !KNOWN_SITES.some((k) => k.id === s.site_id))
+              .map((s) => ({
+                id: s.site_id,
+                label: s.label || s.site_id,
+                defaultUrl: s.base_url || '',
+                description: s.description || '自定义 YAML 资源站模板',
+                custom: Boolean(s.custom ?? true),
+              })),
+          ].map((site) => {
             const scfg = parseSiteConfig(section, site.id, site.defaultUrl);
             const sstatus = status?.sites?.find((s) => s.site_id === site.id);
             return (
               <div key={site.id} className="rounded-lg border border-border/70 bg-card/70 p-3.5 space-y-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Globe className="size-4 text-primary shrink-0" />
                       <span className="text-[13px] font-medium">{site.label}</span>
+                      {site.custom ? (
+                        <span className="rounded bg-primary/12 px-1.5 py-0.5 text-[10.5px] font-medium text-primary-ink">
+                          YAML 模板
+                        </span>
+                      ) : null}
                       {sstatus?.watermark_id ? (
                         <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
                           <CheckCircle2 className="size-3 text-success" />
@@ -339,70 +368,19 @@ export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
         </div>
       </div>
 
-      {/* 轮询与三层优选设置 */}
+      {/* 过滤与优选设置 */}
       <div className="space-y-3">
         <EditorHeading
-          title="轮询与三层异步优选"
-          description="先做硬过滤（去水印/最低清晰度/关键词），再按你的「版本偏好」做同轮聚合与跨轮高配递进，避免同剧同集刷屏。"
+          title="画质与抓取过滤"
+          description="高频筛选直接放在这里，轮询周期、延迟汇总与关键词规则收敛在下方高级参数里。"
         />
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-1">
-            <label className="text-xs font-medium">轮询间隔（分钟）</label>
-            <Input
-              className="bg-card"
-              type="number"
-              min={0}
-              max={1440}
-              value={text(interval)}
-              onChange={(e) => setSection((c) => ({ ...c, poll_interval_minutes: numberOrBlank(e.target.value) }))}
-            />
-            <p className="text-[11px] text-muted-foreground">填 5～1440，填 0 表示仅手动点击抓取。</p>
-          </div>
-          <div className="space-y-1">
-            <label className="text-xs font-medium">单轮最多解析条数</label>
-            <Input
-              className="bg-card"
-              type="number"
-              min={1}
-              max={100}
-              value={text(maxItems)}
-              onChange={(e) => setSection((c) => ({ ...c, max_items_per_poll: numberOrBlank(e.target.value) }))}
-            />
-            <p className="text-[11px] text-muted-foreground">每次最多向下扫描的新条目数（默认 20）。</p>
-          </div>
-          <div className="space-y-1">
-            <label className="text-xs font-medium">最低清晰度门槛</label>
-            <Select
-              value={minResolution}
-              onValueChange={(v) => setSection((c) => ({ ...c, min_resolution: v }))}
-              options={MIN_RESOLUTION_OPTIONS}
-            />
-          </div>
-          <div className="space-y-1">
-            <label className="text-xs font-medium">跨轮版本优选策略</label>
-            <Select
-              value={dedupMode}
-              onValueChange={(v) => setSection((c) => ({ ...c, dedup_mode: v }))}
-              options={DEDUP_MODE_OPTIONS}
-            />
-          </div>
-          <div className="space-y-1 sm:col-span-2">
-            <label className="flex items-center gap-1.5 text-xs font-medium">
-              <Clock3 className="size-3.5 text-muted-foreground" />
-              延迟汇总窗口（分钟，0～60）
-            </label>
-            <Input
-              className="bg-card"
-              type="number"
-              min={0}
-              max={60}
-              value={text(holdMinutes)}
-              onChange={(e) => setSection((c) => ({ ...c, hold_minutes: numberOrBlank(e.target.value) }))}
-            />
-            <p className="text-[11px] text-muted-foreground">
-              默认 0 表示抓到即推、后续出更高配时自动晋级；设为如 15 则每组首条出现后暂存 15 分钟，凑齐一轮再挑最优推送。
-            </p>
-          </div>
+        <div className="space-y-1">
+          <label className="text-xs font-medium">最低清晰度门槛</label>
+          <Select
+            value={minResolution}
+            onValueChange={(v) => setSection((c) => ({ ...c, min_resolution: v }))}
+            options={MIN_RESOLUTION_OPTIONS}
+          />
         </div>
 
         <div className="space-y-2">
@@ -429,7 +407,7 @@ export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
           <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-card px-3.5 py-2.5">
             <div className="min-w-0">
               <div className="text-[13px] font-medium">抓取时使用系统网络代理</div>
-              <div className="text-xs text-muted-foreground">服务器直连打不开资源站时开启，复用「设置 → 网络代理」的地址。</div>
+              <div className="text-xs text-muted-foreground">服务器直连打不开资源站时开启，复用「设置 → AI / TMDB 与代理」里的代理地址。</div>
             </div>
             <Switch
               checked={useProxy}
@@ -438,33 +416,99 @@ export function WebSourcesEditor({ section, setSection }: PluginEditorProps) {
           </div>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-1">
-            <label className="text-xs font-medium">排除关键词（逗号分隔）</label>
-            <Input
-              className="bg-card"
-              value={excludeDraft ?? excludeKeywords.join(', ')}
-              placeholder="TC, TS, CAM, 枪版, 预告"
-              onChange={(e) => {
-                setExcludeDraft(e.target.value);
-                setSection((c) => ({ ...c, exclude_keywords: parseKeywordsText(e.target.value) }));
-              }}
-              onBlur={() => setExcludeDraft(null)}
-            />
-          </div>
-          <div className="space-y-1">
-            <label className="text-xs font-medium">必含关键词（留空表示不限）</label>
-            <Input
-              className="bg-card"
-              value={includeDraft ?? includeKeywords.join(', ')}
-              placeholder="留空不限制，如：中字, 国语"
-              onChange={(e) => {
-                setIncludeDraft(e.target.value);
-                setSection((c) => ({ ...c, include_keywords: parseKeywordsText(e.target.value) }));
-              }}
-              onBlur={() => setIncludeDraft(null)}
-            />
-          </div>
+        <div className="rounded-xl border border-border/70 bg-muted/25">
+          <button
+            type="button"
+            onClick={() => setShowAdvanced((v) => !v)}
+            className="flex w-full items-center justify-between px-3.5 py-2.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+          >
+            <span>高级抓取参数（间隔、延迟窗口与关键词过滤）</span>
+            <ChevronDown className={cn('size-4 transition-transform', showAdvanced && 'rotate-180')} />
+          </button>
+          {showAdvanced ? (
+            <div className="space-y-4 border-t border-border/60 p-3.5">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">轮询间隔（分钟）</label>
+                  <Input
+                    className="bg-card"
+                    type="number"
+                    min={0}
+                    max={1440}
+                    value={text(interval)}
+                    onChange={(e) => setSection((c) => ({ ...c, poll_interval_minutes: numberOrBlank(e.target.value) }))}
+                  />
+                  <p className="text-[11px] text-muted-foreground">填 5～1440，填 0 表示仅手动点击抓取。</p>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">单轮最多解析条数</label>
+                  <Input
+                    className="bg-card"
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={text(maxItems)}
+                    onChange={(e) => setSection((c) => ({ ...c, max_items_per_poll: numberOrBlank(e.target.value) }))}
+                  />
+                  <p className="text-[11px] text-muted-foreground">每次最多向下扫描的新条目数（默认 20）。</p>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">跨轮版本优选策略</label>
+                  <Select
+                    value={dedupMode}
+                    onValueChange={(v) => setSection((c) => ({ ...c, dedup_mode: v }))}
+                    options={DEDUP_MODE_OPTIONS}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="flex items-center gap-1.5 text-xs font-medium">
+                    <Clock3 className="size-3.5 text-muted-foreground" />
+                    延迟汇总窗口（分钟，0～60）
+                  </label>
+                  <Input
+                    className="bg-card"
+                    type="number"
+                    min={0}
+                    max={60}
+                    value={text(holdMinutes)}
+                    onChange={(e) => setSection((c) => ({ ...c, hold_minutes: numberOrBlank(e.target.value) }))}
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    默认 0 表示抓到即推；设为如 15 则暂存凑齐后再挑最优。
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">排除关键词（逗号分隔）</label>
+                  <Input
+                    className="bg-card"
+                    value={excludeDraft ?? excludeKeywords.join(', ')}
+                    placeholder="TC, TS, CAM, 枪版, 预告"
+                    onChange={(e) => {
+                      setExcludeDraft(e.target.value);
+                      setSection((c) => ({ ...c, exclude_keywords: parseKeywordsText(e.target.value) }));
+                    }}
+                    onBlur={() => setExcludeDraft(null)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">必含关键词（留空表示不限）</label>
+                  <Input
+                    className="bg-card"
+                    value={includeDraft ?? includeKeywords.join(', ')}
+                    placeholder="留空不限制，如：中字, 国语"
+                    onChange={(e) => {
+                      setIncludeDraft(e.target.value);
+                      setSection((c) => ({ ...c, include_keywords: parseKeywordsText(e.target.value) }));
+                    }}
+                    onBlur={() => setIncludeDraft(null)}
+                  />
+                </div>
+              </div>
+            </div>
+          ) : null}
         </div>
       </div>
     </div>

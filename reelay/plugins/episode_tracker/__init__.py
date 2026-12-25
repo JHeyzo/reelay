@@ -236,7 +236,8 @@ class EpisodeTracker(_Base):
                 task = season_tasks[key] = asyncio.create_task(load())
             return await task
 
-        active_subs = [item for item in services.subscriptions() if not item["finished"]]
+        active_subs = [item for item in services.subscriptions()
+                       if not item["finished"] and item.get("media_type") != "movie"]
         sub_checks = await asyncio.gather(*(
             self._season_complete(
                 item,

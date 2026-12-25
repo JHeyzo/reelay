@@ -2,6 +2,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { Backdrop } from '@/components/app/Backdrop';
+import { registerHistoryOverlay } from '@/lib/historyOverlay';
 import { cn } from '@/lib/utils';
 
 interface SheetProps {
@@ -17,55 +18,18 @@ interface SheetProps {
   backdrop?: string | null;
 }
 
-const SHEET_STATE_KEY = '__reelaySheet';
-
 /** 侧边抽屉：详情、移动端导航等需要保留上下文的场景使用；实底不透字确保暗房与冲印室双主题清晰可读。 */
 export function Sheet({ open, onOpenChange, title, description, children, footer, side = 'right', className, backdrop }: SheetProps) {
   const sheetId = useId();
-  const pushedRef = useRef(false);
   const onOpenChangeRef = useRef(onOpenChange);
   useEffect(() => {
     onOpenChangeRef.current = onOpenChange;
   }, [onOpenChange]);
 
-  // 同步手机系统手势返回 / 浏览器后退：打开抽屉压一条虚拟历史记录，侧滑返回只关抽屉不退回上一页
+  // 同步手机系统手势返回：通过共享历史栈协调器登记，关闭抽屉立即切搜片弹窗时不会互踩
   useEffect(() => {
-    if (typeof window === 'undefined' || !open) return;
-
-    const currentState = (window.history.state && typeof window.history.state === 'object')
-      ? (window.history.state as Record<string, unknown>)
-      : {};
-    if (currentState[SHEET_STATE_KEY] !== sheetId) {
-      try {
-        window.history.pushState({ ...currentState, [SHEET_STATE_KEY]: sheetId }, '');
-        pushedRef.current = true;
-      } catch {
-        pushedRef.current = false;
-      }
-    } else {
-      pushedRef.current = true;
-    }
-
-    const onPopState = () => {
-      if (!pushedRef.current) return;
-      const state = window.history.state as Record<string, unknown> | null;
-      if (state?.[SHEET_STATE_KEY] !== sheetId) {
-        pushedRef.current = false;
-        onOpenChangeRef.current(false);
-      }
-    };
-
-    window.addEventListener('popstate', onPopState);
-    return () => {
-      window.removeEventListener('popstate', onPopState);
-      if (pushedRef.current) {
-        pushedRef.current = false;
-        const state = window.history.state as Record<string, unknown> | null;
-        if (state?.[SHEET_STATE_KEY] === sheetId) {
-          window.history.back();
-        }
-      }
-    };
+    if (!open) return;
+    return registerHistoryOverlay(`sheet:${sheetId}`, () => onOpenChangeRef.current(false));
   }, [open, sheetId]);
 
   return (

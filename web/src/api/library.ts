@@ -3,6 +3,7 @@ import { get, post, query } from './request';
 /** 媒体库里的一部作品：同一片名的已入库任务汇总。 */
 export interface ITitleGroup {
   title: string;
+  original_title?: string | null;
   media_type: string | null;
   /** TMDB 权威身份空间（movie / tv），区分同 ID 的动画电影与动画剧集。 */
   tmdb_kind?: 'movie' | 'tv' | null;
@@ -11,6 +12,13 @@ export interface ITitleGroup {
   episodes: number[];
   /** 跨多季时按（季, 集）列出已收录的集；单季为 null。 */
   episode_pairs: number[][] | null;
+  /** 各季总集数映射（{"1": 20}）。 */
+  season_totals?: Record<string, number>;
+  /** 当前展示维度的总集数（仅剧集/动漫）。 */
+  total_episodes?: number | null;
+  /** 电影所属 TMDB 系列合集 ID 与名称。 */
+  collection_id?: number | null;
+  collection_name?: string | null;
   tasks: number;
   bytes: number;
   /** 典型清晰度，如 2160p。 */
@@ -19,6 +27,8 @@ export interface ITitleGroup {
   release: string[];
   origin_country: string[];
   genre_ids: number[];
+  /** 影片类型中文标签（如 剧情、悬疑、科幻）。 */
+  genres?: string[];
   poster_path: string | null;
   /** TMDB 剧照（详情顶部的横幅）。 */
   backdrop_path: string | null;
@@ -34,6 +44,41 @@ export interface ITitleGroup {
   source?: 'reelay' | 'local' | 'both';
   /** 存储形式：cloud（网盘）/ strm / video / mixed。 */
   storage_kind?: 'cloud' | 'strm' | 'video' | 'mixed';
+}
+
+export interface IMovieCollectionPart {
+  tmdbid: number;
+  title: string;
+  original_title: string;
+  release_date: string;
+  year: number | null;
+  poster_path: string | null;
+  rating: number | null;
+  overview: string;
+  in_library: boolean;
+  is_current: boolean;
+  subscribed: boolean;
+  subscription_id: number | null;
+  upcoming: boolean;
+}
+
+export interface IMovieCollection {
+  id: number;
+  name: string;
+  owned_count: number;
+  total_count: number;
+  parts: IMovieCollectionPart[];
+}
+
+export interface ILibraryWorkMeta {
+  tmdbid: number;
+  media_type: 'tv' | 'movie';
+  genre_ids: number[];
+  genres: string[];
+  season_totals?: Record<string, number>;
+  total_episodes?: number | null;
+  status?: string | null;
+  collection?: IMovieCollection | null;
 }
 
 export type LibrarySourceFilter = 'all' | 'reelay' | 'local';
@@ -84,5 +129,7 @@ export interface ILibraryDeleteResp {
 export const libraryApi = {
   list: ({ q, mediaType, sort, source, limit, offset }: ILibraryParams = {}) =>
     get<ILibraryResp>(`library${query({ q, media_type: mediaType, sort, source: source && source !== 'all' ? source : undefined, limit, offset })}`),
+  meta: (tmdbid: number, mediaType: 'tv' | 'movie') =>
+    get<ILibraryWorkMeta>(`library/meta${query({ tmdbid: String(tmdbid), media_type: mediaType })}`),
   deleteWork: (body: ILibraryDeleteReq) => post<ILibraryDeleteResp>('library/delete', body, 60_000),
 };

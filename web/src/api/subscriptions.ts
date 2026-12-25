@@ -17,12 +17,14 @@ export interface ISubscription {
   season: number;
   total: number | null;
   tmdbid: number | null;
+  /** 剧集订阅为 tv，电影续集追更为 movie。 */
+  media_type?: 'tv' | 'movie';
   /** false 只做缺集提醒，不自动放行新集。 */
   auto: boolean;
   have: number[];
   missing: number[];
   aired: number | null;
-  /** 电视剧 / 动漫 / 综艺 / 纪录片 / 少儿（按 TMDB 题材）。 */
+  /** 电视剧 / 动漫 / 综艺 / 纪录片 / 少儿 / 电影。 */
   category: string;
   /** 播完且全部入库后由每日巡检标记：不再自动转存与巡检缺集。 */
   finished: { date: string; episodes: number } | null;
@@ -41,7 +43,7 @@ export interface ISubscriptionSuggestion {
   text: string;
 }
 
-/** 不再接收的作品：同一部作品之后的消息识别后直接忽略（可在检片台、任务详情或 Telegram 审批卡片添加）。 */
+/** 不再接收的作品：同一部作品之后的消息识别后直接忽略（可在审片、任务详情或 Telegram 审批卡片添加）。 */
 export interface IIgnoredWork {
   id: number;
   title: string;
@@ -51,7 +53,7 @@ export interface IIgnoredWork {
 
 export interface IIgnoreWorkResp {
   work: IIgnoredWork;
-  /** 待审批里一并忽略的同一部作品任务 ID（含当前这条）。 */
+  /** 审片里一并清理的同一部作品任务 ID（含当前这条）。 */
   rejected: string[];
 }
 
@@ -104,18 +106,18 @@ export interface IResolveResp {
 }
 
 export interface IAddSubscriptionResp {
-  subscription: { title: string; season: number; tmdbid?: number; total?: number; auto?: boolean };
-  /** 待审批里属于这部剧这一季的任务。 */
+  subscription: { id?: number; title: string; season: number; tmdbid?: number; total?: number; auto?: boolean; media_type?: 'tv' | 'movie' };
+  /** 审片里属于这部作品的任务。 */
   pending: string[];
 }
 
-/** 一部剧的一季：已有订阅带上 id；订阅建议只有片名、季与 tmdbid。 */
-type ShowKey = { id?: number; title: string; season: number; tmdbid: number | null };
+/** 一部剧的一季或一部电影：已有订阅带上 id；订阅建议只有片名、季与 tmdbid。 */
+type ShowKey = { id?: number; title: string; season: number; tmdbid: number | null; media_type?: 'tv' | 'movie' };
 
 export const subscriptionApi = {
   list: () => get<ISubscriptionsResp>('subscriptions'),
   resolve: (text: string) => post<IResolveResp>('subscriptions/resolve', { text }),
-  add: (item: { title: string; season?: number | null; tmdbid?: number | null; total?: number | null; auto?: boolean }) =>
+  add: (item: { title: string; season?: number | null; tmdbid?: number | null; total?: number | null; auto?: boolean; media_type?: 'tv' | 'movie' }) =>
     post<IAddSubscriptionResp>('subscriptions', item),
   addFromTask: (taskId: string) => post<IAddSubscriptionResp>(`subscriptions/from-task/${taskId}`),
   remove: (item: ShowKey) => post<{ ok: boolean }>('subscriptions/remove', item),

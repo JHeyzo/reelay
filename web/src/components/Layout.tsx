@@ -555,13 +555,15 @@ export const Layout = () => {
       />
       <Toaster
         position={pullEnabled ? 'top-center' : 'bottom-right'}
-        duration={pullEnabled ? 1800 : 3200}
+        duration={pullEnabled ? 1500 : 3200}
         closeButton={!pullEnabled}
-        offset={pullEnabled ? { top: 'calc(3.25rem + env(safe-area-inset-top))' } : { bottom: 20, right: 24 }}
-        mobileOffset={{ top: 'calc(3.25rem + env(safe-area-inset-top))', left: 16, right: 16 }}
+        offset={pullEnabled ? { top: 'calc(0.45rem + env(safe-area-inset-top))' } : { bottom: 20, right: 24 }}
+        mobileOffset={{ top: 'calc(0.45rem + env(safe-area-inset-top))', left: 12, right: 12 }}
         toastOptions={pullEnabled ? {
           classNames: {
-            toast: '!mx-auto !w-fit !max-w-[82vw] !rounded-full !px-3.5 !py-2 !text-[12px] !leading-4 !bg-popover/78 !backdrop-blur-md !ring-1 !ring-white/10 !shadow-lg',
+            toast: '!mx-auto !w-fit !max-w-[86vw] !rounded-full !px-3 !py-1.5 !text-[11.5px] !leading-4 !bg-popover/72 !backdrop-blur-md !ring-1 !ring-white/12 !shadow-md',
+            title: '!line-clamp-1 !font-medium',
+            description: '!line-clamp-1 !text-[10.5px] !leading-3.5 !text-muted-foreground',
           },
         } : undefined}
       />

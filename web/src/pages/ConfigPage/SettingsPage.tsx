@@ -1,12 +1,13 @@
-/** 设置页（方案 B · 极简总控）：顶部 4 档运行模式一键即生效 + 统一资源渠道开关总卡 + 手机原生子页流。 */
+/** 设置页（极简总控 + 4 大清晰分组）：顶部 4 档模式即点即生效 + 一级直达核心服务 + 低频高级项自动折叠。 */
 import {
-  ArrowLeft, ChartColumn, ChevronRight, FolderCog, Globe, HardDrive, Loader2, LogOut,
-  Plus, Radio, Save, ScrollText, SlidersHorizontal, Sparkles, Tv,
+  ArrowLeft, ChartColumn, ChevronDown, ChevronRight, Clapperboard, FolderCog, Globe, HardDrive,
+  Loader2, LogOut, Plus, Radio, Save, ScrollText, SlidersHorizontal, Sparkles, Tv,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { authApi } from '@/api/auth';
+import Auth115Card from '@/components/Auth115Card';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { refreshDashboard, useDashboard } from '@/hooks/useDashboard';
@@ -17,7 +18,6 @@ import { AppearanceTab } from './AppearanceTab';
 import { BasicTab } from './BasicTab';
 import { ChannelQuickRuleCard } from './ChannelQuickRuleCard';
 import { ConfigFrame } from './ConfigFrame';
-import { ConnectionsTab } from './ConnectionsTab';
 import { MediaServerCard } from './MediaServerCard';
 import {
   BtbtlaSettingsSection,
@@ -35,7 +35,7 @@ import {
 } from './presets';
 import { ProxyTab } from './ProxyTab';
 import { RecognitionTab } from './RecognitionTab';
-import { ServicesTab, SystemTab, TelegramTab } from './ServiceTabs';
+import { P115LimitsPanel, ServicesTab, SystemTab, TelegramTab } from './ServiceTabs';
 import {
   ALL_SETTINGS_ITEMS,
   DEFAULT_DESKTOP_SECTION,
@@ -60,6 +60,37 @@ function StatusDot({ tone }: { tone: 'ok' | 'warn' | 'off' }) {
         tone === 'ok' ? 'bg-success' : tone === 'warn' ? 'bg-warning' : 'bg-muted-foreground/45',
       )}
     />
+  );
+}
+
+/** 轻量折叠容器：把低频技术项与专家规则收敛起来，不抢占首屏视线。 */
+function CollapsibleSection({
+  title,
+  hint,
+  defaultOpen = false,
+  children,
+}: {
+  title: string;
+  hint?: string;
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className="rounded-2xl border border-border/80 bg-card/65">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-accent/35"
+      >
+        <div className="min-w-0">
+          <div className="text-[13px] font-medium text-foreground">{title}</div>
+          {hint ? <div className="mt-0.5 text-xs text-muted-foreground">{hint}</div> : null}
+        </div>
+        <ChevronDown className={cn('size-4 shrink-0 text-muted-foreground transition-transform', open && 'rotate-180')} />
+      </button>
+      {open ? <div className="space-y-4 border-t border-border/70 p-4">{children}</div> : null}
+    </div>
   );
 }
 
@@ -151,7 +182,7 @@ function SubSwitch<T extends string>({
   );
 }
 
-/** 高级与系统页内的运维快捷卡片（日志 / 统计 / 更新）与退出登录。 */
+/** 外观与运维页内的快捷卡片（日志 / 统计 / 更新）与退出登录。 */
 function SystemShortcutsCard({ authRequired, onLogout }: { authRequired: boolean; onLogout: () => void }) {
   const shortcuts = [
     { to: '/logs', title: '运行日志', desc: '排查转存、巡检与识别问题', icon: ScrollText },
@@ -203,9 +234,7 @@ export default function SettingsPage() {
   const isDesktop = useMediaQuery('(min-width: 1024px)');
 
   const [tgSub, setTgSub] = useState<'rules' | 'account'>('rules');
-  const [storageSub, setStorageSub] = useState<'login' | 'dirs'>('login');
   const [organizerSub, setOrganizerSub] = useState<'rename' | 'local'>('rename');
-  const [advancedSub, setAdvancedSub] = useState<'ai_proxy' | 'appearance_ops' | 'expert'>('ai_proxy');
   const [authRequired, setAuthRequired] = useState(false);
 
   useEffect(() => {
@@ -242,6 +271,18 @@ export default function SettingsPage() {
     const sections = buildPresetSections(data.config, presetId);
     const ok = await draft.applySections(sections, data.revision);
     if (ok && preset) toast.success(`已切换为「${preset.label}」并立即生效`);
+  };
+
+  /** 即时保存网页渠道专属策略卡（有其他未保存表单修改时回退草稿更新）。 */
+  const handleQuickSourcesUpdate = async (label: string, nextSources: Obj[]) => {
+    if (!data || busy) return;
+    if (dirty) {
+      update('sources', nextSources);
+      toast.info('当前页还有其他未保存改动，请点右上角「保存」一并生效');
+      return;
+    }
+    const ok = await draft.applySections({ sources: nextSources }, data.revision);
+    if (ok) toast.success(`${label}入库策略已保存并生效`);
   };
 
   /** 即时开关 BT影视（同时同步插件与站点开关）。 */
@@ -303,6 +344,8 @@ export default function SettingsPage() {
   const tgCount = countTelegramChannels(config);
   const btRule = getChannelRule(config, 'btbtla');
   const yyRule = getChannelRule(config, 'yysub');
+  const mediaServerBadge = data ? getSectionStatus('media_server', config, data.secrets, p115Conn) : null;
+  const aiProxyBadge = data ? getSectionStatus('ai_proxy', config, data.secrets, p115Conn) : null;
 
   const renderActiveSection = (sectionId: SettingsSectionId) => {
     if (!data) return null;
@@ -334,15 +377,10 @@ export default function SettingsPage() {
               channelKey="btbtla"
               channelLabel="BT影视"
               config={config}
-              onUpdateSources={(next) => update('sources', next)}
+              busy={busy}
+              onUpdateSources={(next) => void handleQuickSourcesUpdate('BT影视', next)}
             />
-            <BtbtlaSettingsSection
-              config={config}
-              saved={data.config}
-              update={update}
-              hasBtRule
-              onCreateBtRule={() => undefined}
-            />
+            <BtbtlaSettingsSection config={config} saved={data.config} update={update} />
           </div>
         );
 
@@ -353,14 +391,13 @@ export default function SettingsPage() {
               channelKey="yysub"
               channelLabel="YYSUB"
               config={config}
-              onUpdateSources={(next) => update('sources', next)}
+              busy={busy}
+              onUpdateSources={(next) => void handleQuickSourcesUpdate('YYSUB', next)}
             />
             <YysubTab
               config={config}
               saved={data.config}
               setField={setField}
-              update={update}
-              onGoRules={() => { setTgSub('rules'); selectSection('channel_tg'); }}
               {...secretProps}
               pendingSecrets={draft.pendingSecrets}
               setPendingSecret={draft.setPendingSecret}
@@ -371,18 +408,25 @@ export default function SettingsPage() {
       case 'storage_115':
         return (
           <div className="space-y-4">
-            <SubSwitch
-              value={storageSub}
-              onChange={setStorageSub}
-              options={[
-                { value: 'login', label: '扫码登录与限速' },
-                { value: 'dirs', label: '保存目录与默认规则' },
-              ]}
+            <Auth115Card />
+            <BasicTab
+              mode="dirs_only"
+              config={config}
+              catalog={catalog}
+              update={update}
+              setField={setField}
+              dirNames={draft.dirNames}
+              rememberDir={draft.rememberDir}
+              dirty={draft.dirty}
+              applySections={draft.applySections}
             />
-            {storageSub === 'login' ? (
-              <ConnectionsTab connections={data.connections} config={config} setField={setField} />
-            ) : (
+            <CollapsibleSection
+              title="高级设置：115 限速、默认规则与消息转发"
+              hint="平时使用首页 4 档模式即可，仅需精细微调限速或转发时展开"
+            >
+              <P115LimitsPanel config={config} setField={setField} />
               <BasicTab
+                mode="advanced_only"
                 config={config}
                 catalog={catalog}
                 update={update}
@@ -392,7 +436,7 @@ export default function SettingsPage() {
                 dirty={draft.dirty}
                 applySections={draft.applySections}
               />
-            )}
+            </CollapsibleSection>
           </div>
         );
 
@@ -415,58 +459,58 @@ export default function SettingsPage() {
           </div>
         );
 
-      case 'advanced_system':
+      case 'media_server':
+        return (
+          <MediaServerCard
+            config={config}
+            saved={data.config}
+            setField={setField}
+            {...secretProps}
+            pendingSecrets={draft.pendingSecrets}
+            setPendingSecret={draft.setPendingSecret}
+          />
+        );
+
+      case 'ai_proxy':
         return (
           <div className="space-y-5">
-            <SubSwitch
-              value={advancedSub}
-              onChange={setAdvancedSub}
-              options={[
-                { value: 'ai_proxy', label: '观看记录 / AI 与代理' },
-                { value: 'appearance_ops', label: '外观、日志与安全' },
-                { value: 'expert', label: '专家规则微调' },
-              ]}
+            <ServicesTab
+              config={config}
+              saved={data.config}
+              setField={setField}
+              {...secretProps}
+              pendingSecrets={draft.pendingSecrets}
+              setPendingSecret={draft.setPendingSecret}
             />
+            <ProxyTab
+              config={config}
+              saved={data.config}
+              setField={setField}
+              {...secretProps}
+              pendingSecrets={draft.pendingSecrets}
+              setPendingSecret={draft.setPendingSecret}
+            />
+          </div>
+        );
 
-            {advancedSub === 'ai_proxy' ? (
-              <div className="space-y-5">
-                <MediaServerCard
-                  config={config}
-                  saved={data.config}
-                  setField={setField}
-                  {...secretProps}
-                  pendingSecrets={draft.pendingSecrets}
-                  setPendingSecret={draft.setPendingSecret}
-                />
-                <ServicesTab
-                  config={config}
-                  saved={data.config}
-                  setField={setField}
-                  {...secretProps}
-                  pendingSecrets={draft.pendingSecrets}
-                  setPendingSecret={draft.setPendingSecret}
-                />
-                <ProxyTab
-                  config={config}
-                  saved={data.config}
-                  setField={setField}
-                  {...secretProps}
-                  pendingSecrets={draft.pendingSecrets}
-                  setPendingSecret={draft.setPendingSecret}
-                />
-              </div>
-            ) : advancedSub === 'appearance_ops' ? (
-              <div className="space-y-5">
-                <AppearanceTab />
-                <SystemShortcutsCard authRequired={authRequired} onLogout={() => void handleLogout()} />
-                <SystemTab config={config} setField={setField} {...secretProps} />
-              </div>
-            ) : (
-              <div className="space-y-5">
-                <RecognitionTab config={config} setField={setField} />
-                <MorePluginsSection catalog={catalog} config={config} update={update} />
-              </div>
-            )}
+      case 'appearance_system':
+        return (
+          <div className="space-y-4">
+            <AppearanceTab />
+            <SystemShortcutsCard authRequired={authRequired} onLogout={() => void handleLogout()} />
+            <CollapsibleSection
+              title="安全密码、MCP 与系统参数"
+              hint="登录访问密码、外部 MCP 接入及日志级别"
+            >
+              <SystemTab config={config} setField={setField} {...secretProps} />
+            </CollapsibleSection>
+            <CollapsibleSection
+              title="专家识别规则与更多扩展插件"
+              hint="清晰度打分权重、识别置信度阈值与日报等辅助扩展"
+            >
+              <RecognitionTab config={config} setField={setField} />
+              <MorePluginsSection catalog={catalog} config={config} update={update} />
+            </CollapsibleSection>
           </div>
         );
 
@@ -489,7 +533,7 @@ export default function SettingsPage() {
     >
       {data ? (
         <>
-          {/* ========== 移动端（< lg）：方案 B 极简总控首页 ↔ 子页 ========== */}
+          {/* ========== 移动端（< lg）：极简总控首页 ↔ 清晰子页 ========== */}
           {!isDesktop ? (
             activeSection && activeMeta ? (
               <div className="space-y-4">
@@ -532,7 +576,6 @@ export default function SettingsPage() {
                 <section>
                   <div className="mb-1.5 px-1 text-[11.5px] font-medium text-muted-foreground">全部资源渠道</div>
                   <div className="divide-y divide-border/70 overflow-hidden rounded-2xl border border-border/80 bg-card/85">
-                    {/* Telegram 频道 */}
                     <button
                       type="button"
                       onClick={() => selectSection('channel_tg')}
@@ -553,7 +596,6 @@ export default function SettingsPage() {
                       </span>
                     </button>
 
-                    {/* BT影视 (btbtla) */}
                     <div className="flex items-center gap-3 px-3.5 py-3">
                       <button
                         type="button"
@@ -580,7 +622,6 @@ export default function SettingsPage() {
                       />
                     </div>
 
-                    {/* YYSUB 字幕组 */}
                     <div className="flex items-center gap-3 px-3.5 py-3">
                       <button
                         type="button"
@@ -607,7 +648,6 @@ export default function SettingsPage() {
                       />
                     </div>
 
-                    {/* + 接入新频道 */}
                     <button
                       type="button"
                       onClick={() => { setTgSub('rules'); selectSection('channel_tg'); }}
@@ -666,20 +706,73 @@ export default function SettingsPage() {
                   </div>
                 </section>
 
-                {/* 4. 高级与系统 */}
+                {/* 4. 外部服务（独立拎出，不再埋在高级菜单里） */}
                 <section>
+                  <div className="mb-1.5 px-1 text-[11.5px] font-medium text-muted-foreground">外部服务</div>
+                  <div className="divide-y divide-border/70 overflow-hidden rounded-2xl border border-border/80 bg-card/85">
+                    <button
+                      type="button"
+                      onClick={() => selectSection('media_server')}
+                      className="press flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors hover:bg-accent/40"
+                    >
+                      <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/12 text-primary-ink">
+                        <Clapperboard className="size-4" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13.5px] font-medium text-foreground">媒体服务器</div>
+                        <div className="mt-0.5 truncate text-xs text-muted-foreground">Jellyfin / Emby 观看记录与自动清理</div>
+                      </div>
+                      <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                        {mediaServerBadge ? (
+                          <>
+                            <StatusDot tone={mediaServerBadge.tone} />
+                            <span>{mediaServerBadge.label}</span>
+                          </>
+                        ) : null}
+                        <ChevronRight className="size-4 text-faint" />
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => selectSection('ai_proxy')}
+                      className="press flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors hover:bg-accent/40"
+                    >
+                      <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/12 text-primary-ink">
+                        <Sparkles className="size-4" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13.5px] font-medium text-foreground">AI / TMDB 与代理</div>
+                        <div className="mt-0.5 truncate text-xs text-muted-foreground">大模型识别、TMDB 元数据与网络代理</div>
+                      </div>
+                      <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                        {aiProxyBadge ? (
+                          <>
+                            <StatusDot tone={aiProxyBadge.tone} />
+                            <span>{aiProxyBadge.label}</span>
+                          </>
+                        ) : null}
+                        <ChevronRight className="size-4 text-faint" />
+                      </span>
+                    </button>
+                  </div>
+                </section>
+
+                {/* 5. 外观与运维 */}
+                <section>
+                  <div className="mb-1.5 px-1 text-[11.5px] font-medium text-muted-foreground">外观与运维</div>
                   <div className="overflow-hidden rounded-2xl border border-border/80 bg-card/85">
                     <button
                       type="button"
-                      onClick={() => selectSection('advanced_system')}
+                      onClick={() => selectSection('appearance_system')}
                       className="press flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors hover:bg-accent/40"
                     >
                       <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/12 text-primary-ink">
                         <SlidersHorizontal className="size-4" />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="text-[13.5px] font-medium text-foreground">高级与系统</div>
-                        <div className="mt-0.5 truncate text-xs text-muted-foreground">Jellyfin 观看记录、AI / 代理、外观与日志更新</div>
+                        <div className="text-[13.5px] font-medium text-foreground">外观、日志与系统</div>
+                        <div className="mt-0.5 truncate text-xs text-muted-foreground">主题切换、运行日志、更新与专家参数</div>
                       </div>
                       <ChevronRight className="size-4 shrink-0 text-faint" />
                     </button>
@@ -688,7 +781,7 @@ export default function SettingsPage() {
               </div>
             )
           ) : (
-            /* ========== 桌面端（lg+）：顶部 4 档总控 + 左精简 6 项导航 + 右配置内容 ========== */
+            /* ========== 桌面端（lg+）：顶部 4 档总控 + 左 4 分组导航 + 右配置内容 ========== */
             <div className="space-y-5">
               <PresetModeCard
                 config={config}
@@ -729,7 +822,7 @@ export default function SettingsPage() {
                                 ) : status ? (
                                   <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-faint">
                                     <StatusDot tone={status.tone} />
-                                    <span className="max-w-[76px] truncate">{status.label}</span>
+                                    <span className="max-w-[84px] truncate">{status.label}</span>
                                   </span>
                                 ) : null}
                               </button>

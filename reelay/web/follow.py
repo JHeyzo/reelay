@@ -12,6 +12,7 @@ class SubscriptionPayload(BaseModel):
     tmdbid: int | None = None
     total: int | None = None
     auto: bool = True
+    media_type: str | None = None
 
 
 class TextPayload(BaseModel):

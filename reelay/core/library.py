@@ -91,6 +91,8 @@ def group_library(snapshots: list[dict], replaced: set[str] = frozenset()) -> li
         group = groups.setdefault(group_key, {
             "title": p["title"], "aliases": [p["title"]], "year": year, "media_type": p.get("media_type"),
             "tmdb_kind": kind, "tmdbid": raw.get("tmdbid"),
+            "original_title": None, "season_totals": {}, "total_episodes": None,
+            "collection_id": None, "collection_name": None,
             "genre_ids": set(), "origin_country": set(), "best_rank": 0, "release": set(), "seasons": {},
             "save_dir_alias": snap.get("save_dir_alias"), "poster_path": None, "backdrop_path": None, "rating": None,
             "overview": None, "tasks": 0, "file_count": 0,
@@ -139,8 +141,14 @@ def group_library(snapshots: list[dict], replaced: set[str] = frozenset()) -> li
             group["release"].update(kept_rel if (kept_rel or force_confirmed) else release.describe(p.get("release")))
         else:
             group["release"].update(release.describe(p.get("release")))
-        for field in ("poster_path", "backdrop_path", "rating", "overview"):
+        for field in ("poster_path", "backdrop_path", "rating", "overview", "original_title", "collection_id", "collection_name"):
             group[field] = group[field] or raw.get(field)
+        if isinstance(raw.get("season_totals"), dict):
+            for sk, sv in raw["season_totals"].items():
+                if type(sv) is int and sv > 0:
+                    group["season_totals"][str(sk)] = max(group["season_totals"].get(str(sk), 0), sv)
+        if type(raw.get("total_episodes")) is int and raw["total_episodes"] > 0:
+            group["total_episodes"] = max(group["total_episodes"] or 0, raw["total_episodes"])
         group["tasks"] += 1
         group["file_count"] += len(kept) or 1
         sizes = [f.get("size") for f in kept]
@@ -261,6 +269,7 @@ def _aggregate_items(
     local_bytes = 0
     updated_at = 0.0
     title = first["title"]
+    original_title = first.get("original_title")
     year = first.get("year")
     tmdbid = first.get("tmdbid")
     media_type = first.get("media_type")
@@ -270,6 +279,10 @@ def _aggregate_items(
     rating = None
     rating_source = None
     overview = None
+    season_totals: dict[str, int] = {}
+    total_episodes: int | None = None
+    collection_id = None
+    collection_name = None
     storage_kinds: set[str] = set()
 
     for idx, it in enumerate(items):
@@ -286,8 +299,17 @@ def _aggregate_items(
             media_type = "anime"
         if not save_dir_alias and it.get("save_dir_alias"):
             save_dir_alias = it["save_dir_alias"]
+        original_title = original_title or it.get("original_title")
         poster_path = poster_path or it.get("poster_path")
         backdrop_path = backdrop_path or it.get("backdrop_path")
+        collection_id = collection_id or it.get("collection_id")
+        collection_name = collection_name or it.get("collection_name")
+        if isinstance(it.get("season_totals"), dict):
+            for sk, sv in it["season_totals"].items():
+                if type(sv) is int and sv > 0:
+                    season_totals[str(sk)] = max(season_totals.get(str(sk), 0), sv)
+        if type(it.get("total_episodes")) is int and it["total_episodes"] > 0:
+            total_episodes = max(total_episodes or 0, it["total_episodes"])
         if rating is None and it.get("rating") is not None:
             rating = it["rating"]
             rating_source = it.get("rating_source") or ("tmdb" if is_reelay else "nfo")
@@ -335,6 +357,7 @@ def _aggregate_items(
                      "tv" if (seasons or media_type in ("tv", "anime")) else "movie")
     return {
         "title": title,
+        "original_title": original_title,
         "aliases": aliases,
         "year": year,
         "media_type": media_type,
@@ -346,6 +369,10 @@ def _aggregate_items(
         "resolution": RESOLUTION_LABELS.get(best_rank),
         "release": sorted(release_tags),
         "seasons": {str(s): sorted(eps) for s, eps in sorted(seasons.items())},
+        "season_totals": season_totals,
+        "total_episodes": total_episodes,
+        "collection_id": collection_id,
+        "collection_name": collection_name,
         "episodes": sorted({ep for _, ep in pairs}),
         "episode_pairs": multi_season(pairs),
         "save_dir_alias": save_dir_alias,

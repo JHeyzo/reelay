@@ -5,13 +5,32 @@ import asyncio
 import time
 from typing import Any
 
-from .. import cooldown, library, media, release, runtime, tmdb
+from .. import cooldown, library, media, release, rules, runtime, tmdb
 from .base import ConflictError, NotFoundError, ServiceBase
 
 # 管理台媒体库页每部作品需要的字段
-_WEB_FIELDS = ("title", "media_type", "tmdb_kind", "year", "tmdbid", "episodes", "episode_pairs", "tasks", "bytes",
-               "poster_path", "backdrop_path", "rating", "rating_source", "overview", "save_dir_alias", "files",
-               "updated_at", "resolution", "release", "origin_country", "genre_ids", "source", "storage_kind")
+_WEB_FIELDS = ("title", "original_title", "media_type", "tmdb_kind", "year", "tmdbid", "episodes", "episode_pairs",
+               "season_totals", "total_episodes", "collection_id", "collection_name",
+               "tasks", "bytes", "poster_path", "backdrop_path", "rating", "rating_source", "overview",
+               "save_dir_alias", "files", "updated_at", "resolution", "release", "origin_country",
+               "genre_ids", "genres", "source", "storage_kind")
+
+_TV_META_STATE = ("library", "tv_meta")
+_MOVIE_META_STATE = ("library", "movie_meta")
+
+
+def _clean_genres(genre_ids: list[int] | set[int] | None) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for gid in genre_ids or ():
+        name = rules.GENRES.get(int(gid))
+        if not name:
+            continue
+        clean = name.replace("（剧集）", "").replace("（电影）", "").strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            out.append(clean)
+    return out
 
 
 def _file_season(snap: dict, file_rec: dict) -> int | None:
@@ -52,6 +71,65 @@ class CatalogMixin(ServiceBase):
         return library.merge_library_groups(reelay_groups, external_groups,
                                             query=query, media_type=media_type, source=source)
 
+    def _enrich_group_display(
+        self,
+        group: dict[str, Any],
+        *,
+        tv_meta: dict[str, Any],
+        movie_meta: dict[str, Any],
+        sub_totals: dict[tuple[int, int], int],
+    ) -> dict[str, Any]:
+        out = {key: group.get(key) for key in _WEB_FIELDS}
+        tmdbid = group.get("tmdbid")
+        is_movie = group.get("media_type") == "movie" or group.get("tmdb_kind") == "movie"
+        gids = list(group.get("genre_ids") or [])
+        season_totals: dict[str, int] = dict(group.get("season_totals") or {})
+        total_episodes = group.get("total_episodes")
+
+        if tmdbid:
+            tid_key = str(int(tmdbid))
+            if is_movie:
+                cached = movie_meta.get(tid_key)
+                if isinstance(cached, dict):
+                    if not gids and cached.get("genre_ids"):
+                        gids = list(cached["genre_ids"])
+                    col = cached.get("collection")
+                    if isinstance(col, dict) and col.get("id"):
+                        out["collection_id"] = out["collection_id"] or col["id"]
+                        out["collection_name"] = out["collection_name"] or col.get("name")
+            else:
+                cached = tv_meta.get(tid_key)
+                if isinstance(cached, dict):
+                    if not gids and cached.get("genre_ids"):
+                        gids = list(cached["genre_ids"])
+                    for sk, sv in (cached.get("season_totals") or {}).items():
+                        if type(sv) is int and sv > 0:
+                            season_totals.setdefault(str(sk), sv)
+                    if not total_episodes and type(cached.get("total_episodes")) is int:
+                        total_episodes = cached["total_episodes"]
+                # 同时合并追剧表里已有的单季总集数
+                for (sub_tid, sub_season), sub_total in sub_totals.items():
+                    if sub_tid == int(tmdbid) and sub_total > 0:
+                        season_totals.setdefault(str(sub_season), sub_total)
+
+        if not is_movie and season_totals:
+            owned_seasons = sorted({
+                int(s) for s in (group.get("seasons") or {}).keys()
+                if str(s).isdigit() and int(s) > 0
+            })
+            if len(owned_seasons) == 1 and str(owned_seasons[0]) in season_totals:
+                total_episodes = season_totals[str(owned_seasons[0])]
+            elif owned_seasons and all(str(s) in season_totals for s in owned_seasons):
+                total_episodes = sum(season_totals[str(s)] for s in owned_seasons)
+            elif not total_episodes:
+                total_episodes = sum(v for v in season_totals.values() if type(v) is int and v > 0) or None
+
+        out["genre_ids"] = gids
+        out["genres"] = _clean_genres(gids)
+        out["season_totals"] = season_totals
+        out["total_episodes"] = total_episodes if not is_movie else None
+        return out
+
     def library(self, *, query: str | None = None, media_type: str | None = None, sort: str = "recent",
                 source: str | None = None, limit: int | None = None, offset: int = 0) -> dict[str, Any]:
         """管理台媒体库：每部作品的季集、体积、海报与整理后的文件。
@@ -86,10 +164,130 @@ class CatalogMixin(ServiceBase):
             found = sorted(found, key=lambda group: -group["bytes"])
         tail = found[max(0, offset):]
         page = tail[:limit] if limit is not None else tail
-        return {"groups": [{key: group.get(key) for key in _WEB_FIELDS} for group in page],
-                "total_groups": len(found), "total_done": sum(group["tasks"] for group in found),
-                "estimated_gb": round(sum(group["bytes"] for group in found) / 1024 ** 3, 2),
-                "has_local": bool(external_groups), "source_counts": source_counts}
+        tv_meta = self.store.state_get(*_TV_META_STATE, {}) or {}
+        movie_meta = self.store.state_get(*_MOVIE_META_STATE, {}) or {}
+        sub_totals = {
+            (int(s["tmdbid"]), int(s["season"])): int(s["total"])
+            for s in self.store.subscriptions()
+            if s.get("media_type") != "movie" and s.get("tmdbid") and s.get("total")
+        }
+        return {
+            "groups": [
+                self._enrich_group_display(group, tv_meta=tv_meta, movie_meta=movie_meta, sub_totals=sub_totals)
+                for group in page
+            ],
+            "total_groups": len(found),
+            "total_done": sum(group["tasks"] for group in found),
+            "estimated_gb": round(sum(group["bytes"] for group in found) / 1024 ** 3, 2),
+            "has_local": bool(external_groups),
+            "source_counts": source_counts,
+        }
+
+    async def library_work_meta(self, *, tmdbid: int, media_type: str = "tv") -> dict[str, Any]:
+        """按需补拉单部影库作品的 TMDB 元数据（剧集总集数与类型、电影同系列合集与追更状态），并持久化缓存。"""
+        is_movie = media_type == "movie"
+        cfg = self.get_config()
+        language = str((cfg.get("tmdb") or {}).get("language") or "zh-CN")
+        timeout = float((cfg.get("tmdb") or {}).get("timeout") or 10)
+        tid_key = str(int(tmdbid))
+
+        if not is_movie:
+            cache = dict(self.store.state_get(*_TV_META_STATE, {}) or {})
+            entry = cache.get(tid_key)
+            if not isinstance(entry, dict) and tmdb.api_key():
+                try:
+                    with self.pipeline.scope(cfg):
+                        details = await asyncio.to_thread(tmdb.tv_details, int(tmdbid), language=language, timeout=timeout)
+                    season_totals = {
+                        str(s["season"]): int(s["episodes"])
+                        for s in details.get("seasons") or []
+                        if type(s.get("season")) is int and s["season"] > 0
+                        and type(s.get("episodes")) is int and s["episodes"] > 0
+                    }
+                    entry = {
+                        "genre_ids": list(details.get("genre_ids") or []),
+                        "season_totals": season_totals,
+                        "total_episodes": sum(season_totals.values()) or None,
+                        "status": details.get("status"),
+                        "fetched_at": int(time.time()),
+                    }
+                    cache[tid_key] = entry
+                    self.store.state_set(*_TV_META_STATE, cache)
+                except Exception:  # noqa: BLE001 - TMDB 偶发超时时温和降级
+                    entry = {}
+            entry = entry if isinstance(entry, dict) else {}
+            gids = list(entry.get("genre_ids") or [])
+            return {
+                "tmdbid": int(tmdbid),
+                "media_type": "tv",
+                "genre_ids": gids,
+                "genres": _clean_genres(gids),
+                "season_totals": entry.get("season_totals") or {},
+                "total_episodes": entry.get("total_episodes"),
+                "status": entry.get("status"),
+            }
+
+        cache = dict(self.store.state_get(*_MOVIE_META_STATE, {}) or {})
+        entry = cache.get(tid_key)
+        stale = not isinstance(entry, dict) or (time.time() - float(entry.get("fetched_at") or 0) > 7 * 86400)
+        if stale and tmdb.api_key():
+            try:
+                with self.pipeline.scope(cfg):
+                    info = await asyncio.to_thread(tmdb.movie_collection, int(tmdbid), language=language, timeout=timeout)
+                entry = {
+                    "genre_ids": list(info.get("genre_ids") or []),
+                    "collection": info.get("collection"),
+                    "fetched_at": int(time.time()),
+                }
+                cache[tid_key] = entry
+                self.store.state_set(*_MOVIE_META_STATE, cache)
+            except Exception:  # noqa: BLE001 - TMDB 不可用时保留旧缓存或降级
+                entry = entry if isinstance(entry, dict) else {}
+        entry = entry if isinstance(entry, dict) else {}
+        gids = list(entry.get("genre_ids") or [])
+        collection = entry.get("collection")
+        enriched_collection = None
+        if isinstance(collection, dict) and collection.get("parts"):
+            all_movies = self._groups(media_type="movie")
+            lib_tmdb_ids = {int(g["tmdbid"]) for g in all_movies if g.get("tmdbid")}
+            lib_titles = {tmdb.normalize(g["title"]) for g in all_movies if g.get("title")}
+            subs = [s for s in self.store.subscriptions() if s.get("media_type") == "movie" and not s.get("finished")]
+            sub_by_tmdb = {int(s["tmdbid"]): s["id"] for s in subs if s.get("tmdbid")}
+            sub_by_title = {tmdb.normalize(s["title"]): s["id"] for s in subs if s.get("title")}
+            today = time.strftime("%Y-%m-%d")
+            parts = []
+            owned_count = 0
+            for part in collection["parts"]:
+                ptid = int(part["tmdbid"])
+                norm = tmdb.normalize(part.get("title") or "")
+                in_lib = ptid in lib_tmdb_ids or (bool(norm) and norm in lib_titles)
+                if in_lib:
+                    owned_count += 1
+                sub_id = sub_by_tmdb.get(ptid) or (sub_by_title.get(norm) if norm else None)
+                rel = str(part.get("release_date") or "")
+                upcoming = (not rel) or (rel > today)
+                parts.append({
+                    **part,
+                    "in_library": in_lib,
+                    "is_current": ptid == int(tmdbid),
+                    "subscribed": sub_id is not None,
+                    "subscription_id": sub_id,
+                    "upcoming": upcoming,
+                })
+            enriched_collection = {
+                "id": collection.get("id"),
+                "name": collection.get("name") or "",
+                "owned_count": owned_count,
+                "total_count": len(parts),
+                "parts": parts,
+            }
+        return {
+            "tmdbid": int(tmdbid),
+            "media_type": "movie",
+            "genre_ids": gids,
+            "genres": _clean_genres(gids),
+            "collection": enriched_collection,
+        }
 
     async def delete_library_work(
         self,

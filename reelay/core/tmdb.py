@@ -185,10 +185,72 @@ def details(kind: str, tmdb_id: int, *, language: str, timeout: float) -> dict:
         cast = sorted((c for c in (data.get("credits") or {}).get("cast") or [] if isinstance(c, dict) and c.get("name")),
                       key=lambda c: c.get("order", 99))
         rating = data.get("vote_average")
-        return {"languages": [LANGUAGES.get(code, code) for code in dict.fromkeys(filter(None, codes))][:3],
-                "cast": [c["name"] for c in cast[:5]],
-                "rating": round(float(rating), 1) if type(rating) in (int, float) and rating > 0 else None}
+        out: dict[str, Any] = {
+            "languages": [LANGUAGES.get(code, code) for code in dict.fromkeys(filter(None, codes))][:3],
+            "cast": [c["name"] for c in cast[:5]],
+            "rating": round(float(rating), 1) if type(rating) in (int, float) and rating > 0 else None,
+        }
+        if kind == "tv":
+            season_totals = {
+                str(s["season_number"]): int(s["episode_count"])
+                for s in data.get("seasons") or []
+                if isinstance(s, dict)
+                and type(s.get("season_number")) is int and s["season_number"] > 0
+                and type(s.get("episode_count")) is int and s["episode_count"] > 0
+            }
+            if season_totals:
+                out["season_totals"] = season_totals
+            total_eps = data.get("number_of_episodes")
+            if type(total_eps) is int and total_eps > 0:
+                out["total_episodes"] = total_eps
+        elif kind == "movie":
+            col = data.get("belongs_to_collection")
+            if isinstance(col, dict) and type(col.get("id")) is int:
+                out["collection_id"] = int(col["id"])
+                if col.get("name"):
+                    out["collection_name"] = str(col["name"])
+        return out
     return _cached(("details", kind, int(tmdb_id), language), load)
+
+
+def movie_collection(movie_id: int, *, language: str, timeout: float) -> dict[str, Any]:
+    """查询电影的题材与所属 TMDB 系列合集（belongs_to_collection），返回按上映日期排序的全系列影片列表。"""
+    def load():
+        data = _request(f"/movie/{int(movie_id)}", {"language": language}, timeout=timeout)
+        genre_ids = [g["id"] for g in data.get("genres") or [] if isinstance(g, dict) and type(g.get("id")) is int]
+        col = data.get("belongs_to_collection")
+        if not isinstance(col, dict) or type(col.get("id")) is not int:
+            return {"genre_ids": genre_ids, "collection": None}
+        col_id = int(col["id"])
+        col_data = _request(f"/collection/{col_id}", {"language": language}, timeout=timeout)
+        parts = []
+        for item in col_data.get("parts") or []:
+            if not isinstance(item, dict) or type(item.get("id")) is not int:
+                continue
+            rating = item.get("vote_average")
+            parts.append({
+                "tmdbid": int(item["id"]),
+                "title": str(item.get("title") or item.get("original_title") or "").strip(),
+                "original_title": str(item.get("original_title") or "").strip(),
+                "release_date": str(item.get("release_date") or "").strip(),
+                "year": candidate_year(item),
+                "poster_path": item.get("poster_path"),
+                "rating": round(float(rating), 1) if type(rating) in (int, float) and rating > 0 else None,
+                "overview": str(item.get("overview") or "").strip()[:240],
+            })
+        # 按上映日期从早到晚排序，未定档的排在最后
+        parts.sort(key=lambda x: (x["release_date"] == "", x["release_date"], x["tmdbid"]))
+        return {
+            "genre_ids": genre_ids,
+            "collection": {
+                "id": col_id,
+                "name": str(col_data.get("name") or col.get("name") or "").strip(),
+                "poster_path": col_data.get("poster_path") or col.get("poster_path"),
+                "backdrop_path": col_data.get("backdrop_path") or col.get("backdrop_path"),
+                "parts": parts,
+            },
+        }
+    return _cached(("movie_collection", int(movie_id), language), load)
 
 
 def tv_details(tv_id: int, *, language: str, timeout: float) -> dict:

@@ -56,9 +56,32 @@ class FollowMixin(ServiceBase):
         )
         remembered_genres = self.store.state_get(*GENRES, {}) or {}
         watched_map = self.store.state_get(*subscriptions.WATCHED, {}) or {}
+        movie_subs = [item for item in subs if item.get("media_type") == "movie"]
+        movie_lib_tmdb: set[int] = set()
+        movie_lib_titles: set[str] = set()
+        if movie_subs:
+            for g in self._groups(media_type="movie"):
+                if g.get("tmdbid"):
+                    movie_lib_tmdb.add(int(g["tmdbid"]))
+                if g.get("title"):
+                    movie_lib_titles.add(tmdb.normalize(g["title"]))
+        today = time.strftime("%Y-%m-%d")
         items = []
         for item in subs:
             tmdb_info = meta["by_tmdbid"].get(int(item["tmdbid"])) if item["tmdbid"] else None
+            if item.get("media_type") == "movie":
+                norm = tmdb.normalize(item["title"])
+                landed = (bool(item["tmdbid"]) and int(item["tmdbid"]) in movie_lib_tmdb) or (norm in movie_lib_titles)
+                finished = item.get("finished")
+                if landed and not finished:
+                    finished = {"date": today, "episodes": 1}
+                    self.store.set_subscription_finished(item["id"], finished)
+                artwork = {"poster_path": tmdb_info["poster_path"] if tmdb_info else None,
+                           "backdrop_path": tmdb_info["backdrop_path"] if tmdb_info else None}
+                items.append({**item, "finished": finished, "have": [1] if landed else [], "missing": [],
+                              "aired": None, "watched": watched_map.get(subscriptions.key(item)),
+                              "category": "电影", **artwork})
+                continue
             titles = {item["title"], *(tmdb_info["titles"] if tmdb_info else ())}
             have = sorted(works.episodes(stored, works.identity(item["title"], tmdbid=item["tmdbid"]), item["season"]))
             entry = next((report[f"{title}|S{item['season']:02d}"] for title in titles
@@ -92,7 +115,7 @@ class FollowMixin(ServiceBase):
         if isinstance(item, dict) and type(item.get("id")) is int:
             found = next((s for s in subs if s["id"] == item["id"]), None)
         else:
-            entry = subscriptions.normalize({key: item.get(key) for key in ("title", "season", "tmdbid")}
+            entry = subscriptions.normalize({key: item.get(key) for key in ("title", "season", "tmdbid", "media_type")}
                                             if isinstance(item, dict) else item)
             found = next((s for s in subs if subscriptions.key(s) == subscriptions.key(entry)), None)
         if not found:
@@ -210,12 +233,15 @@ class FollowMixin(ServiceBase):
         return {"query": query, "candidates": candidates, "tmdb": bool(tmdb.api_key())}
 
     async def add_subscription(self, item: dict[str, Any]) -> dict[str, Any]:
-        """新增订阅；同时返回待审批里属于这部剧这一季的任务，供用户一并批准。"""
+        """新增订阅（剧集某季或电影续集）；同时返回待审批里匹配的同作品任务，供用户一并批准。"""
         entry = subscriptions.normalize(item)
         record = self.store.add_subscription(subscriptions.key(entry), entry)
         if record is None:
+            if entry["media_type"] == "movie":
+                raise ConflictError(f"已经追更过电影《{entry['title']}》")
             raise ConflictError(f"已经订阅过《{entry['title']}》第 {entry['season']} 季")
-        await self._remember_genres(record)
+        if entry["media_type"] != "movie":
+            await self._remember_genres(record)
         pending = [ctx.task_id for _, ctx in self.store.list_task_contexts([TaskState.PENDING_APPROVAL], 1000)
                    if subscriptions.match(
                        [record], ctx.parsed, ctx.meta.get("tmdb", {}), seasons=subscriptions.seasons_of(ctx),

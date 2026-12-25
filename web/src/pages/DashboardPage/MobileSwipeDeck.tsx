@@ -1,5 +1,5 @@
 import {
-  Ban, Check, ChevronLeft, ChevronRight, Copy, FolderInput, Inbox, Loader2, MoreHorizontal, Search, ShieldCheck, Sparkles, Star, Trash2, X,
+  Ban, Check, ChevronLeft, ChevronRight, Copy, FolderInput, Inbox, Loader2, Search, ShieldCheck, Sparkles, Star, Trash2, X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -292,14 +292,6 @@ export function MobileSwipeDeck({
               <Ban className="size-3.5" />
             </button>
           ) : null}
-          <button
-            type="button"
-            onClick={() => onOpenDetail(item.task_id)}
-            aria-label="更多操作与详情"
-            className="press grid size-8 place-items-center rounded-full border border-border/80 bg-card/80 text-muted-foreground hover:text-foreground"
-          >
-            <MoreHorizontal className="size-4" />
-          </button>
         </div>
       </div>
 

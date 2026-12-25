@@ -1,6 +1,6 @@
-/** 设置页精简导航配置（方案 B：极简总控 + 统一渠道 + 6 大核心子页，完整兼容全部旧版 URL 参数）。 */
+/** 设置页精简导航配置：极简总控 + 4 大清晰分组，完整兼容全部旧版 URL 参数。 */
 import {
-  FolderCog, Globe, HardDrive, Radio, SlidersHorizontal, Tv,
+  Clapperboard, FolderCog, Globe, HardDrive, Radio, SlidersHorizontal, Sparkles, Tv,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { ISecretStatus } from '@/lib/types';
@@ -13,7 +13,9 @@ export type SettingsSectionId =
   | 'channel_yysub'
   | 'storage_115'
   | 'organizer'
-  | 'advanced_system';
+  | 'media_server'
+  | 'ai_proxy'
+  | 'appearance_system';
 
 export interface SettingsNavItem {
   id: SettingsSectionId;
@@ -24,7 +26,7 @@ export interface SettingsNavItem {
 }
 
 export interface SettingsNavGroup {
-  id: 'channels' | 'storage' | 'system';
+  id: 'channels' | 'storage' | 'external' | 'system';
   title: string;
   items: SettingsNavItem[];
 }
@@ -44,14 +46,14 @@ export const SETTINGS_GROUPS: SettingsNavGroup[] = [
       {
         id: 'channel_bt',
         label: 'BT影视 (btbtla)',
-        subtitle: '免登录定时抓磁力、画质优选与保存目录',
+        subtitle: '免登录定时抓磁力与清晰度优选',
         icon: Globe,
         dirtyPaths: ['plugins.web_sources', 'sources'],
       },
       {
         id: 'channel_yysub',
         label: 'YYSUB 字幕组',
-        subtitle: 'Cookie 巡检更新、画质偏好与保存目录',
+        subtitle: 'Cookie 巡检更新与清晰度偏好',
         icon: Tv,
         dirtyPaths: ['yysub', 'sources'],
       },
@@ -64,9 +66,9 @@ export const SETTINGS_GROUPS: SettingsNavGroup[] = [
       {
         id: 'storage_115',
         label: '115 网盘',
-        subtitle: '扫码登录、保存目录映射与请求限速',
+        subtitle: '扫码登录、保存目录与限速',
         icon: HardDrive,
-        dirtyPaths: ['save_dirs', 'p115'],
+        dirtyPaths: ['save_dirs', 'p115', 'defaults', 'forward'],
       },
       {
         id: 'organizer',
@@ -78,15 +80,35 @@ export const SETTINGS_GROUPS: SettingsNavGroup[] = [
     ],
   },
   {
-    id: 'system',
-    title: '高级与系统',
+    id: 'external',
+    title: '外部服务',
     items: [
       {
-        id: 'advanced_system',
-        label: '高级与系统',
-        subtitle: 'Jellyfin 观看记录、AI / TMDB、代理、外观与日志更新',
+        id: 'media_server',
+        label: '媒体服务器',
+        subtitle: 'Jellyfin / Emby 观看记录与完结清理',
+        icon: Clapperboard,
+        dirtyPaths: ['media_server'],
+      },
+      {
+        id: 'ai_proxy',
+        label: 'AI / TMDB 与代理',
+        subtitle: '大模型识别、TMDB 元数据与网络代理',
+        icon: Sparkles,
+        dirtyPaths: ['llm', 'tmdb', 'proxy'],
+      },
+    ],
+  },
+  {
+    id: 'system',
+    title: '外观与运维',
+    items: [
+      {
+        id: 'appearance_system',
+        label: '外观、日志与系统',
+        subtitle: '主题外观、运行日志、更新与专家参数',
         icon: SlidersHorizontal,
-        dirtyPaths: ['media_server', 'llm', 'tmdb', 'proxy', 'defaults', 'approval', 'ai', 'release', 'forward', 'runtime', 'plugins'],
+        dirtyPaths: ['approval', 'ai', 'release', 'runtime', 'plugins'],
       },
     ],
   },
@@ -104,8 +126,9 @@ export function resolveRequestedSection(searchParams: URLSearchParams): Settings
   if (sec) {
     if (VALID_IDS.has(sec)) return sec as SettingsSectionId;
     if (sec === 'local_library') return 'organizer';
-    if (sec === 'rules' || sec === 'services' || sec === 'proxy' || sec === 'appearance' || sec === 'plugins_more' || sec === 'system') {
-      return 'advanced_system';
+    if (sec === 'services' || sec === 'proxy') return 'ai_proxy';
+    if (sec === 'advanced_system' || sec === 'rules' || sec === 'appearance' || sec === 'plugins_more' || sec === 'system') {
+      return 'appearance_system';
     }
   }
 
@@ -122,8 +145,10 @@ export function resolveRequestedSection(searchParams: URLSearchParams): Settings
   if (tab === 'yysub') return 'channel_yysub';
   if (tab === 'connections' || tab === 'storage' || tab === 'common') return 'storage_115';
   if (tab === 'organizer' || tab === 'local_library') return 'organizer';
-  if (tab === 'advanced' || tab === 'services' || tab === 'proxy' || tab === 'appearance' || tab === 'system') {
-    return 'advanced_system';
+  if (tab === 'media_server') return 'media_server';
+  if (tab === 'services' || tab === 'proxy') return 'ai_proxy';
+  if (tab === 'advanced' || tab === 'appearance' || tab === 'system') {
+    return 'appearance_system';
   }
   return DEFAULT_DESKTOP_SECTION;
 }
@@ -172,7 +197,7 @@ export function getSectionStatus(
       const bt = obj(ws.btbtla);
       const enabled = ws.enabled === true && bt.enabled !== false;
       if (!enabled) return { label: '已关闭', tone: 'off' };
-      const mins = Number(bt.interval_minutes ?? ws.interval_minutes ?? 30);
+      const mins = Number(bt.interval_minutes ?? ws.poll_interval_minutes ?? ws.interval_minutes ?? 15);
       return { label: `每 ${mins} 分钟`, tone: 'ok' };
     }
     case 'channel_yysub': {
@@ -195,12 +220,28 @@ export function getSectionStatus(
       if (orgOn) return { label: '已开启', tone: 'ok' };
       return { label: '已关闭', tone: 'off' };
     }
-    case 'advanced_system': {
+    case 'media_server': {
+      const ms = obj(config.media_server);
+      const enabled = ms.enabled === true;
+      const hasUrl = Boolean(text(ms.url).trim());
+      const hasKey = Boolean(secrets.media_server_api_key?.set);
+      if (!enabled) return { label: '未开启', tone: 'off' };
+      if (hasUrl && hasKey) {
+        const typeLabel = text(ms.type).toLowerCase() === 'emby' ? 'Emby' : 'Jellyfin';
+        return { label: `${typeLabel} 已接入`, tone: 'ok' };
+      }
+      return { label: '待填凭证', tone: 'warn' };
+    }
+    case 'ai_proxy': {
       const hasProxy = Boolean(text(obj(config.proxy).url).trim());
       const hasAi = Boolean(secrets.llm_api_key?.set);
-      if (hasAi || hasProxy) return { label: hasProxy ? 'AI / 代理已配' : 'AI 已配置', tone: 'ok' };
-      return null;
+      const hasTmdb = Boolean(secrets.tmdb_api_key?.set);
+      const parts = [hasAi ? 'AI' : '', hasTmdb ? 'TMDB' : '', hasProxy ? '代理' : ''].filter(Boolean);
+      if (parts.length > 0) return { label: `${parts.join('/')} 已配`, tone: 'ok' };
+      return { label: '未配置', tone: 'off' };
     }
+    case 'appearance_system':
+      return null;
     default:
       return null;
   }

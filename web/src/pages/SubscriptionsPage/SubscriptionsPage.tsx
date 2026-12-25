@@ -121,7 +121,7 @@ function SubscriptionRow({ item, busy, onRemove, onReopen, onToggleWatched, onCl
       <MediaCover
         title={item.title}
         posterPath={item.poster_path}
-        mediaType="tv"
+        mediaType={item.media_type === 'movie' ? 'movie' : 'tv'}
         quality="w185"
         className={cn('w-12 shrink-0 rounded-sm shadow-card sm:w-[52px]', finished && !watched && 'opacity-60 grayscale')}
       />
@@ -131,16 +131,18 @@ function SubscriptionRow({ item, busy, onRemove, onReopen, onToggleWatched, onCl
             <h3 className="truncate font-serif text-[16px] font-bold leading-snug text-foreground">
               {item.title}
             </h3>
-            <span className="shrink-0 font-mono text-xs font-semibold text-primary-ink">
-              S{String(item.season).padStart(2, '0')}
-            </span>
+            {item.media_type === 'movie' ? null : (
+              <span className="shrink-0 font-mono text-xs font-semibold text-primary-ink">
+                S{String(item.season).padStart(2, '0')}
+              </span>
+            )}
             <span className="rounded-sm bg-muted px-1.5 py-px font-mono text-[11px] leading-5 text-muted-foreground">
-              {categoryLabel(item.category)}
+              {item.media_type === 'movie' ? '电影续集' : categoryLabel(item.category)}
             </span>
             {finished ? (
-              <ToneBadge tone="neutral" dot={false}><Flag className="size-3" />已完结</ToneBadge>
+              <ToneBadge tone="neutral" dot={false}><Flag className="size-3" />{item.media_type === 'movie' ? '已入库' : '已完结'}</ToneBadge>
             ) : item.auto ? (
-              <ToneBadge tone="success">新集自动转存</ToneBadge>
+              <ToneBadge tone="success">{item.media_type === 'movie' ? '出源自动入库' : '新集自动转存'}</ToneBadge>
             ) : (
               <ToneBadge tone="neutral">只提醒缺集</ToneBadge>
             )}
@@ -153,7 +155,7 @@ function SubscriptionRow({ item, busy, onRemove, onReopen, onToggleWatched, onCl
           </div>
 
           <div className="-mr-1.5 -mt-1 flex shrink-0 items-center gap-1">
-            {finished && onCleanCloud ? (
+            {finished && onCleanCloud && item.media_type !== 'movie' ? (
               <Button
                 variant="outline"
                 size="sm"
@@ -166,7 +168,7 @@ function SubscriptionRow({ item, busy, onRemove, onReopen, onToggleWatched, onCl
                 <span className="max-sm:hidden">清理网盘</span>
               </Button>
             ) : null}
-            {finished && onToggleWatched ? (
+            {finished && onToggleWatched && item.media_type !== 'movie' ? (
               <Button
                 variant="outline"
                 size="sm"
@@ -179,8 +181,8 @@ function SubscriptionRow({ item, busy, onRemove, onReopen, onToggleWatched, onCl
               </Button>
             ) : null}
             {finished ? (
-              <Button variant="outline" size="sm" disabled={busy} onClick={onReopen} title="恢复自动转存与缺集巡检（如出了特别篇）">
-                <Undo2 /><span className="max-sm:hidden">继续订阅</span>
+              <Button variant="outline" size="sm" disabled={busy} onClick={onReopen} title="恢复自动追更">
+                <Undo2 /><span className="max-sm:hidden">继续追更</span>
               </Button>
             ) : null}
             <Button
@@ -189,7 +191,7 @@ function SubscriptionRow({ item, busy, onRemove, onReopen, onToggleWatched, onCl
               disabled={busy}
               onClick={onRemove}
               aria-label={`删除订阅《${item.title}》`}
-              title={finished ? '删除订阅记录' : '取消订阅'}
+              title={finished ? '删除记录' : '取消追更'}
               className="size-9 shrink-0 text-muted-foreground not-disabled:hover:bg-destructive/12 not-disabled:hover:text-destructive-ink sm:size-8"
             >
               <X />
@@ -200,7 +202,9 @@ function SubscriptionRow({ item, busy, onRemove, onReopen, onToggleWatched, onCl
         {finished ? (
           <div className="mt-1.5 space-y-1 font-mono text-xs">
             <p className="text-muted-foreground">
-              {finished.episodes} 集全部入库 · {finished.date} 自动结束订阅
+              {item.media_type === 'movie'
+                ? `电影已入库 · ${finished.date} 自动结束追更`
+                : `${finished.episodes} 集全部入库 · ${finished.date} 自动结束订阅`}
             </p>
             {watchedLine ? (
               <p className="font-sans text-xs font-medium text-primary-ink">
@@ -208,6 +212,10 @@ function SubscriptionRow({ item, busy, onRemove, onReopen, onToggleWatched, onCl
               </p>
             ) : null}
           </div>
+        ) : item.media_type === 'movie' ? (
+          <p className="mt-1.5 text-xs text-muted-foreground">
+            正在自动盯守新资源，TG / BT影视 / YYSUB 匹配到这部电影后将自动转存至 115。
+          </p>
         ) : (
           <>
             <EpisodeProgress
@@ -373,13 +381,15 @@ export default function SubscriptionsPage() {
   );
   const remove = (item: ISubscription) => run(
     subKey(item),
-    () => subscriptionApi.remove({ title: item.title, season: item.season, tmdbid: item.tmdbid }),
-    `已取消订阅《${item.title}》第 ${item.season} 季`, '取消订阅失败',
+    () => subscriptionApi.remove({ id: item.id, title: item.title, season: item.season, tmdbid: item.tmdbid, media_type: item.media_type }),
+    item.media_type === 'movie' ? `已取消追更《${item.title}》` : `已取消订阅《${item.title}》第 ${item.season} 季`,
+    '取消追更失败',
   );
   const reopen = (item: ISubscription) => run(
     subKey(item),
-    () => subscriptionApi.reopen({ title: item.title, season: item.season, tmdbid: item.tmdbid }),
-    `已继续订阅《${item.title}》第 ${item.season} 季`, '操作失败',
+    () => subscriptionApi.reopen({ id: item.id, title: item.title, season: item.season, tmdbid: item.tmdbid, media_type: item.media_type }),
+    item.media_type === 'movie' ? `已继续追更《${item.title}》` : `已继续订阅《${item.title}》第 ${item.season} 季`,
+    '操作失败',
   );
   const toggleWatched = (item: ISubscription) => {
     const next = !item.watched;
@@ -689,7 +699,7 @@ export default function SubscriptionsPage() {
                     </Button>
                   ) : (
                     <Link
-                      to="/config?section=advanced_system"
+                      to="/config?section=media_server"
                       className="text-xs font-medium text-primary-ink hover:underline"
                     >
                       连接 Jellyfin 自动检测 →

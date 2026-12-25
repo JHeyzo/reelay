@@ -96,6 +96,17 @@ def router(service) -> APIRouter:
         管理台带 limit/offset 分页读取（total_groups 是全部匹配的作品数）。"""
         return service.library(query=q, media_type=media_type, sort=sort, source=source, limit=limit, offset=offset)
 
+    @api.get("/api/library/meta")
+    async def library_meta(
+        tmdbid: int = Query(..., ge=1),
+        media_type: str = Query(default="tv"),
+    ):
+        """按需补拉单部影库作品的 TMDB 元数据（剧集各季总集数/类型、电影同系列合集与追更状态），并缓存到本地。"""
+        try:
+            return await service.library_work_meta(tmdbid=tmdbid, media_type=media_type)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
     @api.post("/api/library/delete")
     async def delete_library_work(req: LibraryDeleteRequest):
         """安全删除入库错误的影视记录，并默认把对应网盘文件移入 115 回收站。"""

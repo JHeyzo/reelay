@@ -22,13 +22,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { refreshDashboard } from '@/hooks/useDashboard';
 import { compactEpisodes } from '@/lib/format';
+import { registerHistoryOverlay } from '@/lib/historyOverlay';
 import type { SubmitDialogOwnedEpisodes } from '@/lib/submitDialog';
 import type { ITaskDetail } from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
 
 const YYSUB_URL_RE = /yysub\.(?:cc|net)\/resource\/(?:list\/)?(\d+)/i;
 const BTBTLA_DETAIL_URL_RE = /btbtla\.com\/detail\/(\d+)\.html/i;
-const DIALOG_STATE_KEY = '__reelaySearchDialog';
 
 const SOURCE_OPTIONS: Array<{ value: MediaSearchSource; label: string }> = [
   { value: 'all', label: '全部' },
@@ -77,7 +77,6 @@ export function SubmitLinkDialog({
 }: SubmitLinkDialogProps) {
   const navigate = useNavigate();
   const dialogId = useId();
-  const pushedRef = useRef(false);
   const onOpenChangeRef = useRef(onOpenChange);
   useEffect(() => {
     onOpenChangeRef.current = onOpenChange;
@@ -103,44 +102,10 @@ export function SubmitLinkDialog({
   const [resFilter, setResFilter] = useState<string>('');
   const [picked, setPicked] = useState<Set<string>>(new Set());
 
-  // 同步手机侧滑手势返回：先关弹窗，绝不退回上一个路由页
+  // 同步手机侧滑手势返回：通过共享历史栈协调器登记，关闭详情抽屉紧接打开搜片时直接复用栈顶
   useEffect(() => {
-    if (typeof window === 'undefined' || !open) return;
-
-    const currentState = (window.history.state && typeof window.history.state === 'object')
-      ? (window.history.state as Record<string, unknown>)
-      : {};
-    if (currentState[DIALOG_STATE_KEY] !== dialogId) {
-      try {
-        window.history.pushState({ ...currentState, [DIALOG_STATE_KEY]: dialogId }, '');
-        pushedRef.current = true;
-      } catch {
-        pushedRef.current = false;
-      }
-    } else {
-      pushedRef.current = true;
-    }
-
-    const onPopState = () => {
-      if (!pushedRef.current) return;
-      const state = window.history.state as Record<string, unknown> | null;
-      if (state?.[DIALOG_STATE_KEY] !== dialogId) {
-        pushedRef.current = false;
-        onOpenChangeRef.current(false);
-      }
-    };
-
-    window.addEventListener('popstate', onPopState);
-    return () => {
-      window.removeEventListener('popstate', onPopState);
-      if (pushedRef.current) {
-        pushedRef.current = false;
-        const state = window.history.state as Record<string, unknown> | null;
-        if (state?.[DIALOG_STATE_KEY] === dialogId) {
-          window.history.back();
-        }
-      }
-    };
+    if (!open) return;
+    return registerHistoryOverlay(`submit:${dialogId}`, () => onOpenChangeRef.current(false));
   }, [open, dialogId]);
 
   const openResource = async (src: ConcreteMediaSource, id: string) => {

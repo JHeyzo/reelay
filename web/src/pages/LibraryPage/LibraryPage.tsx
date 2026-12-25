@@ -1,7 +1,14 @@
-import { BellPlus, FolderTree, LayoutGrid, LibraryBig, List, Loader2, Plus, Search, Trash2 } from 'lucide-react';
+import { BellPlus, Check, CheckCircle2, Clock, Film, FolderTree, LayoutGrid, LibraryBig, List, Loader2, Plus, Search, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { libraryApi, type ILibraryResp, type ITitleGroup, type LibrarySourceFilter } from '@/api/library';
+import {
+  libraryApi,
+  type ILibraryResp,
+  type ILibraryWorkMeta,
+  type IMovieCollectionPart,
+  type ITitleGroup,
+  type LibrarySourceFilter,
+} from '@/api/library';
 import { subscriptionApi } from '@/api/subscriptions';
 import { EmptyState } from '@/components/app/EmptyState';
 import { ErrorState } from '@/components/app/ErrorState';
@@ -101,18 +108,76 @@ function seasonGroups(group: ITitleGroup): Array<[number | null, number[]]> {
   return [...bySeason].sort((a, b) => a[0] - b[0]).map(([season, eps]) => [season, eps.sort((a, b) => a - b)]);
 }
 
-/** 海报角标：剧集显示已收录集数，电影（含动画电影）不显示。 */
+/** 海报角标：剧集/动漫显示「已收/总集数」或「已收集数」，电影不显示集数。 */
 function summary(group: ITitleGroup): string {
   if (group.media_type === 'movie' || group.tmdb_kind === 'movie') return group.year ? String(group.year) : '电影';
   const eps = episodeCount(group);
-  return [group.year, eps ? `${eps} 集` : ''].filter(Boolean).join(' · ');
+  const total = group.total_episodes;
+  const epText = eps
+    ? total && total >= eps
+      ? `${eps}/${total} 集`
+      : `${eps} 集`
+    : total
+      ? `共 ${total} 集`
+      : '';
+  return [group.year, epText].filter(Boolean).join(' · ');
 }
 
 function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; onClose: () => void; onDeleted: () => void }) {
   const [deleting, setDeleting] = useState<'cloud' | 'local' | null>(null);
   const [subscribing, setSubscribing] = useState(false);
+  const [metaState, setMetaState] = useState<{ key: string; data: ILibraryWorkMeta | null } | null>(null);
+  const [followBusyId, setFollowBusyId] = useState<number | null>(null);
+
   const canDelete = Boolean(group && group.source !== 'local');
   const isSeries = Boolean(group && group.media_type !== 'movie' && group.tmdb_kind !== 'movie');
+
+  const metaKind: 'tv' | 'movie' = isSeries ? 'tv' : 'movie';
+  const needsMetaFetch = Boolean(
+    group?.tmdbid && (metaKind === 'movie' || !group.total_episodes || !(group.genres?.length)),
+  );
+  const fetchKey = needsMetaFetch && group?.tmdbid ? `${metaKind}:${group.tmdbid}` : null;
+  const meta = fetchKey && metaState?.key === fetchKey ? metaState.data : null;
+  const metaLoading = Boolean(fetchKey && metaState?.key !== fetchKey);
+
+  // 打开详情时按需补拉 TMDB 剧集总集数/类型 或 电影同系列合集
+  useEffect(() => {
+    if (!fetchKey || !group?.tmdbid) return;
+    let alive = true;
+    libraryApi.meta(group.tmdbid, metaKind)
+      .then((res) => { if (alive) setMetaState({ key: fetchKey, data: res }); })
+      .catch(() => { if (alive) setMetaState({ key: fetchKey, data: null }); });
+    return () => { alive = false; };
+  }, [fetchKey, group?.tmdbid, metaKind]);
+
+  const genres = useMemo(() => {
+    const base = group?.genres ?? [];
+    if (base.length) return base;
+    return meta?.genres ?? [];
+  }, [group?.genres, meta?.genres]);
+
+  const seasonTotals = useMemo(
+    () => ({ ...(meta?.season_totals ?? {}), ...(group?.season_totals ?? {}) }),
+    [group?.season_totals, meta?.season_totals],
+  );
+
+  const resolvedTotal = useMemo(() => {
+    if (!group || !isSeries) return null;
+    if (group.total_episodes && group.total_episodes > 0) return group.total_episodes;
+    const ownedSeasons = seasonGroups(group)
+      .map(([s]) => s ?? 1)
+      .filter((s) => s > 0);
+    if (ownedSeasons.length === 1 && seasonTotals[String(ownedSeasons[0])]) {
+      return seasonTotals[String(ownedSeasons[0])];
+    }
+    if (ownedSeasons.length > 1 && ownedSeasons.every((s) => seasonTotals[String(s)])) {
+      return ownedSeasons.reduce((acc, s) => acc + seasonTotals[String(s)], 0);
+    }
+    return meta?.total_episodes ?? null;
+  }, [group, isSeries, seasonTotals, meta?.total_episodes]);
+
+  const ownedCount = group ? episodeCount(group) : 0;
+  const isComplete = Boolean(isSeries && resolvedTotal && ownedCount >= resolvedTotal);
 
   const openAddEpisodes = () => {
     if (!group) return;
@@ -124,8 +189,70 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
       tab: 'search',
       source: 'all',
       query: group.title,
+      originalTitle: group.original_title || undefined,
       ownedEpisodes: { title: group.title, pairs },
     });
+  };
+
+  const openSearchMoviePart = (part: IMovieCollectionPart) => {
+    onClose();
+    openSubmitDialog({
+      tab: 'search',
+      source: 'all',
+      query: part.title,
+      originalTitle: part.original_title && part.original_title !== part.title ? part.original_title : undefined,
+    });
+  };
+
+  const handleFollowMoviePart = async (part: IMovieCollectionPart) => {
+    if (followBusyId !== null) return;
+    setFollowBusyId(part.tmdbid);
+    try {
+      if (part.subscribed && part.subscription_id) {
+        await subscriptionApi.remove({
+          id: part.subscription_id,
+          title: part.title,
+          season: 0,
+          tmdbid: part.tmdbid,
+          media_type: 'movie',
+        });
+        toast.success(`已取消追更《${part.title}》`);
+        setMetaState((prev) => prev?.data?.collection ? {
+          ...prev,
+          data: {
+            ...prev.data,
+            collection: {
+              ...prev.data.collection,
+              parts: prev.data.collection.parts.map((p) =>
+                p.tmdbid === part.tmdbid ? { ...p, subscribed: false, subscription_id: null } : p),
+            },
+          },
+        } : prev);
+      } else {
+        const res = await subscriptionApi.add({
+          title: part.title,
+          tmdbid: part.tmdbid,
+          media_type: 'movie',
+        });
+        toast.success(`已追更《${part.title}》，后续出现资源将自动入库`);
+        setMetaState((prev) => prev?.data?.collection ? {
+          ...prev,
+          data: {
+            ...prev.data,
+            collection: {
+              ...prev.data.collection,
+              parts: prev.data.collection.parts.map((p) =>
+                p.tmdbid === part.tmdbid ? { ...p, subscribed: true, subscription_id: res.subscription.id ?? null } : p),
+            },
+          },
+        } : prev);
+      }
+      void refreshDashboard();
+    } catch (err) {
+      toast.error(errorMessage(err, '更新电影追更失败'));
+    } finally {
+      setFollowBusyId(null);
+    }
   };
 
   const handleSubscribe = async () => {
@@ -139,6 +266,7 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
         title: group.title,
         season: latestSeason,
         tmdbid: group.tmdbid,
+        total: seasonTotals[String(latestSeason)] ?? null,
       });
       announceSubscription(res.subscription, res.pending);
       void refreshDashboard();
@@ -204,7 +332,7 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
             size="sm"
             disabled={deleting !== null || subscribing}
             onClick={() => void handleSubscribe()}
-            title="加入追剧订阅，后续自动检测缺集并转存新集"
+            title="加入追剧列表，后续自动检测缺集并转存新集"
           >
             {subscribing ? <Loader2 className="animate-spin" /> : <BellPlus />}
             追这部剧
@@ -244,12 +372,12 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
       open={group !== null}
       onOpenChange={(open) => { if (!open && deleting === null && !subscribing) onClose(); }}
       title={group?.title ?? ''}
-      description={group ? `${mediaTypeLabel(group.media_type)}${group.year ? ` · ${group.year}` : ''}` : undefined}
+      description={group ? [mediaTypeLabel(group.media_type), group.year, genres.slice(0, 3).join(' / ')].filter(Boolean).join(' · ') : undefined}
       backdrop={group?.backdrop_path}
       footer={footer}
     >
       {group ? (
-        <div className="space-y-6">
+        <div className="space-y-5">
           <div className={cn('flex gap-4', group.backdrop_path && 'pt-24')}>
             <MediaCover title={group.title} posterPath={group.poster_path} mediaType={group.media_type} className="relative w-28 shrink-0 shadow-raised" />
             <dl className="relative grid content-end gap-x-4 gap-y-2 text-sm [grid-template-columns:auto_1fr]">
@@ -269,6 +397,18 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
               <dd title={fullTime(group.updated_at)}>{relativeTime(group.updated_at)}</dd>
             </dl>
           </div>
+
+          {/* 影片类型标签（剧情 / 悬疑 / 喜剧 / 科幻 等） */}
+          {genres.length ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {genres.map((g) => (
+                <span key={g} className="rounded-md bg-primary/12 px-2 py-0.5 text-xs font-medium text-primary-ink">
+                  {g}
+                </span>
+              ))}
+            </div>
+          ) : null}
+
           {group.overview ? <p className="text-[13px] leading-6 text-muted-foreground">{group.overview}</p> : null}
           {group.release.length ? (
             <div className="flex flex-wrap gap-1">
@@ -277,36 +417,144 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
               ))}
             </div>
           ) : null}
+
           {isSeries ? (
-            <section className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-[13px] font-semibold">
-                  {group.episodes.length ? `已收录 ${episodeCount(group)} 集` : '剧集集数'}
+            <section className="space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-[13px] font-semibold tabular-nums">
+                  {ownedCount > 0
+                    ? resolvedTotal
+                      ? `已收录 ${ownedCount} / ${resolvedTotal} 集`
+                      : `已收录 ${ownedCount} 集`
+                    : resolvedTotal
+                      ? `共 ${resolvedTotal} 集`
+                      : '剧集集数'}
                 </h3>
-                <Button variant="outline" size="sm" onClick={openAddEpisodes} className="h-7 px-2.5 text-xs">
-                  <Plus className="size-3.5" />搜片补集
-                </Button>
+                {isComplete ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-semibold text-success-ink">
+                    <CheckCircle2 className="size-3" />已收齐
+                  </span>
+                ) : resolvedTotal && ownedCount < resolvedTotal ? (
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    还缺 {resolvedTotal - ownedCount} 集
+                  </span>
+                ) : metaLoading ? (
+                  <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
+                ) : null}
               </div>
               {group.episodes.length ? (
-                seasonGroups(group).map(([season, eps]) => (
-                  <div key={season ?? 'all'} className="flex items-start gap-2">
-                    {season !== null ? (
-                      <span className="w-9 shrink-0 pt-0.5 text-xs font-medium tabular-nums text-muted-foreground">S{String(season).padStart(2, '0')}</span>
-                    ) : null}
-                    <div className="flex flex-wrap gap-1.5">
-                      {eps.map((ep) => (
-                        <span key={ep} className="min-w-9 rounded-md bg-primary/10 px-1.5 py-0.5 text-center text-xs font-medium tabular-nums text-primary-ink">
-                          {String(ep).padStart(2, '0')}
+                seasonGroups(group).map(([season, eps]) => {
+                  const sTotal = season !== null ? seasonTotals[String(season)] : resolvedTotal;
+                  return (
+                    <div key={season ?? 'all'} className="flex items-start gap-2">
+                      {season !== null ? (
+                        <span className="w-16 shrink-0 pt-0.5 font-mono text-xs font-medium tabular-nums text-muted-foreground">
+                          S{String(season).padStart(2, '0')}{sTotal ? ` (${eps.length}/${sTotal})` : ''}
                         </span>
-                      ))}
+                      ) : null}
+                      <div className="flex flex-wrap gap-1.5">
+                        {eps.map((ep) => (
+                          <span key={ep} className="min-w-9 rounded-md bg-primary/10 px-1.5 py-0.5 text-center text-xs font-medium tabular-nums text-primary-ink">
+                            {String(ep).padStart(2, '0')}
+                          </span>
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               ) : (
-                <p className="text-xs text-muted-foreground">暂未识别出具体集号，可点右上角「搜片补集」补充其余集数。</p>
+                <p className="text-xs text-muted-foreground">暂未识别出具体集号，可点下方「加集数 / 补集」补充其余集数。</p>
               )}
             </section>
           ) : null}
+
+          {/* 电影同系列 / 同 IP 影片（前传、续集与未上映追更） */}
+          {!isSeries && (metaLoading || meta?.collection) ? (
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="flex items-center gap-1.5 text-[13px] font-semibold">
+                  <Film className="size-3.5 text-primary-ink" />
+                  <span>{meta?.collection?.name ? `同系列 · ${meta.collection.name}` : '同系列影片'}</span>
+                </h3>
+                {meta?.collection ? (
+                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                    已收 {meta.collection.owned_count} / {meta.collection.total_count} 部
+                  </span>
+                ) : (
+                  <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
+                )}
+              </div>
+              {meta?.collection ? (
+                <div className="divide-y divide-border/70 overflow-hidden rounded-xl border border-border/80 bg-secondary/25">
+                  {meta.collection.parts.map((part) => {
+                    const busy = followBusyId === part.tmdbid;
+                    return (
+                      <div key={part.tmdbid} className="flex items-center gap-3 px-3 py-2.5">
+                        <MediaCover
+                          title={part.title}
+                          posterPath={part.poster_path}
+                          mediaType="movie"
+                          quality="w185"
+                          className="w-9 shrink-0 rounded"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-[13px] font-medium text-foreground">{part.title}</span>
+                            {part.is_current ? (
+                              <span className="shrink-0 rounded bg-muted px-1.5 py-px text-[10px] text-muted-foreground">当前</span>
+                            ) : null}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
+                            <span>{part.release_date ? part.release_date.slice(0, 7) : '待定档'}</span>
+                            {part.rating ? <span className="tabular-nums">★ {part.rating.toFixed(1)}</span> : null}
+                            {part.upcoming ? (
+                              <span className="inline-flex items-center gap-0.5 text-warning-ink">
+                                <Clock className="size-2.5" />待上映
+                              </span>
+                            ) : null}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {part.in_library ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-semibold text-success-ink">
+                              <Check className="size-3" />已入库
+                            </span>
+                          ) : (
+                            <>
+                              {!part.upcoming ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 px-2.5 text-xs"
+                                  onClick={() => openSearchMoviePart(part)}
+                                >
+                                  <Search className="size-3" />搜片
+                                </Button>
+                              ) : null}
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={part.subscribed ? 'secondary' : 'default'}
+                                disabled={busy}
+                                className="h-7 px-2.5 text-xs"
+                                onClick={() => void handleFollowMoviePart(part)}
+                                title={part.subscribed ? '点击取消追更' : '加入追更，后续出现资源自动放行入库'}
+                              >
+                                {busy ? <Loader2 className="size-3 animate-spin" /> : part.subscribed ? <Check className="size-3" /> : <BellPlus className="size-3" />}
+                                {part.subscribed ? '已追更' : '追更新'}
+                              </Button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </section>
+          ) : null}
+
           <section className="space-y-2">
             <h3 className="flex items-center gap-1.5 text-[13px] font-semibold"><FolderTree className="size-3.5 text-muted-foreground" />文件</h3>
             {group.files.length ? (

@@ -13,8 +13,10 @@ from .base import Database, _locked
 
 
 def _subscription(row: sqlite3.Row) -> dict[str, Any]:
+    identity = str(row["identity"] or "")
     return {"id": row["id"], "title": row["title"], "season": row["season"], "total": row["total"],
             "tmdbid": row["tmdbid"], "auto": bool(row["auto"]),
+            "media_type": "movie" if identity.endswith(":movie") else "tv",
             "finished": json.loads(row["finished"]) if row["finished"] else None}
 
 

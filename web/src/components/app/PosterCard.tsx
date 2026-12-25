@@ -1,13 +1,10 @@
 import { Check, Star } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { MediaCover } from '@/components/app/MediaCover';
 import { mediaTypeLabel } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
-const touchLike = () => typeof window !== 'undefined' && Boolean(window.matchMedia?.('(hover: none), (pointer: coarse)').matches);
-
-/** 海报卡片（参照 MoviePilot）：悬停时浮起，底部渐变层显示简介与详情；左上角类型（窄海报不放）、右上角评分。
- *  触屏上第一次点展开详情，再点一次才打开。 */
+/** 海报卡片：手机触屏单击直达详情；桌面鼠标悬停时浮起并展示底部渐变简介层。 */
 export function PosterCard({ title, subtitle, posterPath, mediaType, rating, overview, details, done, quality = 'w342', onOpen, className }: {
   title: string; subtitle?: ReactNode; posterPath?: string | null; mediaType?: string | null;
   rating?: number | null; overview?: string | null;
@@ -18,18 +15,12 @@ export function PosterCard({ title, subtitle, posterPath, mediaType, rating, ove
   quality?: 'w185' | 'w342';
   onOpen: () => void; className?: string;
 }) {
-  const [revealed, setRevealed] = useState(false);
-  const open = () => {
-    if (touchLike() && !revealed) { setRevealed(true); return; }
-    onOpen();
-  };
   return (
-    <button type="button" onClick={open} onBlur={() => setRevealed(false)}
-      className={cn('group min-w-0 text-left outline-none', className)}>
+    <button type="button" onClick={onOpen}
+      className={cn('press group min-w-0 text-left outline-none', className)}>
       <div className={cn(
         'relative overflow-hidden rounded-lg shadow-card transition-[transform,box-shadow] duration-300 ease-(--ease-out-strong)',
-        'group-hover:-translate-y-1 group-hover:shadow-raised group-focus-visible:ring-[3px] group-focus-visible:ring-ring/30',
-        revealed && '-translate-y-1 shadow-raised',
+        '[@media(hover:hover)]:group-hover:-translate-y-1 [@media(hover:hover)]:group-hover:shadow-raised group-focus-visible:ring-[3px] group-focus-visible:ring-ring/30',
       )}>
         <MediaCover
           title={title}
@@ -51,15 +42,14 @@ export function PosterCard({ title, subtitle, posterPath, mediaType, rating, ove
           </span>
         ) : null}
         {done ? (
-          <span className="absolute bottom-1.5 right-1.5 grid size-4.5 place-items-center rounded-full bg-success/90 text-white shadow-sm ring-1 ring-black/15 transition-opacity duration-200 group-hover:opacity-0">
+          <span className="absolute bottom-1.5 right-1.5 grid size-4.5 place-items-center rounded-full bg-success/90 text-white shadow-sm ring-1 ring-black/15 transition-opacity duration-200 [@media(hover:hover)]:group-hover:opacity-0">
             <Check className="size-2.5" strokeWidth={3} />
           </span>
         ) : null}
         {overview || details ? (
           <div className={cn(
-            'absolute inset-0 flex flex-col justify-end gap-1 bg-gradient-to-b from-black/10 via-black/55 to-black/90 p-2.5 text-white',
+            'pointer-events-none hidden [@media(hover:hover)]:flex absolute inset-0 flex-col justify-end gap-1 bg-gradient-to-b from-black/10 via-black/55 to-black/90 p-2.5 text-white',
             'opacity-0 transition-opacity duration-300 ease-(--ease-out-strong) group-hover:opacity-100',
-            revealed && 'opacity-100',
           )}>
             <span className="line-clamp-2 text-[13px] font-semibold leading-snug">{title}</span>
             {overview ? <span className="line-clamp-3 text-[11px] leading-4 text-white/80">{overview}</span> : null}
