@@ -89,15 +89,19 @@ def _extract_links(ctx: PipelineContext) -> tuple[str | None, str | None, str | 
     return extracted.get("share_url") or extracted.get("url"), None, None, [], [], links
 
 
-def _magnet_fallback_text(text: str, magnet: list[dict]) -> str:
-    """消息只有磁力链接（正文去掉链接后没有标题）时，用磁力 dn 名称补出规则解析用的文本。"""
-    if not magnet:
-        return text
-    names = [item["name"] for item in magnet if item.get("name")]
+def _link_fallback_text(text: str, ed2k: list[dict], magnet: list[dict]) -> str:
+    """消息只有电驴或磁力裸链（正文去掉链接后没有标题）时，用链接自带的文件名补出解析文本。"""
+    names: list[str] = []
+    for item in ed2k or ():
+        if item.get("name"):
+            names.append(str(item["name"]))
+    for item in magnet or ():
+        if item.get("name"):
+            names.append(str(item["name"]))
     if not names:
         return text
     meta = link_text.metadata_text(text).strip()
-    return text if meta else "\n".join(names)
+    return text if meta else "\n".join(names[:20])
 
 
 def _regex_parse(ctx: PipelineContext) -> ParsedResource:
@@ -107,7 +111,7 @@ def _regex_parse(ctx: PipelineContext) -> ParsedResource:
 
     is_ad = any(kw in text for kw in AD_KEYWORDS) and not has_any_link
     is_media = has_any_link
-    source_text = _magnet_fallback_text(text, magnet) if is_media else text
+    source_text = _link_fallback_text(text, ed2k, magnet) if is_media else text
     fields = regex_fields(source_text, (ctx.source_rule or {}).get("parse_rules"))
     if not is_media:  # 不是资源时只留集数、清晰度这些不影响判断的字段
         fields.update(title=None, year=None, season=None, from_rules=[])
@@ -253,8 +257,8 @@ _HINT_FIELDS = ("title", "year", "season", "episodes", "media_type", "resolution
 
 def rule_hint(ctx: PipelineContext) -> dict:
     """规则识别的结果（去掉空字段），作为 AI 识别的参考。"""
-    _, _, _, _, magnet, _ = _extract_links(ctx)
-    source_text = _magnet_fallback_text(ctx.raw.text or "", magnet)
+    _, _, _, ed2k, magnet, _ = _extract_links(ctx)
+    source_text = _link_fallback_text(ctx.raw.text or "", ed2k, magnet)
     fields = regex_fields(source_text, (ctx.source_rule or {}).get("parse_rules"))
     return {key: fields[key] for key in _HINT_FIELDS if fields[key] not in (None, "", [])}
 
@@ -308,9 +312,12 @@ class LLMParser(ai.UsesAI):
                                                                ensure_ascii=False)}]
         # 脱敏必须覆盖正文、确定性提示与历史样例，而不是只改原始正文。
         codes = link_text.task_credentials(ctx)
+        _, _, _, ed2k, magnet, _ = _extract_links(ctx)
+        link_names = [str(item["name"]) for item in (*(ed2k or ()), *(magnet or ())) if item.get("name")][:15]
         out.append({"role": "user", "content": json.dumps(
             {"text": ai.scrub(ctx.raw.text, keep_host=True, codes=codes),
              "urls": ai.scrub_data(ai.link_hosts(ctx.raw.urls), codes=codes),
+             **({"file_names": ai.scrub_data(link_names, codes=codes)} if link_names else {}),
              **({"rule_hint": ai.scrub_data(hint, codes=codes)} if hint else {})},
             ensure_ascii=False)})
         return out
@@ -381,7 +388,7 @@ class LLMParser(ai.UsesAI):
             size=data.get("size"),
             # LLM 为主，正文里明确的标记（HDR、WEB-DL、内封简繁等）补上 LLM 留空的项
             release=(release.fill(data.get("release"), release.from_text(
-                link_text.metadata_text(_magnet_fallback_text(ctx.raw.text or "", magnet))))
+                link_text.metadata_text(_link_fallback_text(ctx.raw.text or "", ed2k, magnet))))
                      if data["is_media"] else {}),
             share_code=share_code,          # 以确定性结果为准
             receive_code=recv,

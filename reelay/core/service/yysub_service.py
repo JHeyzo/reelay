@@ -110,21 +110,47 @@ class YysubMixin(ServiceBase):
             raise ValueError(str(exc)) from None
         return {"items": [item.to_dict() for item in items]}
 
+    def _yysub_cache_bucket(self, attr: str) -> dict[Any, tuple[float, Any]]:
+        bucket = getattr(self, attr, None)
+        if bucket is None:
+            bucket = {}
+            setattr(self, attr, bucket)
+        return bucket
+
+    async def _yysub_fetch_bundle(self, client: YysubClient, clean_rid: str) -> tuple[Any, Any | None]:
+        """并发拉取 YYSUB 资源列表与详情页（带 5 分钟缓存，避免点进详情和点提交重复抓两遍整页）。"""
+        raw_cache = self._yysub_cache_bucket("_yysub_raw_cache")
+        key = (client.base_url, clean_rid)
+        now_mono = time.monotonic()
+        cached = raw_cache.get(key)
+        if cached and now_mono - cached[0] < 300.0:
+            return cached[1]
+
+        async def _safe_detail():
+            try:
+                return await asyncio.wait_for(self._run_yysub(client.fetch_detail, clean_rid), timeout=8.0)
+            except Exception:  # noqa: BLE001 - 详情元数据补全失败不影响返回下载列表
+                return None
+
+        res_list, detail = await asyncio.gather(
+            self._run_yysub(client.fetch_list, clean_rid),
+            _safe_detail(),
+        )
+        if len(raw_cache) > 128:
+            raw_cache.clear()
+        raw_cache[key] = (now_mono, (res_list, detail))
+        return res_list, detail
+
     async def yysub_resource(self, rid: str) -> dict[str, Any]:
         clean = extract_rid(rid)
         if not clean:
             raise ValueError("无效的 YYSUB 资源编号或链接")
         client = self._yysub_client()
         try:
-            res_list = await self._run_yysub(client.fetch_list, clean)
+            res_list, detail = await self._yysub_fetch_bundle(client, clean)
         except (YysubAuthError, YysubBlockedError, YysubError) as exc:
             raise ValueError(str(exc)) from None
-        detail_dict: dict[str, Any] = {}
-        try:
-            detail = await self._run_yysub(client.fetch_detail, clean)
-            detail_dict = detail.to_dict()
-        except Exception:  # noqa: BLE001 - 详情元数据补全失败不影响返回下载列表
-            pass
+        detail_dict: dict[str, Any] = detail.to_dict() if detail is not None else {}
         return {**res_list.to_dict(), "detail": detail_dict}
 
     async def yysub_submit(
@@ -147,7 +173,7 @@ class YysubMixin(ServiceBase):
 
         client = self._yysub_client()
         try:
-            res_list = await self._run_yysub(client.fetch_list, clean_rid)
+            res_list, detail = await self._yysub_fetch_bundle(client, clean_rid)
         except (YysubAuthError, YysubBlockedError, YysubError) as exc:
             raise ValueError(str(exc)) from None
 
@@ -156,36 +182,39 @@ class YysubMixin(ServiceBase):
         if not selected:
             raise ValueError("选中的条目已不存在，请刷新资源列表后重试")
 
-        resolved = []
-        for idx, item in enumerate(selected):
-            if idx > 0:
-                await asyncio.sleep(0.4)
-            try:
+        link_cache = self._yysub_cache_bucket("_yysub_link_cache")
+        now_mono = time.monotonic()
+        sem = asyncio.Semaphore(3)
+
+        async def _resolve_one(item) -> tuple[Any, str | None]:
+            ckey = (client.base_url, str(item.item_id))
+            cached_link = link_cache.get(ckey)
+            if cached_link and now_mono - cached_link[0] < 1800.0 and cached_link[1]:
+                from ..yysub import inject_magnet_dn
+                return item, inject_magnet_dn(str(cached_link[1]), item.name)
+            async with sem:
                 link = await self._run_yysub(yysub_poller._resolve_item_link, client, item, clean_rid)
-            except (YysubAuthError, YysubBlockedError, YysubError) as exc:
-                raise ValueError(str(exc)) from None
-            if link:
-                resolved.append((item, link))
+                if link:
+                    if len(link_cache) > 512:
+                        link_cache.clear()
+                    link_cache[ckey] = (time.monotonic(), link)
+                return item, link
+
+        try:
+            pairs = await asyncio.gather(*(_resolve_one(item) for item in selected))
+        except (YysubAuthError, YysubBlockedError, YysubError) as exc:
+            raise ValueError(str(exc)) from None
+        resolved = [(item, link) for item, link in pairs if link]
         if not resolved:
             raise ValueError("未能获取到任何有效的磁力或电驴链接")
 
-        detail_orig = ""
-        detail_year: int | None = None
-        detail_imdb = ""
-        detail_poster = ""
-        detail_overview = ""
-        detail_genres: list[str] = []
-        detail_cast: list[str] = []
-        try:
-            detail = await self._run_yysub(client.fetch_detail, clean_rid)
-            detail_orig, detail_year = detail.original_title, detail.year
-            detail_imdb = detail.imdb_id
-            detail_poster = detail.poster
-            detail_overview = detail.overview
-            detail_genres = list(detail.genres or [])
-            detail_cast = list(detail.cast or [])
-        except Exception:  # noqa: BLE001
-            pass
+        detail_orig = detail.original_title if detail is not None else ""
+        detail_year: int | None = detail.year if detail is not None else None
+        detail_imdb = detail.imdb_id if detail is not None else ""
+        detail_poster = detail.poster if detail is not None else ""
+        detail_overview = detail.overview if detail is not None else ""
+        detail_genres: list[str] = list(detail.genres or []) if detail is not None else []
+        detail_cast: list[str] = list(detail.cast or []) if detail is not None else []
 
         inferred_seasons = {item.season for item, _ in resolved if item.season is not None}
         effective_season = season if season is not None else (
@@ -540,19 +569,30 @@ class YysubMixin(ServiceBase):
         if src == "yysub":
             client = self._yysub_client()
             cfg = self.pipeline.cfg
+            link_cache = self._yysub_cache_bucket("_yysub_link_cache")
+            now_mono = time.monotonic()
 
-            def _fetch_yy_one(tid: str) -> tuple[str, str]:
+            def _fetch_yy_one(tid: str) -> tuple[str, str, str]:
+                ckey = (client.base_url, tid)
+                cached_link = link_cache.get(ckey)
+                if cached_link and now_mono - cached_link[0] < 1800.0 and cached_link[1]:
+                    link = str(cached_link[1])
+                    return tid, tracker_probe.extract_infohash(link) or "", link
                 with self.pipeline.scope(cfg):
                     try:
                         link = client.fetch_link(tid, way=LINK_WAY_MAGNET, rid=resource_id or None)
-                        return tid, tracker_probe.extract_infohash(link) or ""
+                        return tid, tracker_probe.extract_infohash(link) or "", link
                     except Exception:  # noqa: BLE001
-                        return tid, ""
+                        return tid, "", ""
 
             def _fetch_yy_hashes() -> dict[str, str]:
                 found: dict[str, str] = {}
                 with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(wanted))) as pool:
-                    for tid, h in pool.map(_fetch_yy_one, wanted):
+                    for tid, h, link in pool.map(_fetch_yy_one, wanted):
+                        if link:
+                            if len(link_cache) > 512:
+                                link_cache.clear()
+                            link_cache[(client.base_url, tid)] = (time.monotonic(), link)
                         if h:
                             found[tid] = h
                 return found

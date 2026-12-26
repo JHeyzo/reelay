@@ -29,11 +29,21 @@ class TaskIdsPayload(BaseModel):
     task_ids: list[str] = Field(default_factory=list)
 
 
+class PreviewLinkPayload(BaseModel):
+    text: str = ""
+    urls: list[str] = Field(default_factory=list)
+    use_ai: bool | None = None
+    overrides: dict[str, Any] | None = None
+
+
 class SubmitPayload(BaseModel):
     text: str = ""
     urls: list[str] = Field(default_factory=list)
     save_dir_alias: str | None = None
     replace_task_id: str | None = None
+    auto_approve: bool = False
+    overrides: dict[str, Any] | None = None
+    use_ai: bool | None = None
 
 
 def router(service) -> APIRouter:
@@ -44,6 +54,15 @@ def router(service) -> APIRouter:
                     limit: int = Query(default=100, ge=1, le=500), offset: int = Query(default=0, ge=0)):
         return {"items": service.list_tasks(state=state, source=source, query=query, limit=limit, offset=offset)}
 
+    @api.post("/api/tasks/preview-link")
+    async def preview_link(payload: PreviewLinkPayload):
+        return await service.preview_link(
+            payload.text,
+            urls=payload.urls,
+            use_ai=payload.use_ai,
+            overrides=payload.overrides,
+        )
+
     @api.post("/api/tasks/submit")
     async def submit(payload: SubmitPayload):
         return await service.submit_message(
@@ -51,6 +70,9 @@ def router(service) -> APIRouter:
             urls=payload.urls,
             save_dir_alias=payload.save_dir_alias,
             replace_task_id=payload.replace_task_id,
+            auto_approve=payload.auto_approve,
+            overrides=payload.overrides,
+            use_ai=payload.use_ai,
         )
 
     @api.post("/api/tasks/batch")

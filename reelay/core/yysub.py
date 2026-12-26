@@ -10,12 +10,15 @@
 """
 from __future__ import annotations
 
+import gzip
 import html as html_lib
 import json
 import re
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -614,6 +617,48 @@ def match_search_candidate(
 # --------------------------------------------------------------------------- #
 # HTTP 客户端
 # --------------------------------------------------------------------------- #
+_DIRECT_CLIENT_LOCK = threading.Lock()
+_DIRECT_CLIENT: Any = None
+
+
+def _direct_http_client() -> Any | None:
+    """进程级直连 Keep-Alive 连接池（trust_env=False 严格隔离容器环境代理，自动 gzip 解压）。"""
+    global _DIRECT_CLIENT
+    with _DIRECT_CLIENT_LOCK:
+        if _DIRECT_CLIENT is not None:
+            return _DIRECT_CLIENT
+        try:
+            import httpx2
+            _DIRECT_CLIENT = httpx2.Client(
+                trust_env=False,
+                follow_redirects=True,
+                limits=httpx2.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=60.0),
+            )
+            return _DIRECT_CLIENT
+        except Exception:  # noqa: BLE001 - 无 httpx2 时自动回退标准库 urllib
+            return None
+
+
+def _decode_compressed(raw: bytes, encoding: str | None) -> bytes:
+    enc = (encoding or "").lower().strip()
+    if not raw or not enc:
+        return raw
+    if "gzip" in enc:
+        try:
+            return gzip.decompress(raw)
+        except Exception:  # noqa: BLE001
+            return raw
+    if "deflate" in enc:
+        try:
+            return zlib.decompress(raw)
+        except Exception:  # noqa: BLE001
+            try:
+                return zlib.decompress(raw, -zlib.MAX_WBITS)
+            except Exception:  # noqa: BLE001
+                return raw
+    return raw
+
+
 class YysubClient:
     """同步 HTTP 客户端（在异步上下文里经 asyncio.to_thread 调用）。"""
 
@@ -645,6 +690,7 @@ class YysubClient:
             "User-Agent": USER_AGENT,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+            "Accept-Encoding": "gzip, deflate",
             "Referer": f"{self.base_url}/",
         }
         if with_cookie and self.cookie:
@@ -660,8 +706,9 @@ class YysubClient:
         status = 0
         body_bytes = b""
         try:
-            if via:
-                with proxy.http_client(via).stream("GET", url, headers=headers, timeout=self.timeout, follow_redirects=True) as resp:
+            http_client = proxy.http_client(via) if via else (None if self.use_proxy else _direct_http_client())
+            if http_client is not None:
+                with http_client.stream("GET", url, headers=headers, timeout=self.timeout, follow_redirects=True) as resp:
                     status = resp.status_code
                     chunks = bytearray()
                     for chunk in resp.iter_bytes():
@@ -684,11 +731,12 @@ class YysubClient:
                         chunks += chunk
                         if len(chunks) > MAX_BYTES:
                             raise YysubError(f"页面体积超过 {MAX_BYTES} 字节限制")
-                    body_bytes = bytes(chunks)
+                    content_encoding = resp.headers.get("Content-Encoding") if hasattr(resp, "headers") else None
+                    body_bytes = _decode_compressed(bytes(chunks), content_encoding)
         except urllib.error.HTTPError as exc:
             status = exc.code
             try:
-                body_bytes = exc.read(65536)
+                body_bytes = _decode_compressed(exc.read(65536), exc.headers.get("Content-Encoding") if exc.headers else None)
             except Exception:  # noqa: BLE001
                 body_bytes = b""
         except YysubError:

@@ -257,6 +257,60 @@ class P115Storage(ShareStorage):
         described = describe_share(share_fs, parsed, tmdb_ns=tmdb_ns) if tmdb_ns else describe_share(share_fs, parsed)
         return {**described, **extra}
 
+    def preview_share(self, share_code: str, receive_code: str | None = None) -> dict[str, Any]:
+        """只读读取 115 分享的根目录与视频清单（最多下探 2 层子目录），供粘贴裸 115 链接时自动识别片名与季集。"""
+        client = self._require_client()
+        problem, entries, _ = share_check(client, share_code, receive_code)
+        if problem:
+            return {'ok': False, 'unavailable': problem, 'root_names': [], 'files': [], 'total_size': 0}
+
+        root_names = [str(e.get('name') or '') for e in entries if e.get('name')][:10]
+        videos: list[dict[str, Any]] = []
+        for e in entries:
+            if not e.get('is_dir') and is_video(str(e.get('name') or '')):
+                videos.append({'name': str(e['name']), 'size': e.get('size') if type(e.get('size')) is int else None})
+
+        if not videos and any(e.get('is_dir') for e in entries):
+            try:
+                share_fs = P115Share(client, share_code, receive_code)
+                top_items = share_fs.iterdir(0)
+                root_names = [str(x.get('name') or '') for x in top_items if x.get('name')][:10]
+                dir_items = [x for x in top_items if x.get('is_dir')][:2]
+                for d in dir_items:
+                    for sub in share_fs.iterdir(int(d['id'])):
+                        if not sub.get('is_dir') and is_video(str(sub.get('name') or '')):
+                            videos.append({
+                                'name': str(sub['name']),
+                                'size': sub.get('size') if type(sub.get('size')) is int else None,
+                            })
+                        elif sub.get('is_dir') and len(videos) < 30:
+                            try:
+                                for leaf in share_fs.iterdir(int(sub['id'])):
+                                    if not leaf.get('is_dir') and is_video(str(leaf.get('name') or '')):
+                                        videos.append({
+                                            'name': str(leaf['name']),
+                                            'size': leaf.get('size') if type(leaf.get('size')) is int else None,
+                                        })
+                                    if len(videos) >= 30:
+                                        break
+                            except Exception:  # noqa: BLE001
+                                pass
+                        if len(videos) >= 30:
+                            break
+                    if len(videos) >= 30:
+                        break
+            except Exception as exc:  # noqa: BLE001 - 下探失败仍可用根目录名称做识别
+                log.debug('预览 115 分享下探子目录失败（保留根目录名）：%s', exc)
+
+        total_size = sum(int(v['size']) for v in videos if type(v.get('size')) is int and v['size'] > 0)
+        return {
+            'ok': True,
+            'unavailable': None,
+            'root_names': root_names,
+            'files': videos[:30],
+            'total_size': total_size,
+        }
+
     def browse(self, cid: str, offset: int = 0, limit: int = 100, *, include_files: bool = False) -> dict[str, Any]:
         """管理台选目录或浏览网盘：列出 cid 下的子目录（可选附带文件）与面包屑。"""
         return browse_dirs(self._auth, cid, offset, limit, include_files=include_files)

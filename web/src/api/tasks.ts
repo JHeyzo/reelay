@@ -1,4 +1,6 @@
 import type {
+  ILinkPreviewResult,
+  ILinkSubmitOverrides,
   IParsedResource,
   ISplitCollectionItemInput,
   ISplitCollectionResult,
@@ -38,12 +40,36 @@ export const taskApi = {
   /** saveDirAlias 只对 approve 生效：统一改存到该目录。reject 对失败或待人工的任务是「忽略」，abandon 是「取消任务并清理暂存目录」。 */
   batch: (taskIds: string[], action: 'approve' | 'reject' | 'retry' | 'reparse' | 'abandon', saveDirAlias?: string) =>
     post<IBatchResult>('tasks/batch', { task_ids: taskIds, action, save_dir_alias: saveDirAlias || null }),
-  /** 手动提交包含 115 分享 / 电驴 / 磁力链接的消息，自动识别并进入待确认列表。 */
-  submit: (text: string, saveDirAlias?: string, replaceTaskId?: string) =>
+  /** 粘贴链接即时预识别（自动区分是否配置 AI，并经 TMDB 补全元数据与目标目录）。 */
+  previewLink: (
+    text: string,
+    options?: {
+      useAi?: boolean;
+      overrides?: ILinkSubmitOverrides;
+    },
+  ) => post<ILinkPreviewResult>('tasks/preview-link', {
+    text,
+    ...(options?.useAi !== undefined ? { use_ai: options.useAi } : {}),
+    ...(options?.overrides ? { overrides: options.overrides } : {}),
+  }, 60_000),
+  /** 手动提交包含 115 分享 / 电驴 / 磁力链接的消息，支持直存 115 或送审片，并携带预览确认的覆盖字段。 */
+  submit: (
+    text: string,
+    saveDirAlias?: string,
+    replaceTaskId?: string,
+    options?: {
+      autoApprove?: boolean;
+      overrides?: ILinkSubmitOverrides;
+      useAi?: boolean;
+    },
+  ) =>
     post<ITaskDetail>('tasks/submit', {
       text,
       save_dir_alias: saveDirAlias || null,
       replace_task_id: replaceTaskId || null,
+      auto_approve: Boolean(options?.autoApprove),
+      ...(options?.overrides ? { overrides: options.overrides } : {}),
+      ...(options?.useAi !== undefined ? { use_ai: options.useAi } : {}),
     }, 60_000),
   /** 在电影多正片候选中选定保留的文件并立即触发核验整理入库。 */
   selectFile: (taskId: string, movieFile: string) =>

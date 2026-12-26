@@ -393,6 +393,65 @@ export interface ISplitCollectionResult {
   }>;
 }
 
+export interface ILinkPreviewCandidate {
+  id: number;
+  title: string;
+  year?: number | null;
+  score?: number;
+  media_type?: 'movie' | 'tv';
+}
+
+export interface ILinkPreviewResult {
+  ai_configured: boolean;
+  mode: 'ai' | 'rule';
+  link_kind: 'p115' | 'ed2k' | 'magnet' | 'web' | 'unknown';
+  link_count: number;
+  share_url?: string | null;
+  share_code?: string | null;
+  receive_code?: string | null;
+  bare_magnet?: boolean;
+  magnet_hash?: string | null;
+  share_unavailable?: string | null;
+  root_names: string[];
+  files: Array<{ name: string; size?: number | null }>;
+  total_size_text?: string;
+  is_collection_hint?: boolean;
+  matched: boolean;
+  tmdbid?: number | null;
+  title: string;
+  original_title?: string;
+  year?: number | null;
+  media_type: 'movie' | 'tv' | 'anime';
+  season?: number | null;
+  episodes: number[];
+  resolution?: string | null;
+  poster_path?: string | null;
+  backdrop_path?: string | null;
+  overview?: string;
+  rating?: number | null;
+  genre_ids?: number[];
+  origin_country?: string[];
+  total_episodes?: number | null;
+  candidates?: ILinkPreviewCandidate[];
+  target_preview?: string;
+  resolved_from_web?: boolean;
+  note?: string;
+  tmdb_error?: string | null;
+}
+
+export interface ILinkSubmitOverrides {
+  title?: string;
+  original_title?: string;
+  year?: number | null;
+  media_type?: 'movie' | 'tv' | 'anime';
+  season?: number | null;
+  episodes?: number[];
+  resolution?: string | null;
+  tmdbid?: number | null;
+  poster_path?: string | null;
+  overview?: string;
+}
+
 export interface IExtensionField {
   path: string; label: string; type: 'string' | 'number' | 'boolean';
   choices?: string[]; min?: number; max?: number; required?: boolean;

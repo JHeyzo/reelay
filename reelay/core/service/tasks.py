@@ -12,7 +12,7 @@ from dataclasses import asdict
 from typing import Any
 
 
-from .. import collection_split, ignored, messages, runtime, subscriptions, works
+from .. import collection_split, ignored, link_preview, messages, runtime, subscriptions, works
 from ..contracts import ParsedResource, PipelineContext, RawMessage, TaskState
 from ..media import RESOLUTION_LABELS, incoming_movie_rank, incoming_pair_rank, is_episodic, is_video, planned_pairs
 from ..parse_rules import parse_115_url, parse_ed2k, parse_magnet
@@ -1087,6 +1087,101 @@ class TaskOpsMixin(ServiceBase):
         await self.pipeline.refresh_task(task_id)
         return self.get_task(task_id)
 
+    async def preview_link(
+        self,
+        text: str,
+        *,
+        urls: list[str] | None = None,
+        use_ai: bool | None = None,
+        overrides: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """粘贴链接（115 分享 / 电驴 / 磁力 / 资源站链接）即时预识别。
+
+        明确区分是否配置 AI：已配置 AI 时默认启用 AI 深度识别（可传 use_ai=False 切仅规则）；
+        未配置 AI 时自动走确定性规则 + TMDB 补全，绝不报错阻断。
+        """
+        self.pipeline.reload_config()
+        cleaned_text = (text or "").strip()
+        cleaned_urls = [u.strip() for u in (urls or []) if isinstance(u, str) and u.strip()]
+        if not cleaned_text and not cleaned_urls:
+            raise ValueError("请粘贴 115 分享、电驴、磁力或资源站链接")
+
+        combined_text = cleaned_text or "\n".join(cleaned_urls)
+        effective_text = combined_text
+        effective_urls = list(cleaned_urls)
+
+        temp_raw = RawMessage(source="手动提交", msg_id="preview-tmp", text=effective_text, urls=effective_urls)
+        temp_ctx = PipelineContext(
+            raw=temp_raw,
+            task_id="preview-tmp",
+            source_rule=dict(self.pipeline.rule_for("手动提交")),
+            save_dir_alias=self.pipeline.cfg["defaults"]["save_to"],
+            save_dir_cid=str(self.pipeline.save_dirs.get(self.pipeline.cfg["defaults"]["save_to"]) or ""),
+        )
+        storage = self.pipeline.services.storage_for(temp_ctx)
+
+        has_builtin = bool(
+            parse_115_url(effective_text, effective_urls)[1]
+            or parse_ed2k(effective_text, effective_urls)
+            or parse_magnet(effective_text, effective_urls)
+        )
+        resolved_from_web = False
+        if not has_builtin:
+            resolved_web = await self._resolve_web_source_url(effective_text, effective_urls)
+            if resolved_web is not None:
+                effective_text, effective_urls = resolved_web
+                resolved_from_web = True
+                has_builtin = bool(
+                    parse_115_url(effective_text, effective_urls)[1]
+                    or parse_ed2k(effective_text, effective_urls)
+                    or parse_magnet(effective_text, effective_urls)
+                )
+        if not has_builtin and not (hasattr(storage, "extract_links") and storage.extract_links(effective_text, effective_urls)):
+            raise ValueError("未在内容中识别到 115 分享、电驴、磁力或支持的资源站链接")
+
+        # 115 分享链接：只读拉取根目录名与视频清单（不占空间、不转存），让裸链接也能自动识别
+        share_info: dict[str, Any] | None = None
+        _, share_code, recv_code = parse_115_url(effective_text, effective_urls)
+        if share_code and hasattr(storage, "preview_share") and getattr(storage, "ready", lambda: True)():
+            def _read_share_sync() -> dict[str, Any]:
+                with self.pipeline.scope(temp_ctx):
+                    return storage.preview_share(share_code, recv_code)
+
+            try:
+                share_info = await asyncio.wait_for(asyncio.to_thread(_read_share_sync), timeout=12.0)
+            except Exception as exc:  # noqa: BLE001 - 读取分享异常不阻断预览，允许继续按文案或手填
+                log.warning("预览读取 115 分享失败（%s）：%s", share_code, exc)
+                share_info = {"ok": False, "unavailable": None, "root_names": [], "files": [], "total_size": 0}
+
+        with self.pipeline.scope(temp_ctx):
+            result = await link_preview.analyze_pasted_link(
+                effective_text,
+                urls=effective_urls,
+                share_info=share_info,
+                use_ai=use_ai,
+                overrides=overrides,
+                cfg=self.pipeline.cfg,
+            )
+
+        if resolved_from_web and result.get("link_kind") == "unknown":
+            result["link_kind"] = "web"
+
+        temp_parsed = ParsedResource(
+            is_media=True,
+            media_type=result.get("media_type") or "movie",
+            title=result.get("title") or None,
+            year=result.get("year"),
+            season=result.get("season"),
+            episodes=list(result.get("episodes") or []),
+            resolution=result.get("resolution"),
+            genre_ids=list(result.get("genre_ids") or []),
+            origin_country=list(result.get("origin_country") or []),
+        )
+        routed = await self._route_movie_target(temp_ctx, temp_parsed)
+        result["target_preview"] = routed["preview"]
+        result["resolved_from_web"] = resolved_from_web
+        return result
+
     async def submit_message(
         self,
         text: str,
@@ -1097,11 +1192,14 @@ class TaskOpsMixin(ServiceBase):
         extra: dict[str, Any] | None = None,
         auto_approve: bool = False,
         replace_task_id: str | None = None,
+        overrides: dict[str, Any] | None = None,
+        use_ai: bool | None = None,
     ) -> dict[str, Any]:
         """网页端提交包含 115 分享 / 电驴 / 磁力链接的消息。
 
-        - ``auto_approve=False``（默认，如手动粘贴陌生链接）：走完识别、TMDB 与分享读取并进入待确认列表；
-        - ``auto_approve=True``（如聚合搜片亲选入库）：走完结构化识别与 TMDB 后跳过审片，直接进入 APPROVED 队列交由 Worker 转存 115。
+        - ``auto_approve=False``（默认，送审片）：走完识别、TMDB 与分享读取并进入待确认列表；
+        - ``auto_approve=True``（聚合搜片或粘贴预览确认直存 115）：跳过审片，直接进入 QUEUED 队列交由 Worker 转存 115。
+        - ``overrides``（可选）：用户在粘贴预览卡确认/微调过的片名、年份、类型、季集与 tmdbid，直接作为结构化数据保留，绝不丢弃。
         """
         self.pipeline.reload_config()
         cleaned_text = (text or "").strip()
@@ -1114,6 +1212,41 @@ class TaskOpsMixin(ServiceBase):
         merged_extra = {"manual_submit": True, **(extra or {})}
         if auto_approve:
             merged_extra["direct_save"] = True
+
+        # 若前端预览卡已确认或微调了元数据，打包进 structured_media，确保识别结果与预览所见 100% 一致
+        ov = overrides if isinstance(overrides, dict) else {}
+        if ov and "structured_media" not in merged_extra:
+            ov_title = str(ov.get("title") or "").strip()
+            if ov_title:
+                sm: dict[str, Any] = {
+                    "title": ov_title,
+                    "source_label": (source or "手动提交").strip() or "手动提交",
+                }
+                if ov.get("media_type") in ("movie", "tv", "anime"):
+                    sm["media_type"] = ov["media_type"]
+                raw_y = ov.get("year")
+                if isinstance(raw_y, int) and not isinstance(raw_y, bool) and 1900 <= raw_y <= 2100:
+                    sm["year"] = raw_y
+                elif isinstance(raw_y, str) and raw_y.strip().isdigit() and 1900 <= int(raw_y.strip()) <= 2100:
+                    sm["year"] = int(raw_y.strip())
+                raw_s = ov.get("season")
+                if sm.get("media_type") != "movie":
+                    if isinstance(raw_s, int) and not isinstance(raw_s, bool) and 0 <= raw_s <= 100:
+                        sm["season"] = raw_s
+                    elif isinstance(raw_s, str) and raw_s.strip().isdigit():
+                        sm["season"] = int(raw_s.strip())
+                    if isinstance(ov.get("episodes"), list):
+                        eps = sorted({int(e) for e in ov["episodes"] if isinstance(e, int) and 1 <= e <= 2000})
+                        if eps:
+                            sm["episodes"] = eps
+                for k in ("original_title", "resolution", "poster", "overview"):
+                    val = str(ov.get(k) or "").strip()
+                    if val:
+                        sm[k] = val
+                if ov.get("poster_path") and not sm.get("poster"):
+                    sm["poster"] = str(ov["poster_path"]).strip()
+                merged_extra["structured_media"] = sm
+
         raw = RawMessage(
             source=(source or "手动提交").strip() or "手动提交",
             msg_id=f"manual-{uuid.uuid4().hex[:12]}",
@@ -1153,6 +1286,7 @@ class TaskOpsMixin(ServiceBase):
             "approval_mode": "auto" if auto_approve else "manual",
             "decision": "default",
             "subscriptions_only": False,
+            **({"parser": "regex"} if use_ai is False else {}),
         }
         if save_dir_alias:
             ctx.save_dir_alias = save_dir_alias
@@ -1161,6 +1295,13 @@ class TaskOpsMixin(ServiceBase):
         await self.pipeline.process_received(ctx)
         fresh = self.store.get_task(ctx.task_id)
         if fresh and fresh.parsed and fresh.parsed.has_link():
+            # 纯哈希裸磁力无片名时直存 115：写入占位名放行云下载，落地拿到真实文件名后再识别整理
+            if auto_approve and not (fresh.parsed.title or "").strip() and fresh.parsed.magnet:
+                h = str(fresh.parsed.magnet[0].get("hash") or "")[:8]
+                fresh.parsed.title = f"磁力资源-{h or fresh.task_id[:6]}"
+                fresh.parsed.media_type = fresh.parsed.media_type or "movie"
+                fresh.ns("task")["auto_identify_on_land"] = True
+                fresh.log("纯哈希裸磁力无片名：先送入 115 云下载，待落地拿到真实文件名后处理")
             # 用户主动通过聚合搜片或手动粘贴提交该作品：若原本在「不再接收」中，自动恢复接收，避免后续新集被静默吞掉
             blocked = ignored.match(self.store.ignored_works(), fresh.parsed, fresh.meta.get("tmdb", {}))
             if blocked and blocked.get("id") is not None:
@@ -1178,9 +1319,9 @@ class TaskOpsMixin(ServiceBase):
                     fresh.state = TaskState.QUEUED
                     fresh.ns("task")["approved_by_user"] = True
                     fresh.ns("library")["preview"] = self.pipeline.display_target(self.pipeline.target_preview(fresh))
-                    fresh.log("搜片直通 115：已跳过审片，直接加入转存队列")
+                    fresh.log("已确认直存 115：跳过审片，直接加入转存队列")
                     self.store.save_task(fresh)
-                elif blocked:
+                elif blocked or fresh.ns("task").get("auto_identify_on_land"):
                     self.store.save_task(fresh)
             elif fresh.state in (TaskState.SKIPPED, TaskState.REJECTED):
                 fresh.state = TaskState.PENDING_APPROVAL
