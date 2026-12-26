@@ -324,10 +324,73 @@ export interface ITaskDetail extends ITaskSummary {
   /** 115 云下载 / 转存落盘的后台自动蹲守状态。 */
   cloud_recheck?: ICloudRecheck | null;
   /** 电影多正片候选等待人工选择时的候选文件列表。 */
-  manual_candidates?: Array<{ name: string; size?: number | null }>;
+  manual_candidates?: Array<{ id?: string; name: string; size?: number | null }>;
   /** 失败或待人工任务的原因与建议操作。 */
   explanation?: IExplanation | null;
   actions: TaskActionName[];
+}
+
+export interface ISplitPreviewCandidate {
+  id: number;
+  title: string;
+  year?: number | null;
+  score?: number;
+}
+
+export interface ISplitPreviewItem {
+  file_id?: string | null;
+  file_name: string;
+  size?: number | null;
+  selected: boolean;
+  is_extra?: boolean;
+  guessed_title: string;
+  guessed_year?: number | null;
+  resolution?: string | null;
+  matched: boolean;
+  title: string;
+  original_title?: string;
+  year?: number | null;
+  tmdbid?: number | null;
+  poster_path?: string | null;
+  rating?: number | null;
+  genre_ids?: number[];
+  origin_country?: string[];
+  collection_name?: string;
+  target_preview?: string;
+  candidates?: ISplitPreviewCandidate[];
+  note?: string;
+  error?: string | null;
+}
+
+export interface ISplitPreviewResponse {
+  task_id: string;
+  total: number;
+  matched_count: number;
+  items: ISplitPreviewItem[];
+}
+
+export interface ISplitCollectionItemInput {
+  file_id?: string | null;
+  file_name: string;
+  title: string;
+  year?: number | null;
+  tmdbid?: number | null;
+}
+
+export interface ISplitCollectionResult {
+  ok: boolean;
+  parent_task_id: string;
+  created_count: number;
+  children: Array<{
+    task_id: string;
+    file_id: string;
+    file_name: string;
+    title: string;
+    year?: number | null;
+    tmdbid?: number | null;
+    state: string;
+    target_preview?: string;
+  }>;
 }
 
 export interface IExtensionField {

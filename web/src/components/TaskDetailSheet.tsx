@@ -1,5 +1,5 @@
 import {
-  AlertTriangle, Ban, BellPlus, Check, ChevronDown, CircleAlert, Clock, Copy, FolderTree, Loader2, Pencil, RefreshCw, RotateCcw, Search, ShieldCheck, Star, Trash2, X,
+  AlertTriangle, Ban, BellPlus, Check, ChevronDown, CircleAlert, Clock, Copy, FolderTree, Layers, Loader2, Pencil, RefreshCw, RotateCcw, Search, ShieldCheck, Star, Trash2, X,
 } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
@@ -12,6 +12,7 @@ import { MediaCover } from '@/components/app/MediaCover';
 import { Select } from '@/components/app/Select';
 import { Sheet } from '@/components/app/Sheet';
 import { StatusBadge, ToneBadge } from '@/components/app/StatusBadge';
+import { CollectionSplitSheet } from '@/components/CollectionSplitSheet';
 import { ConflictDialog, OrganizeConflict } from '@/components/OrganizeConflict';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -315,6 +316,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
   const canSearchAlt = Boolean(detail && detail.state !== 'done' && searchTitle);
   const cloudRecheck = detail?.cloud_recheck ?? null;
   const [copiedOrig, setCopiedOrig] = useState(false);
+  const [splitOpen, setSplitOpen] = useState(false);
 
   const copyOriginalTitle = () => {
     if (!originalTitle) return;
@@ -472,6 +474,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
   };
 
   return (
+    <>
     <Sheet
       open={taskId !== null}
       onOpenChange={(open) => { if (!open) requestClose(); }}
@@ -615,15 +618,39 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
             </div>
           ) : null}
 
-          {/* 多个正片候选：网页端直接点选保留哪一份，无需切回 115 App */}
+          {/* 多个正片候选：支持单选保留，或按电影合集一键识别拆分入库 */}
           {manualCandidates.length > 0 ? (
-            <div className="rounded-xl border border-primary/40 bg-primary/8 p-3.5 space-y-2.5">
+            <div className="rounded-xl border border-primary/40 bg-primary/8 p-3.5 space-y-3">
               <div className="space-y-0.5">
-                <p className="text-[13px] font-semibold text-foreground">115 已下载完成 · 请点选要保留的正片文件</p>
+                <p className="text-[13px] font-semibold text-foreground">115 已下载完成 · 请选择处理方式</p>
                 <p className="text-xs text-muted-foreground">
-                  点击下方任意一个文件，后台会立刻按你选的版本完成核验并整理入库（推荐优先选 `.mkv`）。
+                  {manualCandidates.length >= 2
+                    ? '如果是多部电影合集，推荐直接拆分入库（零重下）；若只是同一部电影的多个版本，点下方单条「选这个」即可。'
+                    : '点击下方文件，后台会立刻按你选的版本完成核验并整理入库（推荐优先选 `.mkv`）。'}
                 </p>
               </div>
+              {manualCandidates.length >= 2 ? (
+                <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-primary/45 bg-card/90 px-3 py-2.5">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <p className="text-xs font-semibold text-foreground">
+                      这是多部电影合集？（共 {manualCandidates.length} 个视频）
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">
+                      逐一识别每部电影的 TMDB 规范名并原地分目录整理，已下载文件不用重下
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => setSplitOpen(true)}
+                    className="shrink-0"
+                  >
+                    <Layers className="size-3.5" />
+                    按多部电影拆分入库
+                  </Button>
+                </div>
+              ) : null}
               <div className="space-y-1.5">
                 {manualCandidates.map((cand) => {
                   const ext = cand.name.includes('.') ? cand.name.split('.').pop()?.toUpperCase() : '';
@@ -825,5 +852,17 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
         </div>
       )}
     </Sheet>
+    <CollectionSplitSheet
+      open={splitOpen && Boolean(detail)}
+      taskId={detail?.task_id ?? null}
+      parentTitle={parsed?.title ?? undefined}
+      onClose={() => setSplitOpen(false)}
+      onCompleted={() => {
+        setSplitOpen(false);
+        onChanged?.();
+        onClose();
+      }}
+    />
+    </>
   );
 }

@@ -6,14 +6,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import uuid
 from dataclasses import asdict
 from typing import Any
 
 
-from .. import ignored, messages, runtime, subscriptions, works
+from .. import collection_split, ignored, messages, runtime, subscriptions, works
 from ..contracts import ParsedResource, PipelineContext, RawMessage, TaskState
-from ..media import RESOLUTION_LABELS, incoming_movie_rank, incoming_pair_rank, is_episodic, planned_pairs
+from ..media import RESOLUTION_LABELS, incoming_movie_rank, incoming_pair_rank, is_episodic, is_video, planned_pairs
 from ..parse_rules import parse_115_url, parse_ed2k, parse_magnet
 from ..validation import MEDIA_SCHEMA, validate_resource
 from .base import _BUSY, ConflictError, NotFoundError, ServiceBase
@@ -535,6 +536,498 @@ class TaskOpsMixin(ServiceBase):
         ctx.state = TaskState.QUEUED
         ctx.log(f"管理端选定正片文件「{chosen}」，开始核验并整理入库")
         self._update(ctx, expected=TaskState.NEED_MANUAL)
+
+    @staticmethod
+    def _natural_sort_key(name: str) -> list[Any]:
+        parts = re.split(r"(\d+)", (name or "").lower())
+        return [int(p) if p.isdigit() else p for p in parts]
+
+    async def _staged_videos_for_split(
+        self,
+        ctx: PipelineContext,
+        *,
+        allow_fallback_candidates: bool = False,
+    ) -> list[dict[str, Any]]:
+        """获取待拆分任务的暂存视频列表（优先直接实盘扫描暂存目录，保证老任务也能拿到真实文件 ID）。"""
+        storage = self.pipeline.services.storage_for(ctx)
+        videos: list[dict[str, Any]] = []
+        if hasattr(storage, "list_staged_videos"):
+            try:
+                with self.pipeline.scope(ctx):
+                    videos = await storage.list_staged_videos(ctx)
+            except Exception as exc:  # noqa: BLE001
+                if not allow_fallback_candidates:
+                    raise ValueError(f"读取 115 暂存目录失败，请稍后重试：{exc}") from None
+                log.warning("预览合集拆分时扫描暂存目录失败，暂用缓存候选列表：%s", exc)
+        elif hasattr(storage, "library"):
+            manifest = ctx.ns("storage").get("manifest") or {}
+            stage = manifest.get("staging_cid")
+            if stage not in (None, ""):
+                try:
+                    drive = storage.library()
+
+                    def _walk_library(cid: Any, depth: int = 0) -> list[dict[str, Any]]:
+                        if depth > 4:
+                            return []
+                        found: list[dict[str, Any]] = []
+                        for entry in drive.iterdir(cid):
+                            if entry.get("is_dir") or entry.get("is_directory"):
+                                found.extend(_walk_library(entry["id"], depth + 1))
+                            elif is_video(str(entry.get("name") or "")):
+                                found.append(
+                                    {
+                                        "id": entry["id"],
+                                        "name": str(entry.get("name") or ""),
+                                        "size": entry.get("size"),
+                                        "sha1": entry.get("sha1"),
+                                        "is_dir": False,
+                                    }
+                                )
+                        return found
+
+                    with self.pipeline.scope(ctx):
+                        videos = await asyncio.to_thread(_walk_library, stage)
+                except Exception as exc:  # noqa: BLE001
+                    if not allow_fallback_candidates:
+                        raise ValueError(f"读取暂存目录失败：{exc}") from None
+                    log.warning("通过 library() 扫描暂存目录失败：%s", exc)
+
+        if not videos and allow_fallback_candidates:
+            cands = (ctx.meta.get("storage") or {}).get("manual_candidates") or []
+            videos = [
+                {
+                    **({"id": c["id"]} if c.get("id") is not None else {}),
+                    "name": str(c.get("name") or ""),
+                    "size": c.get("size") if type(c.get("size")) is int else None,
+                    "is_dir": False,
+                }
+                for c in cands
+                if isinstance(c, dict) and c.get("name")
+            ]
+
+        videos = [v for v in videos if v.get("name")]
+        videos.sort(key=lambda v: self._natural_sort_key(str(v.get("name") or "")))
+        return videos
+
+    async def _route_movie_target(
+        self,
+        ctx: PipelineContext,
+        parsed: ParsedResource,
+    ) -> dict[str, Any]:
+        """通过已注册的 before_save 钩子（如 LibraryRouter）算出该部电影的保存目录与二级分类子目录，避免核心层直接依赖插件。"""
+        temp_ctx = PipelineContext(
+            raw=ctx.raw,
+            task_id=f"{ctx.task_id}-route",
+            source_rule=dict(ctx.source_rule),
+            parsed=parsed,
+            save_dir_alias=ctx.save_dir_alias,
+            save_dir_cid=ctx.save_dir_cid,
+        )
+        await self.pipeline.run_hooks("before_save", temp_ctx)
+        lib_ns = temp_ctx.meta.get("library") or {}
+        alias = temp_ctx.save_dir_alias or ctx.save_dir_alias or ctx.source_rule.get("save_to") or self.pipeline.cfg["defaults"]["save_to"]
+        if alias not in self.pipeline.save_dirs:
+            alias = ctx.save_dir_alias or self.pipeline.cfg["defaults"]["save_to"]
+        cid = str(self.pipeline.save_dirs.get(alias) or ctx.save_dir_cid or "")
+        rel = str(lib_ns.get("relative_category") or "")
+        preview = f"{alias}/{rel}" if rel else str(alias)
+        return {
+            "alias": str(alias),
+            "cid": cid,
+            "category_path": lib_ns.get("category_path"),
+            "relative_category": rel,
+            "note": lib_ns.get("note"),
+            "preview": self.pipeline.display_target(preview),
+        }
+
+    async def preview_split_collection(
+        self,
+        task_id: str,
+        *,
+        overrides: dict[str, dict[str, Any]] | None = None,
+        only_files: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """扫描已下载到 115 暂存目录的合集视频，并发解析文件名与 TMDB 电影元数据，返回给网页端预览确认。"""
+        self.pipeline.reload_config()
+        ctx = self._require_unknown_transfer(task_id)
+        videos = await self._staged_videos_for_split(ctx, allow_fallback_candidates=True)
+        if not videos:
+            raise ValueError("暂存目录里没有可拆分的视频文件，请先点击「核验」确认文件状态")
+
+        wanted_set = {str(name).strip() for name in (only_files or []) if str(name).strip()}
+        if wanted_set:
+            videos = [v for v in videos if str(v.get("name") or "") in wanted_set]
+            if not videos:
+                raise ValueError("未找到需要重新识别的文件")
+
+        override_map = overrides if isinstance(overrides, dict) else {}
+        with self.pipeline.scope(ctx):
+            language = str(runtime.get("tmdb.language", "zh-CN") or "zh-CN")
+            timeout = float(runtime.get("tmdb.timeout", 10) or 10)
+
+        sem = asyncio.Semaphore(4)
+
+        async def _identify_one(video: dict[str, Any]) -> dict[str, Any]:
+            fname = str(video.get("name") or "")
+            ov = override_map.get(fname) if isinstance(override_map.get(fname), dict) else {}
+            title_ov = str(ov.get("title") or "").strip() or None
+            raw_year = ov.get("year")
+            year_ov: int | None = None
+            if isinstance(raw_year, int) and not isinstance(raw_year, bool):
+                year_ov = raw_year
+            elif isinstance(raw_year, str) and raw_year.strip().isdigit():
+                year_ov = int(raw_year.strip())
+            raw_tmdb = ov.get("tmdbid")
+            tmdb_ov: int | None = None
+            if isinstance(raw_tmdb, int) and not isinstance(raw_tmdb, bool) and raw_tmdb > 0:
+                tmdb_ov = raw_tmdb
+            elif isinstance(raw_tmdb, str) and raw_tmdb.strip().isdigit() and int(raw_tmdb.strip()) > 0:
+                tmdb_ov = int(raw_tmdb.strip())
+
+            def _run_sync() -> dict[str, Any]:
+                with self.pipeline.scope(ctx):
+                    return collection_split.identify_movie_file(
+                        fname,
+                        title_override=title_ov,
+                        year_override=year_ov,
+                        tmdbid_override=tmdb_ov,
+                        language=language,
+                        timeout=timeout,
+                    )
+
+            async with sem:
+                info = await asyncio.to_thread(_run_sync)
+
+            temp_parsed = ParsedResource(
+                is_media=True,
+                media_type="movie",
+                title=info.get("title") or info.get("guessed_title") or "",
+                year=info.get("year"),
+                resolution=info.get("resolution"),
+                release=info.get("release") or {},
+                genre_ids=list(info.get("genre_ids") or []),
+                origin_country=list(info.get("origin_country") or []),
+            )
+            routed = await self._route_movie_target(ctx, temp_parsed)
+            return {
+                "file_id": str(video["id"]) if video.get("id") is not None else None,
+                "file_name": fname,
+                "size": video.get("size") if type(video.get("size")) is int else None,
+                "selected": not bool(info.get("is_extra")),
+                "is_extra": bool(info.get("is_extra")),
+                "guessed_title": info.get("guessed_title") or "",
+                "guessed_year": info.get("guessed_year"),
+                "resolution": info.get("resolution"),
+                "matched": bool(info.get("matched")),
+                "title": info.get("title") or "",
+                "original_title": info.get("original_title") or "",
+                "year": info.get("year"),
+                "tmdbid": info.get("tmdbid"),
+                "poster_path": info.get("poster_path"),
+                "rating": info.get("rating"),
+                "genre_ids": list(info.get("genre_ids") or []),
+                "origin_country": list(info.get("origin_country") or []),
+                "collection_name": info.get("collection_name") or "",
+                "target_preview": routed["preview"],
+                "candidates": list(info.get("candidates") or []),
+                "note": info.get("note") or "",
+                "error": info.get("error"),
+            }
+
+        results = await asyncio.gather(*(_identify_one(v) for v in videos))
+        return {
+            "task_id": task_id,
+            "total": len(results),
+            "matched_count": sum(1 for r in results if r["matched"]),
+            "items": list(results),
+        }
+
+    async def split_collection_files(self, task_id: str, items: list[dict[str, Any]]) -> dict[str, Any]:
+        """将已下载到 115 暂存目录的多部电影合集拆分为独立 STORED 子任务，零重下原地整理入库并关闭父任务。"""
+        self.pipeline.reload_config()
+        if not isinstance(items, list) or not items:
+            raise ValueError("请至少勾选一部要拆分入库的电影")
+        ctx = self._require_unknown_transfer(task_id)
+        parent_storage = ctx.ns("storage")
+        parent_manifest = parent_storage.get("manifest")
+        if not isinstance(parent_manifest, dict) or parent_manifest.get("staging_cid") in (None, ""):
+            raise ConflictError("该任务缺少暂存目录信息，无法拆分入库")
+
+        staged_videos = await self._staged_videos_for_split(ctx, allow_fallback_candidates=False)
+        if not staged_videos:
+            raise ValueError("115 暂存目录内未找到可拆分的视频文件，请先核验文件状态")
+
+        by_id = {str(v["id"]): v for v in staged_videos if v.get("id") is not None}
+        by_name = {str(v["name"]): v for v in staged_videos if v.get("name")}
+
+        selected_specs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        seen_file_ids: set[str] = set()
+        for raw_item in items:
+            if not isinstance(raw_item, dict):
+                continue
+            fid = str(raw_item.get("file_id") or "").strip()
+            fname = str(raw_item.get("file_name") or "").strip()
+            file_rec = by_id.get(fid) if fid else None
+            if file_rec is None and fname:
+                file_rec = by_name.get(fname)
+            if file_rec is None or file_rec.get("id") is None:
+                raise ValueError(f"在 115 暂存目录中未找到文件「{fname or fid}」，请刷新预览后重试")
+            key = str(file_rec["id"])
+            if key in seen_file_ids:
+                continue
+            seen_file_ids.add(key)
+            selected_specs.append((raw_item, file_rec))
+
+        if not selected_specs:
+            raise ValueError("请至少勾选一部有效的视频文件")
+
+        with self.pipeline.scope(ctx):
+            language = str(runtime.get("tmdb.language", "zh-CN") or "zh-CN")
+            timeout = float(runtime.get("tmdb.timeout", 10) or 10)
+            provider_name = str(parent_storage.get("provider") or runtime.storage_name(ctx, self.pipeline.task_config(ctx)) or "p115")
+
+        parent_code = (ctx.parsed.link_code() if ctx.parsed else None) or f"task:{ctx.task_id}"
+        sem = asyncio.Semaphore(4)
+
+        async def _prepare_child_meta(raw_item: dict[str, Any], file_rec: dict[str, Any]) -> dict[str, Any]:
+            fname = str(file_rec.get("name") or "")
+            user_title = str(raw_item.get("title") or "").strip()
+            raw_year = raw_item.get("year")
+            user_year: int | None = None
+            if isinstance(raw_year, int) and not isinstance(raw_year, bool) and 1900 <= raw_year <= 2100:
+                user_year = raw_year
+            elif isinstance(raw_year, str) and raw_year.strip().isdigit():
+                val = int(raw_year.strip())
+                if 1900 <= val <= 2100:
+                    user_year = val
+            raw_tmdb = raw_item.get("tmdbid")
+            user_tmdb: int | None = None
+            if isinstance(raw_tmdb, int) and not isinstance(raw_tmdb, bool) and raw_tmdb > 0:
+                user_tmdb = raw_tmdb
+            elif isinstance(raw_tmdb, str) and raw_tmdb.strip().isdigit() and int(raw_tmdb.strip()) > 0:
+                user_tmdb = int(raw_tmdb.strip())
+
+            parsed_fn = collection_split.parse_movie_filename(fname)
+
+            def _fetch_sync() -> dict[str, Any]:
+                with self.pipeline.scope(ctx):
+                    if user_tmdb is not None:
+                        return collection_split.identify_movie_file(
+                            fname,
+                            title_override=user_title or None,
+                            year_override=user_year,
+                            tmdbid_override=user_tmdb,
+                            language=language,
+                            timeout=timeout,
+                        )
+                    if user_title:
+                        # 用户在预览里已明确确认自定义片名（未绑 tmdbid），尊重用户输入，不再强行覆盖片名
+                        return {
+                            "file_name": fname,
+                            "guessed_title": parsed_fn["title"],
+                            "guessed_year": parsed_fn["year"],
+                            "resolution": parsed_fn["resolution"],
+                            "release": parsed_fn["release"],
+                            "matched": False,
+                            "title": user_title,
+                            "original_title": "",
+                            "year": user_year if user_year is not None else parsed_fn["year"],
+                            "tmdbid": None,
+                            "poster_path": None,
+                            "backdrop_path": None,
+                            "overview": "",
+                            "rating": None,
+                            "genre_ids": [],
+                            "origin_country": [],
+                            "languages": [],
+                            "cast": [],
+                            "collection_id": None,
+                            "collection_name": "",
+                        }
+                    return collection_split.identify_movie_file(
+                        fname,
+                        language=language,
+                        timeout=timeout,
+                    )
+
+            async with sem:
+                meta = await asyncio.to_thread(_fetch_sync)
+            # 若用户手动改写了片名且同时保留了 tmdbid，以 TMDB 规范名为准除非用户改了不同片名
+            if user_title and not meta.get("matched"):
+                meta["title"] = user_title
+            if user_year is not None and not meta.get("year"):
+                meta["year"] = user_year
+            return meta
+
+        prepared_metas = await asyncio.gather(*(_prepare_child_meta(raw_item, file_rec) for raw_item, file_rec in selected_specs))
+
+        created_summary: list[dict[str, Any]] = []
+        created_ids: list[str] = []
+
+        for (_, file_rec), meta in zip(selected_specs, prepared_metas, strict=True):
+            fid = str(file_rec["id"])
+            fname = str(file_rec.get("name") or "")
+            final_title = str(meta.get("title") or meta.get("guessed_title") or "").strip()
+            final_year = meta.get("year")
+            child_share_code = f"{parent_code}#split:{fid}"
+
+            raw_fields: dict[str, Any] = {}
+            if meta.get("tmdbid"):
+                raw_fields["tmdbid"] = int(meta["tmdbid"])
+                raw_fields["metadata_source"] = "TMDB"
+            for field in (
+                "poster_path",
+                "backdrop_path",
+                "original_title",
+                "overview",
+                "rating",
+                "languages",
+                "cast",
+                "collection_id",
+                "collection_name",
+            ):
+                if meta.get(field):
+                    raw_fields[field] = meta[field]
+
+            child_parsed = ParsedResource(
+                is_media=True,
+                media_type="movie",
+                title=final_title or None,
+                year=final_year,
+                resolution=meta.get("resolution") or (ctx.parsed.resolution if ctx.parsed else None),
+                release=dict(meta.get("release") or {}),
+                genre_ids=list(meta.get("genre_ids") or []),
+                origin_country=list(meta.get("origin_country") or []),
+                share_code=child_share_code,
+                raw_fields=raw_fields,
+            )
+            routed = await self._route_movie_target(ctx, child_parsed)
+
+            child_raw = RawMessage(
+                source=ctx.raw.source,
+                msg_id=f"split-{ctx.task_id}-{fid}",
+                text=f"合集拆分：{final_title or fname}" + (f" ({final_year})" if final_year else "") + f"\n文件：{fname}",
+                urls=[],
+                extra={
+                    "split_from": ctx.task_id,
+                    "split_file_id": fid,
+                    "direct_save": True,
+                },
+            )
+            child_ctx = PipelineContext(
+                raw=child_raw,
+                task_id=uuid.uuid4().hex[:12],
+                source_rule=dict(ctx.source_rule),
+                parsed=child_parsed,
+                save_dir_alias=routed["alias"],
+                save_dir_cid=routed["cid"],
+            )
+            if meta.get("matched") and meta.get("tmdbid"):
+                child_ctx.ns("tmdb").update(
+                    matched=True,
+                    tmdbid=int(meta["tmdbid"]),
+                    kind="movie",
+                    score=float(meta.get("score") or 1.0),
+                )
+            else:
+                child_ctx.ns("tmdb")["matched"] = False
+
+            lib_ns = child_ctx.ns("library")
+            if routed.get("category_path"):
+                lib_ns["category_path"] = routed["category_path"]
+                lib_ns["relative_category"] = routed["relative_category"]
+            lib_ns["preview"] = routed["preview"]
+            if routed.get("note"):
+                lib_ns["note"] = routed["note"]
+
+            to_cid_val: int | str = int(routed["cid"]) if str(routed["cid"]).isdecimal() else routed["cid"]
+            child_manifest = {
+                "to_cid": to_cid_val,
+                "staging_cid": parent_manifest["staging_cid"],
+                "staging_parent_cid": parent_manifest.get("staging_parent_cid"),
+                "files": [file_rec],
+                "episodes": [],
+                "season": None,
+                "pairs": [],
+            }
+            child_storage = child_ctx.ns("storage")
+            child_storage["provider"] = provider_name
+            child_storage["phase"] = "stored"
+            child_storage["manifest"] = child_manifest
+            child_storage["landed"] = [file_rec]
+            child_storage["identity"] = {
+                "provider": provider_name,
+                "cid": routed["cid"],
+                "share_code": child_share_code,
+                "work": works.of(child_parsed, child_ctx.meta.get("tmdb")),
+                "title": child_parsed.title,
+                "season": None,
+                "episodes": [],
+                "pairs": [],
+            }
+            child_storage["pending_dedup_commit"] = True
+            child_ctx.result = {"storage_verified": True, "verified": False, "via": "collection_split"}
+
+            child_task_ns = child_ctx.ns("task")
+            child_task_ns["approved_by_user"] = True
+            child_task_ns["retry_from"] = TaskState.STORED.value
+            child_task_ns["split_from"] = ctx.task_id
+
+            if final_title:
+                child_ctx.state = TaskState.STORED
+                child_ctx.log(
+                    f"从合集任务 {ctx.task_id} 拆分创建（零重下）：文件「{fname}」→「{final_title}」"
+                    + (f" ({final_year})" if final_year else "")
+                    + f"，目标位置：{routed['preview']}，已排队原地整理入库"
+                )
+            else:
+                child_ctx.state = TaskState.NEED_MANUAL
+                child_ctx.log(f"从合集任务 {ctx.task_id} 拆分创建：文件「{fname}」缺少片名，请补充片名后重新整理")
+
+            # 用户主动勾选拆分入库：若该电影此前在「不再接收」中，自动移出
+            blocked = ignored.match(self.store.ignored_works(), child_parsed, child_ctx.meta.get("tmdb", {}))
+            if blocked and blocked.get("id") is not None:
+                self.store.remove_ignored_work(int(blocked["id"]))
+                child_ctx.log(f"合集拆分主动入库，已自动移出「不再接收」名单：《{blocked['title']}》")
+
+            self.store.save_task(child_ctx)
+            created_ids.append(child_ctx.task_id)
+            created_summary.append(
+                {
+                    "task_id": child_ctx.task_id,
+                    "file_id": fid,
+                    "file_name": fname,
+                    "title": final_title,
+                    "year": final_year,
+                    "tmdbid": meta.get("tmdbid"),
+                    "state": child_ctx.state.value,
+                    "target_preview": routed["preview"],
+                }
+            )
+
+        # 清理父任务的云下载记录（不删暂存目录中的已下载文件，由最后一部子电影整理完后自动清理）
+        storage_provider = self.pipeline.services.storage_for(ctx)
+        if hasattr(storage_provider, "drop_cloud_records"):
+            with self.pipeline.scope(ctx):
+                await storage_provider.drop_cloud_records(ctx)
+
+        for key in ("manual_candidates", "manual_selection_needed", "auto_recheck", "selection_hints", "abandon"):
+            parent_storage.pop(key, None)
+        parent_storage["phase"] = "split"
+        parent_storage["split_children"] = created_ids
+        titles_preview = "、".join(c["title"] or c["file_name"] for c in created_summary[:4])
+        more = f" 等 {len(created_summary)} 部" if len(created_summary) > 4 else ""
+        ctx.state = TaskState.SKIPPED
+        ctx.log(f"已按多部电影拆分为 {len(created_summary)} 个独立入库任务（零重下）：{titles_preview}{more}")
+        self._update(ctx, expected=TaskState.NEED_MANUAL)
+        self.store.release_resource(ctx.task_id)
+
+        return {
+            "ok": True,
+            "parent_task_id": task_id,
+            "created_count": len(created_summary),
+            "children": created_summary,
+        }
 
     def patch_parsed(self, task_id: str, patch: dict[str, Any]) -> dict[str, Any]:
         ctx = self._require_context(task_id)

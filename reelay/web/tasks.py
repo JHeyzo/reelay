@@ -117,6 +117,22 @@ def router(service) -> APIRouter:
         await service.select_task_file(task_id, str(payload.get("movie_file") or ""))
         return {"ok": True}
 
+    @api.post("/api/tasks/{task_id}/split-preview")
+    async def split_preview(task_id: str, payload: dict[str, Any] | None = None):
+        body = payload if isinstance(payload, dict) else {}
+        overrides = body.get("overrides") if isinstance(body.get("overrides"), dict) else None
+        only_files = body.get("only_files") if isinstance(body.get("only_files"), list) else None
+        return await service.preview_split_collection(
+            task_id,
+            overrides=overrides,
+            only_files=only_files,
+        )
+
+    @api.post("/api/tasks/{task_id}/split-collection")
+    async def split_collection(task_id: str, payload: dict[str, Any]):
+        items = payload.get("items") if isinstance(payload, dict) and isinstance(payload.get("items"), list) else []
+        return await service.split_collection_files(task_id, items)
+
     @api.patch("/api/tasks/{task_id}/parsed")
     async def patch_parsed(task_id: str, payload: ParsePatchPayload):
         return await service.correct_parsed(task_id, payload.values)

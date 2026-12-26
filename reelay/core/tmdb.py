@@ -253,6 +253,63 @@ def movie_collection(movie_id: int, *, language: str, timeout: float) -> dict[st
     return _cached(("movie_collection", int(movie_id), language), load)
 
 
+def movie_snapshot(movie_id: int, *, language: str, timeout: float) -> dict[str, Any]:
+    """按 tmdbid 读取电影完整规范元数据（含 origin_country/production_countries、题材、合集与演职员），供合集拆分精准入库与分类。"""
+    from .rules import LANGUAGES
+
+    def load():
+        data = _request(f"/movie/{int(movie_id)}", {"language": language, "append_to_response": "credits"},
+                        timeout=timeout)
+        genre_ids = [
+            int(g["id"]) for g in data.get("genres") or []
+            if isinstance(g, dict) and type(g.get("id")) is int and g["id"] > 0
+        ]
+        countries = [
+            str(c).upper() for c in (data.get("origin_country") or [])
+            if isinstance(c, str) and len(c) == 2
+        ]
+        if not countries:
+            countries = [
+                str(c.get("iso_3166_1") or "").upper()
+                for c in (data.get("production_countries") or [])
+                if isinstance(c, dict) and len(str(c.get("iso_3166_1") or "")) == 2
+            ]
+        codes = [item.get("iso_639_1") for item in data.get("spoken_languages") or [] if isinstance(item, dict)]
+        original_lang = data.get("original_language")
+        if original_lang and original_lang not in codes:
+            codes.insert(0, original_lang)
+        else:
+            codes = sorted(codes, key=lambda code: code != original_lang)
+        cast = sorted(
+            (c for c in (data.get("credits") or {}).get("cast") or [] if isinstance(c, dict) and c.get("name")),
+            key=lambda c: c.get("order", 99),
+        )
+        rating = data.get("vote_average")
+        col = data.get("belongs_to_collection")
+        out: dict[str, Any] = {
+            "id": int(data.get("id") or movie_id),
+            "title": str(data.get("title") or data.get("original_title") or "").strip(),
+            "original_title": str(data.get("original_title") or "").strip(),
+            "year": candidate_year(data),
+            "poster_path": data.get("poster_path"),
+            "backdrop_path": data.get("backdrop_path"),
+            "overview": str(data.get("overview") or "").strip()[:500],
+            "rating": round(float(rating), 1) if type(rating) in (int, float) and rating > 0 else None,
+            "genre_ids": genre_ids,
+            "origin_country": list(dict.fromkeys(countries)),
+            "languages": [LANGUAGES.get(code, code) for code in dict.fromkeys(filter(None, codes))][:3],
+            "cast": [c["name"] for c in cast[:5]],
+        }
+        if isinstance(col, dict) and type(col.get("id")) is int:
+            out["collection_id"] = int(col["id"])
+            if col.get("name"):
+                out["collection_name"] = str(col["name"]).strip()
+        return out
+
+    return _cached(("movie_snapshot", int(movie_id), language), load)
+
+
+
 def tv_details(tv_id: int, *, language: str, timeout: float) -> dict:
     """剧集条目的季列表（季号与集数），供订阅时选择季与填写总集数。"""
     def load():

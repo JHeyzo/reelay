@@ -483,6 +483,31 @@ class P115Storage(ShareStorage):
         tasks = manifest.get('cloud_tasks') or manifest['files']
         cloud_drop(client, sorted(cloud_tasks(client, {f['id'] for f in tasks})))
 
+    async def list_staged_videos(self, ctx: PipelineContext) -> list[dict[str, Any]]:
+        """递归读取任务暂存目录里的全部视频文件（含真实 115 文件 ID、大小与 sha1），供合集拆分使用。"""
+        manifest = ctx.ns('storage').get('manifest') or {}
+        stage = manifest.get('staging_cid')
+        if stage is None or stage == '':
+            return []
+        return await run_blocking(self._list_staged_videos_sync, int(stage))
+
+    def _list_staged_videos_sync(self, stage: int) -> list[dict[str, Any]]:
+        client = self._require_client()
+        return self._collect_staged_videos(client, stage)
+
+    async def drop_cloud_records(self, ctx: PipelineContext) -> None:
+        """仅清理云下载任务记录（绝不删除暂存目录里的已下载视频），供合集拆分成子电影任务后收尾。"""
+        manifest = ctx.ns('storage').get('manifest') or {}
+        if ctx.parsed and ctx.parsed.share_code:
+            return
+        tasks = manifest.get('cloud_tasks') or manifest.get('files') or []
+        if not tasks:
+            return
+        try:
+            await run_blocking(self._cloud_cancel_sync, manifest)
+        except Exception as exc:  # noqa: BLE001 - 记录删不掉不影响已拆分的子任务入库
+            log.warning('合集拆分后清理云下载任务记录失败（已忽略）：%s', exc)
+
     def _abandon_sync(self, stage: int, parent: int, cleanup_parent: bool = False) -> None:
         client = self._require_client()
         try:
@@ -976,8 +1001,12 @@ class P115Storage(ShareStorage):
             )
         except NeedsManual as exc:
             storage_ns['manual_candidates'] = [
-                {'name': str(v.get('name') or ''), 'size': v.get('size') if type(v.get('size')) is int else None}
-                for v in videos[:20]
+                {
+                    **({'id': str(v['id'])} if v.get('id') is not None else {}),
+                    'name': str(v.get('name') or ''),
+                    'size': v.get('size') if type(v.get('size')) is int else None,
+                }
+                for v in videos[:50]
                 if v.get('name')
             ]
             storage_ns['manual_selection_needed'] = True

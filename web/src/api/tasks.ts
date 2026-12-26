@@ -1,4 +1,11 @@
-import type { IParsedResource, ITaskDetail, ITaskSummary } from '@/lib/types';
+import type {
+  IParsedResource,
+  ISplitCollectionItemInput,
+  ISplitCollectionResult,
+  ISplitPreviewResponse,
+  ITaskDetail,
+  ITaskSummary,
+} from '@/lib/types';
 import { get, patch, post, query } from './request';
 
 /** 任务操作的接口（POST /api/tasks/<id>/<endpoint>）。accept-partial：转存只到一部分时按已到的文件继续；
@@ -41,4 +48,15 @@ export const taskApi = {
   /** 在电影多正片候选中选定保留的文件并立即触发核验整理入库。 */
   selectFile: (taskId: string, movieFile: string) =>
     post<{ ok: boolean }>(`tasks/${taskId}/select-file`, { movie_file: movieFile }),
+  /** 扫描合集暂存目录并批量匹配 TMDB 电影信息，返回拆分预览列表。 */
+  splitPreview: (
+    taskId: string,
+    payload?: {
+      overrides?: Record<string, { title?: string; year?: number | null; tmdbid?: number | null }>;
+      only_files?: string[];
+    },
+  ) => post<ISplitPreviewResponse>(`tasks/${taskId}/split-preview`, payload ?? {}, 60_000),
+  /** 将勾选的合集电影文件拆分为独立子任务，零重下原地整理入库。 */
+  splitCollection: (taskId: string, items: ISplitCollectionItemInput[]) =>
+    post<ISplitCollectionResult>(`tasks/${taskId}/split-collection`, { items }, 60_000),
 };
