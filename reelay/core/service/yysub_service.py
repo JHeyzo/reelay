@@ -120,7 +120,8 @@ class YysubMixin(ServiceBase):
     async def _yysub_fetch_bundle(self, client: YysubClient, clean_rid: str) -> tuple[Any, Any | None]:
         """并发拉取 YYSUB 资源列表与详情页（带 5 分钟缓存，避免点进详情和点提交重复抓两遍整页）。"""
         raw_cache = self._yysub_cache_bucket("_yysub_raw_cache")
-        key = (client.base_url, clean_rid)
+        base_key = str(getattr(client, "base_url", DEFAULT_BASE_URL) or DEFAULT_BASE_URL)
+        key = (base_key, clean_rid)
         now_mono = time.monotonic()
         cached = raw_cache.get(key)
         if cached and now_mono - cached[0] < 300.0:
@@ -183,11 +184,12 @@ class YysubMixin(ServiceBase):
             raise ValueError("选中的条目已不存在，请刷新资源列表后重试")
 
         link_cache = self._yysub_cache_bucket("_yysub_link_cache")
+        base_key = str(getattr(client, "base_url", DEFAULT_BASE_URL) or DEFAULT_BASE_URL)
         now_mono = time.monotonic()
         sem = asyncio.Semaphore(3)
 
         async def _resolve_one(item) -> tuple[Any, str | None]:
-            ckey = (client.base_url, str(item.item_id))
+            ckey = (base_key, str(item.item_id))
             cached_link = link_cache.get(ckey)
             if cached_link and now_mono - cached_link[0] < 1800.0 and cached_link[1]:
                 from ..yysub import inject_magnet_dn
@@ -570,10 +572,11 @@ class YysubMixin(ServiceBase):
             client = self._yysub_client()
             cfg = self.pipeline.cfg
             link_cache = self._yysub_cache_bucket("_yysub_link_cache")
+            base_key = str(getattr(client, "base_url", DEFAULT_BASE_URL) or DEFAULT_BASE_URL)
             now_mono = time.monotonic()
 
             def _fetch_yy_one(tid: str) -> tuple[str, str, str]:
-                ckey = (client.base_url, tid)
+                ckey = (base_key, tid)
                 cached_link = link_cache.get(ckey)
                 if cached_link and now_mono - cached_link[0] < 1800.0 and cached_link[1]:
                     link = str(cached_link[1])
@@ -592,7 +595,7 @@ class YysubMixin(ServiceBase):
                         if link:
                             if len(link_cache) > 512:
                                 link_cache.clear()
-                            link_cache[(client.base_url, tid)] = (time.monotonic(), link)
+                            link_cache[(base_key, tid)] = (time.monotonic(), link)
                         if h:
                             found[tid] = h
                 return found
