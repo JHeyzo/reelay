@@ -882,6 +882,219 @@ class DownstreamHttpAndOverviewTests(unittest.TestCase):
             finally:
                 svc.store.close()
 
+    def test_downstream_by_path_sync_fallback_and_full_sync_cooldown(self) -> None:
+        import json
+
+        # 1. 新配置项校验
+        cfg = config.normalize_config({
+            "media_server": {"enabled": True, "type": "jellyfin", "base_url": "http://192.168.1.10:8096"},
+            "downstream": {
+                "moviepilot_enabled": True,
+                "moviepilot_base_url": "http://192.168.1.10:3000/",
+                "moviepilot_sync_mode": "by_path",
+                "moviepilot_by_path_endpoint": "/api/v1/plugin/P115StrmHelper/api_strm_sync_create_by_path",
+                "moviepilot_fallback_full_sync": True,
+                "moviepilot_full_sync_cooldown_min": 15,
+                "debounce_sec": 30,
+                "jellyfin_refresh_after_save": True,
+                "jellyfin_refresh_delay_sec": 60,
+            },
+        })
+        self.assertEqual(cfg["downstream"]["moviepilot_sync_mode"], "by_path")
+        self.assertEqual(cfg["downstream"]["moviepilot_full_sync_cooldown_min"], 15)
+        self.assertTrue(cfg["downstream"]["moviepilot_fallback_full_sync"])
+
+        with self.assertRaises(ValueError):
+            config.normalize_config({"downstream": {"moviepilot_sync_mode": "invalid_mode"}})
+        with self.assertRaises(ValueError):
+            config.normalize_config({"downstream": {"moviepilot_by_path_endpoint": "no-leading-slash"}})
+
+        # 2. trigger_moviepilot_by_path 请求体、成功与 10601 报错分支
+        captured_reqs: list[tuple[str, dict, bytes]] = []
+
+        class _FakeJsonResp:
+            def __init__(self, body: dict) -> None:
+                self.status = 200
+                self._raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self, n=-1): return self._raw
+
+        def make_opener(resp_body: dict):
+            def _open(req, timeout=30.0):
+                captured_reqs.append((req.full_url, dict(req.header_items()), req.data or b""))
+                return _FakeJsonResp(resp_body)
+            return _open
+
+        with self.assertRaises(ValueError):
+            asyncio.run(downstream.trigger_moviepilot_by_path(cfg, [], api_token="tok"))
+        with self.assertRaises(ValueError):
+            asyncio.run(downstream.trigger_moviepilot_by_path({"downstream": {}}, ["/a"], base_url="", api_token="tok"))
+        with self.assertRaises(ValueError):
+            asyncio.run(downstream.trigger_moviepilot_by_path({"downstream": {}}, ["/a"], base_url="http://192.168.1.10:3000", api_token=""))
+
+        ok_body = {"code": 10200, "msg": "success", "data": {"success_count": 2, "fail_count": 0}}
+        with mock.patch("urllib.request.urlopen", side_effect=make_opener(ok_body)):
+            bp = asyncio.run(downstream.trigger_moviepilot_by_path(
+                cfg, ["/Media/TV/Show/Season 1", "Media/TV/Show/Season 1/", "/Media/Movies/Film"], api_token="mp-tok"
+            ))
+        self.assertTrue(bp["ok"])
+        self.assertEqual(bp["mode"], "by_path")
+        self.assertEqual(bp["paths"], ["/Media/TV/Show/Season 1", "/Media/Movies/Film"])
+        self.assertEqual(bp["success_count"], 2)
+        req_url, req_headers, req_bytes = captured_reqs[-1]
+        self.assertIn("api_strm_sync_create_by_path", req_url)
+        self.assertIn("token=mp-tok", req_url)
+        self.assertEqual(req_headers.get("Content-type"), "application/json")
+        sent_json = json.loads(req_bytes.decode("utf-8"))
+        self.assertEqual(sent_json["media_server_refresh"], False)
+        self.assertEqual(sent_json["auto_download_mediainfo"], True)
+        self.assertEqual(
+            sent_json["data"],
+            [{"pan_media_path": "/Media/TV/Show/Season 1"}, {"pan_media_path": "/Media/Movies/Film"}],
+        )
+
+        # 异常 code 与 10601 未配置路径映射提示
+        with mock.patch("urllib.request.urlopen", side_effect=make_opener({"code": 10500, "msg": "boom"})):
+            with self.assertRaises(RuntimeError) as ctx_err:
+                asyncio.run(downstream.trigger_moviepilot_by_path(cfg, ["/Media/TV/Show"], api_token="mp-tok"))
+            self.assertIn("10500", str(ctx_err.exception))
+
+        unmapped_body = {
+            "code": 10200,
+            "msg": "done",
+            "data": {
+                "success_count": 0,
+                "fail_count": 1,
+                "fail": [{"code": 10601, "reason": "无法获取本地生成 STRM 路径"}],
+            },
+        }
+        with mock.patch("urllib.request.urlopen", side_effect=make_opener(unmapped_body)):
+            with self.assertRaises(RuntimeError) as ctx_err:
+                asyncio.run(downstream.trigger_moviepilot_by_path(cfg, ["/Media/TV/Show"], api_token="mp-tok"))
+            self.assertIn("API 生成 STRM", str(ctx_err.exception))
+
+        # 3. 端到端：路径提取 + by_path 成功（≤15s 扫库）+ 10601 回退全量 + 15 分钟冷却保护 + 关闭回退
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.yaml"
+            cfg_path.write_text("save_dirs:\n  默认: '0'\n  剧集: '100'\n  电影: '200'\n", encoding="utf-8")
+            svc = open_service(Path(tmp))
+            try:
+                svc.store.state_set("kernel", "save_dir_paths", {
+                    "剧集": {"cid": "100", "path": "/媒体库/剧集"},
+                    "电影": {"cid": "200", "path": "/媒体库/电影"},
+                })
+
+                # 3a. extract_pan_dirs 按 alias 与 cid 提取并去重
+                c1 = PipelineContext(raw=RawMessage(source="tg", msg_id="bp-1", text="t"))
+                c1.save_dir_alias = "剧集"
+                c1.save_dir_cid = "100"
+                c1.parsed = ParsedResource(is_media=True, media_type="tv", title="人生切割术", season=2, episodes=[5])
+                c1.ns("organize")["plan"] = [
+                    {"target_dir": "人生切割术 (2022)/Season 2", "target_name": "E05.mkv"},
+                    {"target_dir": "人生切割术 (2022)/Season 2", "target_name": "E06.mkv"},
+                ]
+                self.assertEqual(downstream.extract_pan_dirs(svc.store, c1), ["/媒体库/剧集/人生切割术 (2022)/Season 2"])
+
+                c2 = PipelineContext(raw=RawMessage(source="tg", msg_id="bp-2", text="t"))
+                c2.save_dir_alias = None
+                c2.save_dir_cid = "200"
+                c2.parsed = ParsedResource(is_media=True, media_type="movie", title="沙丘2", year=2024)
+                c2.ns("organize")["plan"] = [{"target_dir": "沙丘2 (2024)", "target_name": "沙丘2.mkv"}]
+                self.assertEqual(downstream.extract_pan_dirs(svc.store, c2), ["/媒体库/电影/沙丘2 (2024)"])
+
+                sec_vals = {"moviepilot_api_token": "mp-t", "media_server_api_key": "jf-k"}
+                bp_calls: list[list[str]] = []
+                full_calls: list[int] = []
+                jf_calls: list[int] = []
+
+                async def fake_bp(c, paths, **kwargs):
+                    bp_calls.append(list(paths))
+                    return {"ok": True, "mode": "by_path", "status_code": 200, "elapsed_ms": 15, "paths": list(paths)}
+
+                async def fake_full(c, **kwargs):
+                    full_calls.append(1)
+                    return {"ok": True, "mode": "full_sync", "status_code": 200, "elapsed_ms": 20}
+
+                async def fake_jf(c, **kwargs):
+                    jf_calls.append(1)
+                    return {"ok": True, "status_code": 204, "elapsed_ms": 5}
+
+                with (
+                    mock.patch.object(secret_store, "get", side_effect=lambda k: sec_vals.get(k)),
+                    mock.patch.object(downstream, "trigger_moviepilot_by_path", side_effect=fake_bp),
+                    mock.patch.object(downstream, "trigger_moviepilot_sync", side_effect=fake_full),
+                    mock.patch.object(media_server, "trigger_library_refresh", side_effect=fake_jf),
+                ):
+                    # 连续入库两个不同目录 -> 合并为一次 by_path，不碰 full_sync，Jellyfin 自动缩短至 15 秒
+                    downstream.enqueue_saved(svc.store, cfg, c1, now=2000.0)
+                    downstream.enqueue_saved(svc.store, cfg, c2, now=2005.0)
+                    r1 = asyncio.run(downstream.tick(svc.store, cfg, now=2036.0))
+                    self.assertTrue(r1["moviepilot"])
+                    self.assertFalse(r1["jellyfin"])
+                    self.assertEqual(len(bp_calls), 1)
+                    self.assertEqual(bp_calls[0], ["/媒体库/剧集/人生切割术 (2022)/Season 2", "/媒体库/电影/沙丘2 (2024)"])
+                    self.assertEqual(len(full_calls), 0)
+                    self.assertIsNone(svc.store.state_get(downstream.STATE_PLUGIN, downstream.LAST_FULL_SYNC_KEY))
+
+                    # 15 秒后（2051s）即触发 Jellyfin（无需等 60 秒）
+                    r2 = asyncio.run(downstream.tick(svc.store, cfg, now=2052.0))
+                    self.assertTrue(r2["jellyfin"])
+                    self.assertEqual(len(jf_calls), 1)
+
+                    # 手动 trigger_now 带 paths 走 by_path 且延迟缩至 15 秒
+                    tn_bp = asyncio.run(downstream.trigger_now(svc.store, cfg, paths=["/媒体库/电影/沙丘2 (2024)"]))
+                    self.assertTrue(tn_bp["ok"])
+                    self.assertEqual(tn_bp["moviepilot"]["mode"], "by_path")
+                    self.assertEqual(tn_bp["jellyfin_scheduled_sec"], 15)
+                    svc.store.state_delete(downstream.STATE_PLUGIN, downstream.JELLYFIN_DUE_KEY)
+
+                # 3b. by_path 报 10601 -> 自动回退 full_sync 并记录冷却时间；冷却内第二次自动跳过全量与多余扫库
+                async def fake_bp_fail(c, paths, **kwargs):
+                    raise RuntimeError("精准按目录生成失败：无法获取本地生成 STRM 路径")
+
+                with (
+                    mock.patch.object(secret_store, "get", side_effect=lambda k: sec_vals.get(k)),
+                    mock.patch.object(downstream, "trigger_moviepilot_by_path", side_effect=fake_bp_fail),
+                    mock.patch.object(downstream, "trigger_moviepilot_sync", side_effect=fake_full),
+                    mock.patch.object(media_server, "trigger_library_refresh", side_effect=fake_jf),
+                ):
+                    downstream.enqueue_saved(svc.store, cfg, c1, now=3000.0)
+                    r3 = asyncio.run(downstream.tick(svc.store, cfg, now=3031.0))
+                    self.assertTrue(r3["moviepilot"])
+                    self.assertEqual(len(full_calls), 1)
+                    last_run = svc.store.state_get(downstream.STATE_PLUGIN, downstream.LAST_RUN_KEY)
+                    self.assertEqual(last_run["moviepilot"]["mode"], "full_sync")
+                    self.assertIn("fallback_from", last_run["moviepilot"])
+                    # 全量模式按 60s 延迟安排 Jellyfin
+                    jf_due = svc.store.state_get(downstream.STATE_PLUGIN, downstream.JELLYFIN_DUE_KEY)
+                    self.assertAlmostEqual(jf_due["due_at"], 3031.0 + 60.0)
+                    svc.store.state_delete(downstream.STATE_PLUGIN, downstream.JELLYFIN_DUE_KEY)
+
+                    # 3 分钟后又入库一条 -> 仍在 15 分钟全量冷却内，跳过全量也不额外扫 Jellyfin
+                    downstream.enqueue_saved(svc.store, cfg, c2, now=3200.0)
+                    r4 = asyncio.run(downstream.tick(svc.store, cfg, now=3231.0))
+                    self.assertTrue(r4["moviepilot"])
+                    self.assertEqual(len(full_calls), 1)  # 未再次调用 full_sync
+                    last_run2 = svc.store.state_get(downstream.STATE_PLUGIN, downstream.LAST_RUN_KEY)
+                    self.assertTrue(last_run2["moviepilot"]["skipped_cooldown"])
+                    self.assertIsNone(svc.store.state_get(downstream.STATE_PLUGIN, downstream.JELLYFIN_DUE_KEY))
+
+                    # 关闭自动回退时，by_path 失败直接记错不调 full_sync
+                    cfg_no_fb = config.normalize_config({
+                        **cfg,
+                        "downstream": {**cfg["downstream"], "moviepilot_fallback_full_sync": False},
+                    })
+                    downstream.enqueue_saved(svc.store, cfg_no_fb, c1, now=5000.0)
+                    asyncio.run(downstream.tick(svc.store, cfg_no_fb, now=5031.0))
+                    self.assertEqual(len(full_calls), 1)
+                    last_run3 = svc.store.state_get(downstream.STATE_PLUGIN, downstream.LAST_RUN_KEY)
+                    self.assertFalse(last_run3["moviepilot"]["ok"])
+                    self.assertEqual(last_run3["moviepilot"]["mode"], "by_path")
+            finally:
+                svc.store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

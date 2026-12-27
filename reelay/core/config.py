@@ -81,11 +81,15 @@ _DEFAULT_CONFIG: dict[str, Any] = {
         "remaining_minutes": 5,
         "use_proxy": False,
     },
-    # 入库后下游联动与落地核验：合并触发 MoviePilot P115StrmHelper 同步 + 延迟触发 Jellyfin 刷新 + 落地核验
+    # 入库后下游联动与落地核验：默认按入库目录精准触发 MoviePilot 生成 STRM（支持冷却保护的全量回退）+ 延迟触发 Jellyfin 刷新 + 落地核验
     "downstream": {
         "moviepilot_enabled": False,
         "moviepilot_base_url": "",
+        "moviepilot_sync_mode": "by_path",
+        "moviepilot_by_path_endpoint": "/api/v1/plugin/P115StrmHelper/api_strm_sync_create_by_path",
         "moviepilot_sync_path": "/api/v1/plugin/P115StrmHelper/full_sync",
+        "moviepilot_fallback_full_sync": True,
+        "moviepilot_full_sync_cooldown_min": 15,
         "moviepilot_use_proxy": False,
         "debounce_sec": 30,
         "jellyfin_refresh_after_save": True,
@@ -404,12 +408,17 @@ def _validate_media_server(section: dict) -> None:
 def _validate_downstream(section: dict) -> None:
     for key in (
         "moviepilot_enabled",
+        "moviepilot_fallback_full_sync",
         "moviepilot_use_proxy",
         "jellyfin_refresh_after_save",
         "verify_landing_enabled",
     ):
         if type(section.get(key)) is not bool:
             raise ValueError(f"downstream.{key} 必须是 true 或 false")
+    mode = section.get("moviepilot_sync_mode")
+    if type(mode) is not str or mode.strip().lower() not in {"by_path", "full_sync"}:
+        raise ValueError("downstream.moviepilot_sync_mode 只能是 by_path 或 full_sync")
+    section["moviepilot_sync_mode"] = mode.strip().lower()
     base_url = section.get("moviepilot_base_url")
     if type(base_url) is not str:
         raise ValueError("downstream.moviepilot_base_url 必须是字符串")
@@ -417,13 +426,18 @@ def _validate_downstream(section: dict) -> None:
     if base_url and not re.match(r"https?://[^/\s]+", base_url):
         raise ValueError("downstream.moviepilot_base_url 必须是 http(s):// 开头的地址（如 http://192.168.1.10:3000）")
     section["moviepilot_base_url"] = base_url.rstrip("/")
-    sync_path = section.get("moviepilot_sync_path")
-    if type(sync_path) is not str:
-        raise ValueError("downstream.moviepilot_sync_path 必须是字符串")
-    sync_path = sync_path.strip() or "/api/v1/plugin/P115StrmHelper/full_sync"
-    if not sync_path.startswith("/") or len(sync_path) > 300:
-        raise ValueError("downstream.moviepilot_sync_path 必须是以 / 开头的接口路径")
-    section["moviepilot_sync_path"] = sync_path
+    for path_key, default_path in (
+        ("moviepilot_by_path_endpoint", "/api/v1/plugin/P115StrmHelper/api_strm_sync_create_by_path"),
+        ("moviepilot_sync_path", "/api/v1/plugin/P115StrmHelper/full_sync"),
+    ):
+        raw_path = section.get(path_key)
+        if type(raw_path) is not str:
+            raise ValueError(f"downstream.{path_key} 必须是字符串")
+        clean_path = raw_path.strip() or default_path
+        if not clean_path.startswith("/") or len(clean_path) > 300:
+            raise ValueError(f"downstream.{path_key} 必须是以 / 开头的接口路径")
+        section[path_key] = clean_path
+    _number(section, "moviepilot_full_sync_cooldown_min", "downstream", 0, 1440, integer=True)
     _number(section, "debounce_sec", "downstream", 0, 600, integer=True)
     _number(section, "jellyfin_refresh_delay_sec", "downstream", 0, 600, integer=True)
     _number(section, "verify_grace_min", "downstream", 5, 1440, integer=True)

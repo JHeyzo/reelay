@@ -48,7 +48,11 @@ export function MediaServerCard({
   const savedDs = obj(saved.downstream);
   const mpEnabled = ds.moviepilot_enabled === true;
   const mpBaseUrl = text(ds.moviepilot_base_url);
+  const mpSyncMode = text(ds.moviepilot_sync_mode) || 'by_path';
+  const mpByPathEndpoint = text(ds.moviepilot_by_path_endpoint) || '/api/v1/plugin/P115StrmHelper/api_strm_sync_create_by_path';
   const mpSyncPath = text(ds.moviepilot_sync_path) || '/api/v1/plugin/P115StrmHelper/full_sync';
+  const mpFallbackFull = ds.moviepilot_fallback_full_sync !== false;
+  const mpFullCooldownMin = Number(ds.moviepilot_full_sync_cooldown_min ?? 15);
   const mpUseProxy = ds.moviepilot_use_proxy === true;
   const mpUrlMoved = mpBaseUrl.trim().replace(/\/+$/, '') !== text(savedDs.moviepilot_base_url).trim().replace(/\/+$/, '');
   const debounceSec = Number(ds.debounce_sec ?? 30);
@@ -318,7 +322,7 @@ export function MediaServerCard({
       <Panel
         icon={Workflow}
         title="入库后下游联动（MoviePilot STRM + Jellyfin 扫库）"
-        description="115 整理入库完成后自动防抖合并触发 MoviePilot（如 P115StrmHelper full_sync）生成 STRM，并延迟触发 Jellyfin 扫库；触发失败不影响入库主流程。"
+        description="115 整理入库完成后自动防抖合并触发 MoviePilot 生成 STRM，并延迟触发 Jellyfin 扫库；推荐「按入库目录精准同步」，只扫本次变动文件夹，库再大也不刷爆 115。"
         actions={(
           <Switch
             checked={mpEnabled}
@@ -337,7 +341,28 @@ export function MediaServerCard({
               />
             </Field>
 
-            <Field label="STRM 同步接口路径" hint="默认对接「115网盘STRM助手」（P115StrmHelper）全量同步接口">
+            <Field label="触发同步方式" hint="精准模式只扫本次入库的 115 文件夹（需在 P115StrmHelper「API 生成 STRM」配好路径映射）；未命中时可自动回退全量。">
+              <Select
+                value={mpSyncMode}
+                onValueChange={(v) => setField('downstream', 'moviepilot_sync_mode', v)}
+                options={[
+                  { value: 'by_path', label: '按入库目录精准同步（推荐 · 低频秒出）' },
+                  { value: 'full_sync', label: '全量同步（扫描全部 115 媒体目录）' },
+                ]}
+              />
+            </Field>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="精准按目录接口路径" hint="P115StrmHelper 官方按路径生成 STRM 接口（同时拉取同目录字幕）">
+              <Input
+                value={mpByPathEndpoint}
+                placeholder="/api/v1/plugin/P115StrmHelper/api_strm_sync_create_by_path"
+                onChange={(e) => setField('downstream', 'moviepilot_by_path_endpoint', e.target.value)}
+              />
+            </Field>
+
+            <Field label="全量同步接口路径（回退 / 手动全量）" hint="精准模式缺路径或未命中映射时的兜底接口">
               <Input
                 value={mpSyncPath}
                 placeholder="/api/v1/plugin/P115StrmHelper/full_sync"
@@ -372,7 +397,7 @@ export function MediaServerCard({
           <div className="flex flex-wrap items-center gap-2">
             <Button type="button" variant="outline" size="sm" disabled={testingMp || !mpBaseUrl.trim()} onClick={() => void runTestMp()}>
               {testingMp ? <Loader2 className="animate-spin" /> : <Check />}
-              测试触发 MoviePilot
+              测试触发 MoviePilot（全量接口）
             </Button>
             {(mpEnabled && secrets.moviepilot_api_token?.set && mpBaseUrl.trim()) || (enabled && secrets.media_server_api_key?.set && baseUrl.trim()) ? (
               <Button type="button" variant="outline" size="sm" disabled={triggeringDs} onClick={() => void runTriggerDownstream()}>
@@ -383,9 +408,9 @@ export function MediaServerCard({
           </div>
 
           <div className="rounded-xl border border-border/75 bg-secondary/35 p-3.5 space-y-3">
-            <div className="text-xs font-semibold text-foreground">合并防抖、扫库延迟与落地核验</div>
-            <div className="grid gap-3 sm:grid-cols-3">
-              <Field label="入库防抖合并（秒）" hint="默认 30 秒，短时间连续入库多集只触发一次">
+            <div className="text-xs font-semibold text-foreground">合并防抖、全量冷却保护与落地核验</div>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <Field label="入库防抖合并（秒）" hint="默认 30 秒，连入多集自动合并">
                 <Input
                   type="number"
                   min={0}
@@ -394,7 +419,16 @@ export function MediaServerCard({
                   onChange={(e) => setField('downstream', 'debounce_sec', Math.max(0, Math.min(600, Number(e.target.value) || 0)))}
                 />
               </Field>
-              <Field label="MP 后延迟扫库（秒）" hint="默认 60 秒，等 STRM 生成后再调 Jellyfin /Library/Refresh">
+              <Field label="全量冷却保护（分钟）" hint="默认 15 分钟，防止频繁扫全盘（0 关闭）">
+                <Input
+                  type="number"
+                  min={0}
+                  max={1440}
+                  value={mpFullCooldownMin}
+                  onChange={(e) => setField('downstream', 'moviepilot_full_sync_cooldown_min', Math.max(0, Math.min(1440, Number(e.target.value) || 0)))}
+                />
+              </Field>
+              <Field label="全量后扫库延迟（秒）" hint="精准模式自动缩至 ≤15 秒，全量按此延迟">
                 <Input
                   type="number"
                   min={0}
@@ -403,7 +437,7 @@ export function MediaServerCard({
                   onChange={(e) => setField('downstream', 'jellyfin_refresh_delay_sec', Math.max(0, Math.min(600, Number(e.target.value) || 0)))}
                 />
               </Field>
-              <Field label="Jellyfin 未见标红（分钟）" hint="默认 30 分钟，入库超时仍查不到即顶栏标红提醒">
+              <Field label="Jellyfin 未见标红（分钟）" hint="默认 30 分钟，超时未见即顶栏标红">
                 <Input
                   type="number"
                   min={5}
@@ -415,6 +449,14 @@ export function MediaServerCard({
             </div>
 
             <div className="flex flex-wrap items-center gap-x-6 gap-y-2 pt-1">
+              <label className="inline-flex items-center gap-2 text-xs text-foreground">
+                <Switch
+                  checked={mpFallbackFull}
+                  aria-label="精准失败时自动回退全量同步"
+                  onCheckedChange={(v) => setField('downstream', 'moviepilot_fallback_full_sync', v)}
+                />
+                <span>精准目录失败或未映射时自动回退全量（受冷却保护）</span>
+              </label>
               <label className="inline-flex items-center gap-2 text-xs text-foreground">
                 <Switch
                   checked={jfRefreshAfterSave}
