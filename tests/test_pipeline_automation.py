@@ -945,8 +945,10 @@ class DownstreamHttpAndOverviewTests(unittest.TestCase):
         self.assertEqual(bp["success_count"], 2)
         req_url, req_headers, req_bytes = captured_reqs[-1]
         self.assertIn("api_strm_sync_create_by_path", req_url)
-        self.assertIn("token=mp-tok", req_url)
-        self.assertEqual(req_headers.get("Content-type"), "application/json")
+        self.assertNotIn("token=", req_url)
+        lower_headers = {k.lower(): v for k, v in req_headers.items()}
+        self.assertEqual(lower_headers.get("x-api-key"), "mp-tok")
+        self.assertEqual(lower_headers.get("content-type"), "application/json")
         sent_json = json.loads(req_bytes.decode("utf-8"))
         self.assertEqual(sent_json["media_server_refresh"], False)
         self.assertEqual(sent_json["auto_download_mediainfo"], True)

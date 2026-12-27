@@ -49,7 +49,14 @@ def _sanitize(text: str, token: str = "") -> str:
     return out[:300]
 
 
-def _build_mp_url(base_url: str, sync_path: str, token: str, *, default_path: str = DEFAULT_FULL_SYNC_ENDPOINT) -> str:
+def _build_mp_url(
+    base_url: str,
+    sync_path: str,
+    token: str,
+    *,
+    default_path: str = DEFAULT_FULL_SYNC_ENDPOINT,
+    query_param: str | None = "token",
+) -> str:
     clean_base = base_url.strip().rstrip("/")
     clean_path = sync_path.strip() or default_path
     if not clean_path.startswith("/"):
@@ -57,9 +64,9 @@ def _build_mp_url(base_url: str, sync_path: str, token: str, *, default_path: st
     raw = f"{clean_base}{clean_path}"
     parsed = urllib.parse.urlsplit(raw)
     qs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
-    if token:
-        qs = [(k, v) for k, v in qs if k != "token"]
-        qs.append(("token", token))
+    if token and query_param:
+        qs = [(k, v) for k, v in qs if k != query_param]
+        qs.append((query_param, token))
     return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urllib.parse.urlencode(qs), ""))
 
 
@@ -79,11 +86,14 @@ def _post_mp_sync(
     *,
     token: str,
     json_body: dict[str, Any] | None = None,
+    extra_headers: dict[str, str] | None = None,
     proxy_url: str | None = None,
     timeout: float = 30.0,
 ) -> dict[str, Any]:
     started = time.monotonic()
     headers = {"Accept": "application/json"}
+    if extra_headers:
+        headers.update(extra_headers)
     raw_data = b""
     if json_body is not None:
         headers["Content-Type"] = "application/json"
@@ -195,14 +205,23 @@ async def trigger_moviepilot_by_path(
     if not token:
         raise ValueError("请先填写 MoviePilot API Token")
 
-    full_url = _build_mp_url(url_base, endpoint, token, default_path=DEFAULT_BY_PATH_ENDPOINT)
+    # P115StrmHelper 的 api_strm_sync_create_by_path 走 MoviePilot 默认 apikey 鉴权，认 X-API-KEY 请求头（不认 ?token=）
+    full_url = _build_mp_url(url_base, endpoint, token, default_path=DEFAULT_BY_PATH_ENDPOINT, query_param=None)
     via = _resolve_mp_proxy(cfg, use_proxy=use_proxy)
     payload = {
         "data": [{"pan_media_path": p} for p in clean_paths],
         "media_server_refresh": False,
         "auto_download_mediainfo": True,
     }
-    res = await asyncio.to_thread(_post_mp_sync, full_url, token=token, json_body=payload, proxy_url=via, timeout=60.0)
+    res = await asyncio.to_thread(
+        _post_mp_sync,
+        full_url,
+        token=token,
+        json_body=payload,
+        extra_headers={"X-API-KEY": token},
+        proxy_url=via,
+        timeout=60.0,
+    )
     parsed = res.get("json")
     success_count = 0
     fail_count = 0
