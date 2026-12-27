@@ -63,6 +63,72 @@ export interface IDashboard {
   /** 最近 24 小时：新收消息数与入库数。 */
   recent?: { received_24h: number; done_24h: number };
   config_revision: string;
+  /** 115 已入库但 Jellyfin 超时未见的精准核验告警（按 tmdbid + 季集号匹配）。 */
+  landing_alerts?: ILandingAlert[];
+  landing_checked_at?: number | null;
+  /** 处于 need_manual 的卡住任务摘要（磁力僵死、整理冲突、待核验）。 */
+  stuck_manual?: IStuckManualSummary;
+  /** 入库后下游同步（MoviePilot + Jellyfin）状态摘要。 */
+  downstream?: IDownstreamStatus;
+}
+
+export interface ILandingAlert {
+  task_id: string;
+  title: string;
+  tmdbid: number;
+  media_type: 'tv' | 'movie';
+  season: number | null;
+  missing_episodes: number[];
+  missing_pairs?: number[][];
+  saved_at: number;
+  elapsed_min: number;
+}
+
+export interface IStuckManualItem {
+  task_id: string;
+  title: string;
+  season: number | null;
+  episodes: number[];
+  kind: 'magnet_stalled' | 'magnet_waiting' | 'organize_conflict' | 'manual_selection' | 'need_manual';
+  stuck_min: number;
+  error: string;
+}
+
+export interface IStuckManualSummary {
+  total: number;
+  magnet_stalled: number;
+  organize_conflicts: number;
+  oldest_min: number;
+  items: IStuckManualItem[];
+}
+
+export interface IDownstreamStepResult {
+  ok: boolean;
+  status_code?: number;
+  elapsed_ms?: number;
+  error?: string;
+  at?: number;
+}
+
+export interface IDownstreamStatus {
+  moviepilot_ready: boolean;
+  jellyfin_ready: boolean;
+  config?: Record<string, unknown>;
+  pending?: { count: number; due_at: number; items: string[] } | null;
+  jellyfin_due?: { due_at: number; items: string[] } | null;
+  last_run?: {
+    at?: number;
+    count?: number;
+    items?: string[];
+    moviepilot?: IDownstreamStepResult;
+    jellyfin?: IDownstreamStepResult;
+  } | null;
+  landing?: {
+    checked_at?: number | null;
+    missing?: ILandingAlert[];
+    verified_count?: number;
+    error?: string | null;
+  };
 }
 
 export type UpgradeStep = 'fetch' | 'checkout' | 'pip' | 'npm' | 'restart';

@@ -1,5 +1,5 @@
 import {
-  Ban, BellPlus, BellRing, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Eye, Flag, Lightbulb, Loader2, RefreshCw, Search, Trash2, Undo2, X,
+  Ban, BellPlus, BellRing, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Download, Eye, Flag, Lightbulb, Loader2, RefreshCw, Search, ShieldAlert, Trash2, Undo2, X,
 } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
@@ -19,13 +19,15 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAsync } from '@/hooks/useAsync';
-import { refreshDashboard } from '@/hooks/useDashboard';
+import { refreshDashboard, useDashboard } from '@/hooks/useDashboard';
 import { toneWash, usePosterTone } from '@/hooks/usePosterTone';
 import { confirmDialog } from '@/lib/confirm';
 import { compactEpisodes } from '@/lib/format';
 import { MEDIA_TYPE_LABELS } from '@/lib/status';
 import { announceSubscription } from '@/lib/subscriptions';
+import type { ILandingAlert } from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
+import { BackfillDialog } from './BackfillDialog';
 
 /** 后端分类「电视剧」与全站「剧集」术语统一。 */
 const categoryLabel = (c: string) => (c === '电视剧' ? '剧集' : c);
@@ -93,8 +95,26 @@ function formatWatchedDetail(item: ISubscription): string | null {
 }
 
 /** 单部追剧胶片目录行：左侧 3px 状态条 + 52px 海报 + 衬线片名与 35mm 季集收录连续轨。 */
-function SubscriptionRow({ item, busy, onRemove, onReopen, onToggleWatched, onCleanCloud }: {
-  item: ISubscription; busy: boolean; onRemove: () => void; onReopen: () => void; onToggleWatched?: () => void; onCleanCloud?: () => void;
+function SubscriptionRow({
+  item,
+  busy,
+  landingMissing,
+  onRemove,
+  onReopen,
+  onToggleWatched,
+  onCleanCloud,
+  onBackfill,
+  onToggleAutoBackfill,
+}: {
+  item: ISubscription;
+  busy: boolean;
+  landingMissing?: ILandingAlert | null;
+  onRemove: () => void;
+  onReopen: () => void;
+  onToggleWatched?: () => void;
+  onCleanCloud?: () => void;
+  onBackfill?: () => void;
+  onToggleAutoBackfill?: () => void;
 }) {
   const finished = item.finished;
   const watched = item.watched;
@@ -103,7 +123,7 @@ function SubscriptionRow({ item, busy, onRemove, onReopen, onToggleWatched, onCl
   const hasMissing = !finished && item.missing.length > 0;
   const railColor = finished
     ? (watched ? 'before:bg-primary' : 'before:bg-muted-foreground/30')
-    : hasMissing
+    : (hasMissing || Boolean(landingMissing))
       ? 'before:bg-destructive'
       : 'before:bg-success';
   const watchedLine = formatWatchedDetail(item);
@@ -151,10 +171,29 @@ function SubscriptionRow({ item, busy, onRemove, onReopen, onToggleWatched, onCl
                 <CheckCircle2 className="size-3" />已看完
               </span>
             ) : null}
+            {landingMissing ? (
+              <span className="inline-flex items-center gap-1 rounded-sm bg-destructive/15 px-1.5 py-0.5 text-[11px] font-semibold leading-4 text-destructive-ink">
+                <ShieldAlert className="size-3" />
+                Jellyfin 未见
+                {landingMissing.missing_episodes.length ? ` ${compactEpisodes(landingMissing.missing_episodes)}` : ''}
+              </span>
+            ) : null}
             {!item.tmdbid ? <ToneBadge tone="warning" className="max-sm:hidden">按片名匹配</ToneBadge> : null}
           </div>
 
           <div className="-mr-1.5 -mt-1 flex shrink-0 items-center gap-1">
+            {!finished && onBackfill && item.media_type !== 'movie' ? (
+              <Button
+                variant={hasMissing ? 'default' : 'outline'}
+                size="sm"
+                disabled={busy}
+                onClick={onBackfill}
+                title="核对 TMDB 已播缺集并多源一键补齐"
+              >
+                <Download className="size-3.5" />
+                <span className="max-sm:hidden">{hasMissing ? `一键补齐 (${item.missing.length})` : '补齐缺集'}</span>
+              </Button>
+            ) : null}
             {finished && onCleanCloud && item.media_type !== 'movie' ? (
               <Button
                 variant="outline"
@@ -225,7 +264,7 @@ function SubscriptionRow({ item, busy, onRemove, onReopen, onToggleWatched, onCl
               aired={item.aired}
               className="mt-2.5 max-w-xl"
             />
-            <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-xs text-muted-foreground tabular-nums">
+            <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-xs text-muted-foreground tabular-nums">
               <span>
                 <b className="font-semibold text-foreground">{String(item.have.length).padStart(2, '0')}</b>
                 {total ? ` / ${String(total).padStart(2, '0')}` : ''} 集已入库
@@ -240,6 +279,23 @@ function SubscriptionRow({ item, busy, onRemove, onReopen, onToggleWatched, onCl
                 <>
                   <span className="text-faint">/</span>
                   <span className="text-faint">TMDB 已播 {item.aired} 集</span>
+                </>
+              ) : null}
+              {onToggleAutoBackfill ? (
+                <>
+                  <span className="text-faint">/</span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={onToggleAutoBackfill}
+                    className={cn(
+                      'font-sans text-[11px] transition-colors hover:underline',
+                      item.auto_backfill ? 'font-medium text-primary-ink' : 'text-faint hover:text-muted-foreground',
+                    )}
+                    title="开启后每日巡检发现漏集时自动搜源兜底补齐（默认关闭，不擅自扫老集）"
+                  >
+                    {item.auto_backfill ? '✓ 每日漏集自动补' : '每日漏集自动补：关'}
+                  </button>
                 </>
               ) : null}
             </div>
@@ -325,7 +381,10 @@ export default function SubscriptionsPage() {
   const [category, setCategory] = useState('');
   const [watchedFilter, setWatchedFilter] = useState<'all' | 'watched' | 'unwatched'>('all');
   const [syncingWatched, setSyncingWatched] = useState(false);
+  const [backfillTarget, setBackfillTarget] = useState<ISubscription | null>(null);
   const [page, setPage] = useState(0);
+  const { dashboard } = useDashboard();
+  const landingAlerts = dashboard?.landing_alerts ?? [];
 
   const normalizedIgnoredQuery = ignoredQuery.trim().toLowerCase();
   const filteredIgnored = (ignored ?? []).filter((item) => {
@@ -462,6 +521,15 @@ export default function SubscriptionsPage() {
   const restore = (item: IIgnoredWork) => run(
     ignoredKey(item), () => subscriptionApi.unignoreWork(item), `已恢复接收《${item.title}》`, '恢复失败',
   );
+  const toggleAutoBackfill = (item: ISubscription) => {
+    const next = !item.auto_backfill;
+    return run(
+      subKey(item),
+      () => subscriptionApi.setAutoBackfill({ id: item.id, title: item.title, season: item.season, tmdbid: item.tmdbid }, next),
+      next ? `已为《${item.title}》开启每日漏集自动补` : `已关闭《${item.title}》的每日漏集自动补`,
+      '设置失败',
+    );
+  };
 
   const allItems = data?.items ?? [];
   const categories = [...new Set(allItems.map((i) => i.category))];
@@ -483,15 +551,28 @@ export default function SubscriptionsPage() {
   const totalWatched = allItems.filter((i) => i.finished && i.watched).length;
   const totalIgnored = ignored?.length ?? 0;
 
+  const findLandingAlert = (item: ISubscription): ILandingAlert | null => {
+    if (!item.tmdbid) return null;
+    return landingAlerts.find((a) => (
+      a.tmdbid === item.tmdbid
+      && (item.media_type === 'movie'
+        ? a.media_type === 'movie'
+        : a.media_type === 'tv' && (a.season == null || a.season === item.season))
+    )) ?? null;
+  };
+
   const renderRow = (item: ISubscription) => (
     <SubscriptionRow
       key={`${item.tmdbid ?? item.title}-${item.season}`}
       item={item}
       busy={isBusy(subKey(item))}
+      landingMissing={findLandingAlert(item)}
       onRemove={() => void remove(item)}
       onReopen={() => void reopen(item)}
       onToggleWatched={() => void toggleWatched(item)}
       onCleanCloud={() => void cleanCloud(item)}
+      onBackfill={() => setBackfillTarget(item)}
+      onToggleAutoBackfill={() => void toggleAutoBackfill(item)}
     />
   );
 
@@ -928,6 +1009,16 @@ export default function SubscriptionsPage() {
           </div>
         </section>
       ) : null}
+
+      <BackfillDialog
+        subscription={backfillTarget}
+        open={backfillTarget !== null}
+        onOpenChange={(open) => { if (!open) setBackfillTarget(null); }}
+        onSubmitted={() => {
+          void refreshDashboard();
+          load();
+        }}
+      />
     </Page>
   );
 }

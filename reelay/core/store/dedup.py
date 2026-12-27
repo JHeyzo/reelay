@@ -180,9 +180,16 @@ class DedupRepository(TaskRepository):
     """去重记录与转存时的资源占位。"""
 
     def claim_resource(self, ctx: PipelineContext, key: str, *,
-                       content_keys: list[str] | None = None) -> bool:
-        """分享和剧集一起占位，防止不同分享重复入库；崩溃后所有权保留。"""
+                       content_keys: list[str] | None = None,
+                       allow_task_ids: set[str] | None = None) -> bool:
+        """分享和剧集一起占位，防止不同分享重复入库；崩溃后所有权保留。
+
+        allow_task_ids 用于「分享链接顶替僵死磁力」：遇到被顶替旧任务占着的集键时允许新分享先进入转存，
+        同时保留旧任务占位直到新分享核验入库成功再统一放弃清理，避免新任务失败时两头落空。
+        """
         keys = sorted(set([key, *(content_keys or [])]))
+        allowed = set(allow_task_ids or ())
+        to_insert: list[str] = []
         with self._lock:
             with self._conn:
                 self._conn.execute("BEGIN IMMEDIATE")
@@ -191,10 +198,13 @@ class DedupRepository(TaskRepository):
                         "SELECT task_id FROM resource_claims WHERE resource_key=?", (resource_key,)
                     ).fetchone()
                     if row and row["task_id"] != ctx.task_id:
+                        if row["task_id"] in allowed and resource_key != key:
+                            continue
                         return False
+                    to_insert.append(resource_key)
                 self._conn.executemany(
                     "INSERT OR IGNORE INTO resource_claims VALUES (?,?,?)",
-                    [(resource_key, ctx.task_id, time.time()) for resource_key in keys],
+                    [(resource_key, ctx.task_id, time.time()) for resource_key in to_insert],
                 )
                 ctx.ns("storage")["resource_key"] = key
                 written = self._write_task(ctx)

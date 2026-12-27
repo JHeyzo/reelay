@@ -56,6 +56,7 @@ class FollowMixin(ServiceBase):
         )
         remembered_genres = self.store.state_get(*GENRES, {}) or {}
         watched_map = self.store.state_get(*subscriptions.WATCHED, {}) or {}
+        auto_backfill_map = self.store.state_get(*subscriptions.AUTO_BACKFILL, {}) or {}
         movie_subs = [item for item in subs if item.get("media_type") == "movie"]
         movie_lib_tmdb: set[int] = set()
         movie_lib_titles: set[str] = set()
@@ -69,6 +70,7 @@ class FollowMixin(ServiceBase):
         items = []
         for item in subs:
             tmdb_info = meta["by_tmdbid"].get(int(item["tmdbid"])) if item["tmdbid"] else None
+            sub_key = subscriptions.key(item)
             if item.get("media_type") == "movie":
                 norm = tmdb.normalize(item["title"])
                 landed = (bool(item["tmdbid"]) and int(item["tmdbid"]) in movie_lib_tmdb) or (norm in movie_lib_titles)
@@ -79,7 +81,7 @@ class FollowMixin(ServiceBase):
                 artwork = {"poster_path": tmdb_info["poster_path"] if tmdb_info else None,
                            "backdrop_path": tmdb_info["backdrop_path"] if tmdb_info else None}
                 items.append({**item, "finished": finished, "have": [1] if landed else [], "missing": [],
-                              "aired": None, "watched": watched_map.get(subscriptions.key(item)),
+                              "aired": None, "watched": watched_map.get(sub_key), "auto_backfill": False,
                               "category": "电影", **artwork})
                 continue
             titles = {item["title"], *(tmdb_info["titles"] if tmdb_info else ())}
@@ -94,7 +96,8 @@ class FollowMixin(ServiceBase):
                 remembered = remembered_genres.get(str(item["tmdbid"]))
                 found_genres = (remembered, "tv") if remembered is not None else None
             items.append({**item, "have": have, "missing": aired_gaps(have, aired), "aired": aired,
-                          "watched": watched_map.get(subscriptions.key(item)),
+                          "watched": watched_map.get(sub_key),
+                          "auto_backfill": bool(auto_backfill_map.get(sub_key, False)),
                           "category": tv_category(*(found_genres or ([], None))), **artwork})
         # 放行方式按来源设置，defaults 只是兜底，只报告实际在监听的来源
         deciders = self.pipeline.reg.providers.get("decision", {})
@@ -330,11 +333,62 @@ class FollowMixin(ServiceBase):
         found = self.find_subscription(item)
         self.store.remove_subscription(found["id"])
         self._drop_watched(found)
+        self._drop_backfill_state(found)
 
     def _drop_watched(self, sub: dict[str, Any]) -> None:
         watched_map = dict(self.store.state_get(*subscriptions.WATCHED, {}) or {})
         if watched_map.pop(subscriptions.key(sub), None) is not None:
             self.store.state_set(*subscriptions.WATCHED, watched_map)
+
+    def _drop_backfill_state(self, sub: dict[str, Any]) -> None:
+        sub_key = subscriptions.key(sub)
+        for state_key in (subscriptions.AUTO_BACKFILL, subscriptions.BACKFILL_HISTORY):
+            data = dict(self.store.state_get(*state_key, {}) or {})
+            if data.pop(sub_key, None) is not None:
+                self.store.state_set(*state_key, data)
+
+    def set_subscription_auto_backfill(self, item: dict[str, Any], enabled: bool) -> dict[str, Any]:
+        """设置单剧的「每日漏集自动补」开关（默认关，仅对用户开启的剧集在每日巡检时兜底补漏）。"""
+        found = self.find_subscription(item)
+        if found.get("media_type") == "movie":
+            raise ConflictError("电影订阅不支持按集自动补缺")
+        auto_map = dict(self.store.state_get(*subscriptions.AUTO_BACKFILL, {}) or {})
+        sub_key = subscriptions.key(found)
+        if enabled:
+            auto_map[sub_key] = True
+        else:
+            auto_map.pop(sub_key, None)
+        self.store.state_set(*subscriptions.AUTO_BACKFILL, auto_map)
+        return {"ok": True, "auto_backfill": bool(enabled)}
+
+    async def preview_subscription_backfill(self, subscription_id: int) -> dict[str, Any]:
+        """预览某条订阅的已播缺集列表与可用搜索源（不提交任何转存）。"""
+        from .. import backfill
+
+        sub = self.find_subscription({"id": subscription_id})
+        return await backfill.preview_backfill(self, sub)
+
+    async def backfill_subscription(
+        self,
+        subscription_id: int,
+        *,
+        episodes: list[int] | None = None,
+        source: str = "all",
+        save_dir_alias: str | None = None,
+        probe_trackers: bool = True,
+    ) -> dict[str, Any]:
+        """对指定订阅执行一次一键补齐：按已播缺集多源搜片、活种择优并分批提交进 115 转存队列。"""
+        from .. import backfill
+
+        sub = self.find_subscription({"id": subscription_id})
+        return await backfill.run_backfill(
+            self,
+            sub,
+            episodes=episodes,
+            source=source,
+            save_dir_alias=save_dir_alias,
+            probe_trackers=probe_trackers,
+        )
 
     def set_subscription_watched(self, item: dict[str, Any], watched: bool) -> dict[str, Any]:
         """手动标记或取消订阅的「已看完」状态；标记已看完时若尚未完结，自动结束订阅归入已完结分组。"""
@@ -369,16 +423,70 @@ class FollowMixin(ServiceBase):
         base_url: str | None = None,
         api_key: str | None = None,
         use_proxy: bool | None = None,
+        server_type: str | None = None,
     ) -> dict[str, Any]:
         cfg = self.get_config()
         ms = cfg.get("media_server") or {}
         url = (base_url if base_url is not None else str(ms.get("base_url") or "")).strip()
         token = (api_key.strip() if api_key and api_key.strip() else (secret_store.get("media_server_api_key") or ""))
-        return await media_server.test_connection(base_url=url, api_key=token, cfg=cfg, use_proxy=use_proxy)
+        eff_type = (server_type or str(ms.get("type") or "jellyfin")).strip().lower()
+        return await media_server.test_connection(
+            base_url=url, api_key=token, cfg=cfg, use_proxy=use_proxy, server_type=eff_type
+        )
 
     async def sync_watched_subscriptions(self) -> dict[str, Any]:
         cfg = self.get_config()
         return await media_server.sync_watched_with_store(cfg, self.store, self.pipeline)
+
+    def downstream_status(self) -> dict[str, Any]:
+        from .. import downstream
+
+        cfg = self.get_config()
+        return {
+            **downstream.status(self.store, cfg),
+            "landing": media_server.get_landing_state(self.store),
+        }
+
+    async def trigger_downstream_sync(
+        self,
+        *,
+        moviepilot: bool = True,
+        jellyfin: bool = True,
+        delay_jellyfin_sec: int | None = None,
+    ) -> dict[str, Any]:
+        from .. import downstream
+
+        cfg = self.get_config()
+        return await downstream.trigger_now(
+            self.store,
+            cfg,
+            moviepilot=moviepilot,
+            jellyfin=jellyfin,
+            delay_jellyfin_sec=delay_jellyfin_sec,
+        )
+
+    async def test_moviepilot_sync(
+        self,
+        *,
+        base_url: str | None = None,
+        sync_path: str | None = None,
+        api_token: str | None = None,
+        use_proxy: bool | None = None,
+    ) -> dict[str, Any]:
+        from .. import downstream
+
+        cfg = self.get_config()
+        return await downstream.trigger_moviepilot_sync(
+            cfg,
+            base_url=base_url,
+            sync_path=sync_path,
+            api_token=api_token,
+            use_proxy=use_proxy,
+        )
+
+    async def verify_jellyfin_landing(self) -> dict[str, Any]:
+        cfg = self.get_config()
+        return await media_server.verify_landing_with_store(cfg, self.store)
 
     async def _remember_genres(self, item: dict[str, Any]) -> None:
         """还没有这部剧的入库任务时，从 TMDB 记下它的题材，订阅列表据此显示类型（动漫、综艺……）。"""

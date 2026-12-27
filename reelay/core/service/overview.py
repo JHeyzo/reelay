@@ -68,6 +68,10 @@ class OverviewMixin(ServiceBase):
         live_running = (worker.get("status") == "running" and not worker.get("stale", True)
                         and source.get("status") == "connected" and not source.get("stale", True))
         self.pipeline.reload_config()
+        from .. import downstream, media_server
+
+        landing_state = media_server.get_landing_state(self.store)
+        stuck_manual = self._stuck_manual_summary()
         return {
             "counts": counts,
             "pending": pending,
@@ -83,6 +87,58 @@ class OverviewMixin(ServiceBase):
             "mode": "live" if live_running else ("not_running" if live_ready else "not_configured"),
             "version": __version__,
             "backdrop": self.store.latest_backdrop(),  # 管理台背景：最近入库作品的剧照
+            "landing_alerts": landing_state["missing"],
+            "landing_checked_at": landing_state["checked_at"],
+            "stuck_manual": stuck_manual,
+            "downstream": downstream.status(self.store, self.pipeline.cfg),
+        }
+
+    def _stuck_manual_summary(self) -> dict[str, Any]:
+        """汇总当前处于 NEED_MANUAL 的卡住任务，区分磁力僵死、整理冲突与待核验，供 Web 顶栏醒目提醒。"""
+        now = time.time()
+        rows = self.store.list_task_contexts([TaskState.NEED_MANUAL], 50)
+        items: list[dict[str, Any]] = []
+        magnet_stalled = 0
+        organize_conflicts = 0
+        oldest_min = 0
+        for row, ctx in rows:
+            storage = ctx.meta.get("storage") or {}
+            manifest = storage.get("manifest") or {}
+            org = ctx.meta.get("organize") or {}
+            recheck = storage.get("auto_recheck") or {}
+            since = float(recheck.get("since") or row.get("updated_at") or now)
+            stuck_min = max(0, int((now - since) // 60))
+            if stuck_min > oldest_min:
+                oldest_min = stuck_min
+            is_magnet = manifest.get("cloud_kind") == "magnet"
+            if is_magnet:
+                kind = "magnet_stalled" if (recheck.get("notified") or recheck.get("gave_up") or stuck_min >= 30) else "magnet_waiting"
+                if kind == "magnet_stalled":
+                    magnet_stalled += 1
+            elif org.get("pending_conflict"):
+                kind = "organize_conflict"
+                organize_conflicts += 1
+            elif storage.get("manual_selection_needed"):
+                kind = "manual_selection"
+            else:
+                kind = "need_manual"
+            p = ctx.parsed
+            items.append({
+                "task_id": ctx.task_id,
+                "title": (p.title if p and p.title else None) or row.get("title") or ctx.task_id,
+                "season": p.season if p else None,
+                "episodes": list(p.episodes) if p else [],
+                "kind": kind,
+                "stuck_min": stuck_min,
+                "error": str(row.get("error") or "")[:140],
+            })
+        items.sort(key=lambda x: (0 if x["kind"] == "magnet_stalled" else 1, -x["stuck_min"]))
+        return {
+            "total": len(items),
+            "magnet_stalled": magnet_stalled,
+            "organize_conflicts": organize_conflicts,
+            "oldest_min": oldest_min,
+            "items": items[:12],
         }
 
     def _recent(self) -> dict[str, int]:

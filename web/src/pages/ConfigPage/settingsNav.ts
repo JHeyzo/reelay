@@ -85,10 +85,10 @@ export const SETTINGS_GROUPS: SettingsNavGroup[] = [
     items: [
       {
         id: 'media_server',
-        label: '媒体服务器',
-        subtitle: 'Jellyfin / Emby 观看记录与完结清理',
+        label: '媒体服务器与联动',
+        subtitle: 'Jellyfin / Emby、MoviePilot STRM 同步与落地核验',
         icon: Clapperboard,
-        dirtyPaths: ['media_server'],
+        dirtyPaths: ['media_server', 'downstream'],
       },
       {
         id: 'ai_proxy',

@@ -16,6 +16,7 @@ import { ConfirmHost } from '@/components/app/ConfirmHost';
 import { ToneBadge } from '@/components/app/StatusBadge';
 import { CommandMenu } from '@/components/CommandMenu';
 import { ErrorFallback } from '@/components/ErrorFallback';
+import { PipelineAlertStrip } from '@/components/PipelineAlertStrip';
 import { SubmitLinkDialog } from '@/components/SubmitLinkDialog';
 import { Button } from '@/components/ui/button';
 import { Toaster } from '@/components/ui/sonner';
@@ -167,7 +168,8 @@ function SystemPulsePopover({ dashboard, mode, workerOnline, loaded, received24h
   const workerStatus = workerStatusOf(worker);
   const failedDeliveries = dashboard?.deliveries.failed ?? 0;
   const hasIssue = loaded && (!workerOnline || Boolean(stalled) || monitorStalled || Boolean(configError)
-    || failedDeliveries > 0 || (dashboard?.alerts?.length ?? 0) > 0);
+    || failedDeliveries > 0 || (dashboard?.alerts?.length ?? 0) > 0
+    || (dashboard?.stuck_manual?.total ?? 0) > 0 || (dashboard?.landing_alerts?.length ?? 0) > 0);
 
   const retryDeliveries = async () => {
     setRetrying(true);
@@ -478,6 +480,7 @@ export const Layout = () => {
       </header>
 
       <main className="min-w-0 flex-1">
+        <PipelineAlertStrip dashboard={status.dashboard} />
         <ErrorBoundary FallbackComponent={ErrorFallback} resetKeys={[pathname]}>
           <Suspense fallback={null}><Outlet context={update} /></Suspense>
         </ErrorBoundary>

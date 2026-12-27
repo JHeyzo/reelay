@@ -298,7 +298,27 @@ class DefaultDecision:
             ctx.log(f"{verdict[1]}，转人工")
             return Decision.ASK
 
-        # 4) 审批模式
+        # 4) 磁力僵死顶替护栏：115 分享链接同作品同集且画质不低于僵死磁力任务时自动放行顶替
+        ctx.meta.pop("supersede", None)
+        if p.share_code:
+            try:
+                services = runtime.services()
+                store = getattr(services, "store", None)
+            except RuntimeError:
+                store = None
+            if store is not None:
+                from ..core import supersede
+
+                match = supersede.find_stalled_magnet_match(store, ctx)
+                if match is not None:
+                    ctx.ns("supersede").update(match)
+                    ctx.log(
+                        f"命中僵死磁力顶替护栏（原任务 {match['target_task_id']}，画质 "
+                        f"{match['old_resolution']} → {match['new_resolution']}）：自动放行分享链接顶替"
+                    )
+                    return Decision.SAVE
+
+        # 5) 审批模式
         mode = ApprovalMode.parse(rule.get("approval_mode"))
         if mode == ApprovalMode.MANUAL:
             return Decision.ASK

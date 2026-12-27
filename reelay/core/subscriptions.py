@@ -27,6 +27,10 @@ DISMISSED = ("subscriptions", "dismissed")
 SUGGESTED = ("subscriptions", "suggested")
 # 已看完标记（{订阅键: {"date", "episode", "percent", "remaining_sec", "source"}}），用于已完结分组标注待清理
 WATCHED = ("subscriptions", "watched")
+# 单剧「每日漏集自动补」开关（{订阅键: True}），默认关闭，不擅自扫老集
+AUTO_BACKFILL = ("subscriptions", "auto_backfill")
+# 自动补集单集冷却记录（{订阅键: {"E01": {"attempts": 1, "last_at": ts}}}）
+BACKFILL_HISTORY = ("subscriptions", "backfill_history")
 
 
 def normalize(item: Any) -> dict[str, Any]:

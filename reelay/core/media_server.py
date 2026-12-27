@@ -129,14 +129,18 @@ def season_last_episode(
     return None
 
 
-def _headers(api_key: str) -> dict[str, str]:
+def _headers(api_key: str, *, server_type: str = "jellyfin") -> dict[str, str]:
     token = api_key.strip()
     escaped = token.replace("\\", "\\\\").replace('"', '\\"')
-    return {
-        "X-Emby-Token": token,
+    headers = {
         "Authorization": f'MediaBrowser Token="{escaped}"',
         "Accept": "application/json",
     }
+    # Jellyfin 12.x/新版仅接受 Authorization: MediaBrowser Token="..."，附带 X-Emby-Token 会被拒；
+    # 仅 Emby 保留 X-Emby-Token 兼容头。
+    if (server_type or "jellyfin").strip().lower() == "emby":
+        headers["X-Emby-Token"] = token
+    return headers
 
 
 def _resolve_proxy(cfg: dict[str, Any], *, use_proxy: bool | None = None) -> str | None:
@@ -154,12 +158,13 @@ def _get_json_sync(
     url: str,
     *,
     api_key: str,
+    server_type: str = "jellyfin",
     params: dict[str, Any] | None = None,
     proxy_url: str | None = None,
     timeout: float = 15.0,
 ) -> Any:
     full_url = f"{url}?{urllib.parse.urlencode(params)}" if params else url
-    headers = _headers(api_key)
+    headers = _headers(api_key, server_type=server_type)
     if proxy_url:
         client = proxy_mod.http_client(proxy_url)
         with client.stream("GET", full_url, headers=headers, timeout=timeout) as resp:
@@ -191,10 +196,46 @@ def _get_json_sync(
         raise RuntimeError(f"无法连接媒体服务器：{exc.reason}") from None
 
 
+def _post_sync(
+    url: str,
+    *,
+    api_key: str,
+    server_type: str = "jellyfin",
+    proxy_url: str | None = None,
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    started = time.monotonic()
+    headers = _headers(api_key, server_type=server_type)
+    if proxy_url:
+        client = proxy_mod.http_client(proxy_url)
+        try:
+            resp = client.post(url, headers=headers, timeout=timeout)
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"无法连接媒体服务器：{exc}") from None
+        if resp.status_code in (401, 403):
+            raise ValueError("API Key 无效或权限不足，请在 Jellyfin/Emby 控制台重新生成")
+        if resp.is_error:
+            raise RuntimeError(f"媒体服务器返回 HTTP {resp.status_code}")
+        return {"ok": True, "status_code": resp.status_code, "elapsed_ms": int((time.monotonic() - started) * 1000)}
+
+    req = urllib.request.Request(url, data=b"", headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status_code = getattr(resp, "status", 204)
+            return {"ok": True, "status_code": status_code, "elapsed_ms": int((time.monotonic() - started) * 1000)}
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            raise ValueError("API Key 无效或权限不足，请在 Jellyfin/Emby 控制台重新生成") from None
+        raise RuntimeError(f"媒体服务器返回 HTTP {exc.code}") from None
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"无法连接媒体服务器：{exc.reason}") from None
+
+
 async def _get_json(
     url: str,
     *,
     api_key: str,
+    server_type: str = "jellyfin",
     params: dict[str, Any] | None = None,
     proxy_url: str | None = None,
     timeout: float = 15.0,
@@ -203,9 +244,37 @@ async def _get_json(
         _get_json_sync,
         url,
         api_key=api_key,
+        server_type=server_type,
         params=params,
         proxy_url=proxy_url,
         timeout=timeout,
+    )
+
+
+async def trigger_library_refresh(
+    cfg: dict[str, Any],
+    *,
+    base_url: str | None = None,
+    api_key: str | None = None,
+    server_type: str | None = None,
+    use_proxy: bool | None = None,
+) -> dict[str, Any]:
+    """触发 Jellyfin / Emby 媒体库扫描（POST /Library/Refresh）。"""
+    ms = cfg.get("media_server") or {}
+    url = (base_url if base_url is not None else str(ms.get("base_url") or "")).strip().rstrip("/")
+    token = (api_key if api_key is not None else (secret_store.get("media_server_api_key") or "")).strip()
+    eff_type = (server_type or str(ms.get("type") or "jellyfin")).strip().lower()
+    if not url:
+        raise ValueError("尚未配置 Jellyfin / Emby 地址")
+    if not token:
+        raise ValueError("尚未配置 Jellyfin / Emby API Key")
+    via = _resolve_proxy(cfg, use_proxy=use_proxy)
+    return await asyncio.to_thread(
+        _post_sync,
+        f"{url}/Library/Refresh",
+        api_key=token,
+        server_type=eff_type,
+        proxy_url=via,
     )
 
 
@@ -215,6 +284,7 @@ async def test_connection(
     api_key: str,
     cfg: dict[str, Any] | None = None,
     use_proxy: bool | None = None,
+    server_type: str | None = None,
 ) -> dict[str, Any]:
     """测试 Jellyfin / Emby 连接并返回服务器信息与可用用户列表。"""
     url = base_url.strip().rstrip("/")
@@ -224,9 +294,10 @@ async def test_connection(
     if not token:
         raise ValueError("请先填写 API Key")
 
+    eff_type = (server_type or str(((cfg or {}).get("media_server") or {}).get("type") or "jellyfin")).strip().lower()
     via = _resolve_proxy(cfg or {}, use_proxy=use_proxy)
-    info = await _get_json(f"{url}/System/Info", api_key=token, proxy_url=via)
-    raw_users = await _get_json(f"{url}/Users", api_key=token, proxy_url=via)
+    info = await _get_json(f"{url}/System/Info", api_key=token, server_type=eff_type, proxy_url=via)
+    raw_users = await _get_json(f"{url}/Users", api_key=token, server_type=eff_type, proxy_url=via)
 
     users: list[dict[str, Any]] = []
     if isinstance(raw_users, list):
@@ -301,11 +372,12 @@ async def fetch_watched_matches(
     watched_percent = int(ms.get("watched_percent", 85))
     remaining_minutes = int(ms.get("remaining_minutes", 5))
     configured_uid = str(ms.get("user_id") or "").strip()
+    server_type = str(ms.get("type") or "jellyfin").strip().lower()
     via = _resolve_proxy(cfg)
 
     user_id = configured_uid
     if not user_id:
-        raw_users = await _get_json(f"{base_url}/Users", api_key=token, proxy_url=via)
+        raw_users = await _get_json(f"{base_url}/Users", api_key=token, server_type=server_type, proxy_url=via)
         if not isinstance(raw_users, list) or not raw_users:
             raise ValueError("媒体服务器没有可用用户")
         admin = next((u for u in raw_users if (u.get("Policy") or {}).get("IsAdministrator")), raw_users[0])
@@ -314,6 +386,7 @@ async def fetch_watched_matches(
     series_payload = await _get_json(
         f"{base_url}/Users/{user_id}/Items",
         api_key=token,
+        server_type=server_type,
         params={
             "IncludeItemTypes": "Series",
             "Recursive": "true",
@@ -335,6 +408,7 @@ async def fetch_watched_matches(
             ep_payload = await _get_json(
                 f"{base_url}/Shows/{sid}/Episodes",
                 api_key=token,
+                server_type=server_type,
                 params={"UserId": user_id, "Fields": "UserData,RunTimeTicks"},
                 proxy_url=via,
             )
@@ -467,4 +541,233 @@ async def sync_watched_with_store(
             "newly_watched": newly_watched,
             "skipped_incomplete": skipped_incomplete,
         }
+
+
+LANDING_STATE_KEY = ("media_server", "landing_verify")
+LANDING_LOOKBACK_SEC = 7 * 86400
+_VERIFY_LOCK = asyncio.Lock()
+
+
+def _provider_tmdb_id(item: dict[str, Any]) -> str:
+    providers = item.get("ProviderIds") or {}
+    for key, val in providers.items():
+        if str(key).lower() == "tmdb" and val is not None and str(val).strip():
+            return str(val).strip()
+    return ""
+
+
+def get_landing_state(store: Any) -> dict[str, Any]:
+    raw = store.state_get(*LANDING_STATE_KEY) or {}
+    return {
+        "checked_at": raw.get("checked_at"),
+        "missing": list(raw.get("missing") or []),
+        "verified_count": len(raw.get("verified_ids") or []),
+        "error": raw.get("error"),
+    }
+
+
+async def verify_landing_with_store(
+    cfg: dict[str, Any],
+    store: Any,
+    *,
+    api_key: str | None = None,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """按 tmdbid + 季集号精准核验近期 115 已入库任务是否已出现在 Jellyfin / Emby 中。
+
+    严格只按 ProviderIds.Tmdb 匹配，绝不做标题模糊匹配，避免误报；未绑定 tmdbid 的任务自动跳过。
+    入库超过 verify_grace_min（默认 30 分钟）仍未出现在媒体服务器中的条目记入 missing 列表供前端标红提醒。
+    """
+    from .contracts import TaskState
+
+    ms = cfg.get("media_server") or {}
+    ds = cfg.get("downstream") or {}
+    base_url = str(ms.get("base_url") or "").strip().rstrip("/")
+    token = (api_key if api_key is not None else (secret_store.get("media_server_api_key") or "")).strip()
+    if not base_url or not token:
+        raise ValueError("尚未配置 Jellyfin / Emby 地址或 API Key")
+
+    server_type = str(ms.get("type") or "jellyfin").strip().lower()
+    grace_min = max(5, int(ds.get("verify_grace_min", 30)))
+    grace_sec = grace_min * 60
+    now_ts = time.time() if now is None else now
+    cutoff = now_ts - LANDING_LOOKBACK_SEC
+
+    async with _VERIFY_LOCK:
+        prev = store.state_get(*LANDING_STATE_KEY) or {}
+        verified_ids: list[str] = list(prev.get("verified_ids") or [])
+        verified_set = set(verified_ids)
+
+        done_rows = store.list_task_contexts([TaskState.DONE], 300)
+        candidates: list[dict[str, Any]] = []
+        for row, ctx in done_rows:
+            tid = str(ctx.task_id)
+            if tid in verified_set:
+                continue
+            saved_at = float(row.get("updated_at") or 0)
+            if saved_at < cutoff or (now_ts - saved_at) < grace_sec:
+                continue
+            p = ctx.parsed
+            if not p or not p.title:
+                continue
+            tmdb_id = (ctx.meta.get("tmdb") or {}).get("tmdbid") or p.raw_fields.get("tmdbid")
+            if not tmdb_id:
+                continue
+            pairs = sorted(set(ctx.episode_pairs()))
+            is_tv = bool(pairs) or p.media_type in ("tv", "anime")
+            candidates.append({
+                "task_id": tid,
+                "title": p.title,
+                "tmdbid": str(int(tmdb_id)),
+                "media_type": "tv" if is_tv else "movie",
+                "pairs": pairs,
+                "saved_at": saved_at,
+                "elapsed_min": max(1, int((now_ts - saved_at) // 60)),
+            })
+
+        if not candidates:
+            state = {
+                "checked_at": now_ts,
+                "verified_ids": verified_ids[-500:],
+                "missing": [],
+                "error": None,
+            }
+            store.state_set(*LANDING_STATE_KEY, state)
+            return {"checked": 0, "verified": 0, "missing": [], "checked_at": now_ts}
+
+        via = _resolve_proxy(cfg)
+        user_id = str(ms.get("user_id") or "").strip()
+        if not user_id:
+            raw_users = await _get_json(f"{base_url}/Users", api_key=token, server_type=server_type, proxy_url=via)
+            if not isinstance(raw_users, list) or not raw_users:
+                raise ValueError("媒体服务器没有可用用户")
+            admin = next((u for u in raw_users if (u.get("Policy") or {}).get("IsAdministrator")), raw_users[0])
+            user_id = str(admin["Id"])
+
+        need_tv = any(c["media_type"] == "tv" for c in candidates)
+        need_movie = any(c["media_type"] == "movie" for c in candidates)
+
+        series_by_tmdb: dict[str, list[str]] = {}
+        if need_tv:
+            series_payload = await _get_json(
+                f"{base_url}/Users/{user_id}/Items",
+                api_key=token,
+                server_type=server_type,
+                params={"IncludeItemTypes": "Series", "Recursive": "true", "Fields": "ProviderIds"},
+                proxy_url=via,
+            )
+            for item in (series_payload or {}).get("Items") or []:
+                tmdb_key = _provider_tmdb_id(item)
+                if tmdb_key and item.get("Id"):
+                    series_by_tmdb.setdefault(tmdb_key, []).append(str(item["Id"]))
+
+        movie_tmdbs: set[str] = set()
+        if need_movie:
+            movie_payload = await _get_json(
+                f"{base_url}/Users/{user_id}/Items",
+                api_key=token,
+                server_type=server_type,
+                params={"IncludeItemTypes": "Movie", "Recursive": "true", "Fields": "ProviderIds"},
+                proxy_url=via,
+            )
+            for item in (movie_payload or {}).get("Items") or []:
+                tmdb_key = _provider_tmdb_id(item)
+                if tmdb_key:
+                    movie_tmdbs.add(tmdb_key)
+
+        episodes_cache: dict[str, list[dict[str, Any]]] = {}
+        missing_alerts: list[dict[str, Any]] = []
+        newly_verified = 0
+
+        for cand in candidates:
+            if cand["media_type"] == "movie":
+                if cand["tmdbid"] in movie_tmdbs:
+                    verified_ids.append(cand["task_id"])
+                    verified_set.add(cand["task_id"])
+                    newly_verified += 1
+                else:
+                    missing_alerts.append({
+                        "task_id": cand["task_id"],
+                        "title": cand["title"],
+                        "tmdbid": int(cand["tmdbid"]),
+                        "media_type": "movie",
+                        "season": None,
+                        "missing_episodes": [],
+                        "saved_at": cand["saved_at"],
+                        "elapsed_min": cand["elapsed_min"],
+                    })
+                continue
+
+            sids = series_by_tmdb.get(cand["tmdbid"]) or []
+            if not sids:
+                seasons = sorted({s for s, _ in cand["pairs"]})
+                missing_alerts.append({
+                    "task_id": cand["task_id"],
+                    "title": cand["title"],
+                    "tmdbid": int(cand["tmdbid"]),
+                    "media_type": "tv",
+                    "season": seasons[0] if len(seasons) == 1 else None,
+                    "missing_episodes": [ep for _, ep in cand["pairs"]],
+                    "missing_pairs": [list(p) for p in cand["pairs"]],
+                    "saved_at": cand["saved_at"],
+                    "elapsed_min": cand["elapsed_min"],
+                })
+                continue
+
+            all_eps: list[dict[str, Any]] = []
+            for sid in sids:
+                if sid not in episodes_cache:
+                    ep_payload = await _get_json(
+                        f"{base_url}/Shows/{sid}/Episodes",
+                        api_key=token,
+                        server_type=server_type,
+                        params={"UserId": user_id},
+                        proxy_url=via,
+                    )
+                    episodes_cache[sid] = (ep_payload or {}).get("Items") or []
+                all_eps.extend(episodes_cache[sid])
+
+            if not cand["pairs"]:
+                verified_ids.append(cand["task_id"])
+                verified_set.add(cand["task_id"])
+                newly_verified += 1
+                continue
+
+            unseen_pairs = [
+                (s, ep) for s, ep in cand["pairs"]
+                if _find_episode(all_eps, int(s), int(ep)) is None
+            ]
+            if not unseen_pairs:
+                verified_ids.append(cand["task_id"])
+                verified_set.add(cand["task_id"])
+                newly_verified += 1
+            else:
+                seasons = sorted({s for s, _ in unseen_pairs})
+                missing_alerts.append({
+                    "task_id": cand["task_id"],
+                    "title": cand["title"],
+                    "tmdbid": int(cand["tmdbid"]),
+                    "media_type": "tv",
+                    "season": seasons[0] if len(seasons) == 1 else None,
+                    "missing_episodes": [ep for _, ep in unseen_pairs],
+                    "missing_pairs": [list(p) for p in unseen_pairs],
+                    "saved_at": cand["saved_at"],
+                    "elapsed_min": cand["elapsed_min"],
+                })
+
+        missing_alerts.sort(key=lambda x: -x["elapsed_min"])
+        state = {
+            "checked_at": now_ts,
+            "verified_ids": verified_ids[-500:],
+            "missing": missing_alerts[:50],
+            "error": None,
+        }
+        store.state_set(*LANDING_STATE_KEY, state)
+        return {
+            "checked": len(candidates),
+            "verified": newly_verified,
+            "missing": missing_alerts[:50],
+            "checked_at": now_ts,
+        }
+
 

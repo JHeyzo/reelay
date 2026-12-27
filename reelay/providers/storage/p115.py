@@ -32,7 +32,7 @@ from ...core.contracts import (
     TransferUncertain,
 )
 from ...core.io import cancelled, run_blocking, wait_cancel
-from ...core.media import is_video
+from ...core.media import is_subtitle, is_video, match_subtitles_to_videos
 from ...core.registry import register
 from .cloud import CLOUD_DONE, CLOUD_EXISTS, cloud_drop, cloud_results, cloud_tasks
 from .drive import (
@@ -463,8 +463,18 @@ class P115Storage(ShareStorage):
     async def prepare(self, ctx: PipelineContext) -> dict[str, Any]:
         self._require_client()
         if ctx.parsed.share_code:
-            listing = await run_blocking(self._list_share_sync, ctx)
+            listing, share_subs = await run_blocking(self._list_share_media_sync, ctx)
             selection = await self.select(ctx, listing)
+            matched_subs = match_subtitles_to_videos(selection['files'], share_subs)
+            if matched_subs:
+                used_names = {f['name'] for f in selection['files']}
+                dedup_subs: list[dict] = []
+                for sub in matched_subs:
+                    if sub['name'] not in used_names:
+                        used_names.add(sub['name'])
+                        dedup_subs.append(sub)
+                if dedup_subs:
+                    selection['subtitles'] = dedup_subs
         elif ctx.parsed.ed2k:  # 电驴链接：文件名与大小就写在链接里
             listing = ed2k_listing(ctx.parsed)
             if not listing:
@@ -726,13 +736,17 @@ class P115Storage(ShareStorage):
             raise TransferRejected(refused, busy=busy)
         return self._reconcile_sync(manifest)
 
-    def _list_share_sync(self, ctx: PipelineContext) -> list[dict]:
+    def _list_share_media_sync(self, ctx: PipelineContext) -> tuple[list[dict], list[dict]]:
         p = ctx.parsed
         client = self._require_client()
         problem = share_problem(client, p.share_code, p.receive_code)
         if problem:
             raise ShareUnavailable(problem)
-        return self._collect_share_videos(P115Share(client, p.share_code, p.receive_code))
+        return self._collect_share_media(P115Share(client, p.share_code, p.receive_code))
+
+    def _list_share_sync(self, ctx: PipelineContext) -> list[dict]:
+        videos, _ = self._list_share_media_sync(ctx)
+        return videos
 
     def _ensure_staging_root(self, client, parent: int) -> int:
         """在保存目录下统一复用单个隐藏目录 .reelay-tmp 存放各任务暂存目录，避免散落污染媒体库根目录。"""
@@ -787,9 +801,12 @@ class P115Storage(ShareStorage):
         if staged:
             return self._reconcile_sync(manifest)
         # check_response 检查业务状态；异常结果交给 reconcile，不能自动重发。
+        receive_ids = [x['id'] for x in manifest['files']] + [
+            s['id'] for s in (manifest.get('subtitles') or []) if s.get('id') is not None
+        ]
         try:
             recv = P115Share(client, p.share_code, p.receive_code).receive(
-                [x['id'] for x in manifest['files']], manifest['staging_cid'])
+                receive_ids, manifest['staging_cid'])
         except RiskRefused as risk:
             # 请求到了 115、被风控拒绝，冷却已经开始：读不回暂存目录，确认不了什么都没转存。冷却结束后只读核验，
             # 暂存目录仍为空时据这条拒绝记录重发（见 _verify_sync）
@@ -1040,7 +1057,7 @@ class P115Storage(ShareStorage):
             raise TransferUncertain(f'115 云下载{status}：{"，".join(parts)}')
         if not staged_top:
             raise TransferUncertain(f'115 云下载等待文件核验：{len(done)} 个已完成，等待暂存目录文件核验')
-        videos = self._collect_staged_videos(client, manifest['staging_cid'], top=staged_top)
+        videos, staged_subs = self._collect_staged_media(client, manifest['staging_cid'], top=staged_top)
         if not videos:
             raise TransferUncertain('115 云下载已完成，但暂存目录内未找到视频文件，请核验')
         storage_ns = ctx.ns('storage')
@@ -1071,16 +1088,23 @@ class P115Storage(ShareStorage):
         manifest['episodes'] = selection['episodes']
         manifest['season'] = selection['season']
         manifest['pairs'] = selection['pairs']
+        matched_subs = match_subtitles_to_videos(selection['files'], staged_subs)
         try:
             cloud_drop(client, [t['id'] for t in magnet_tasks])
         except Exception as exc:  # noqa: BLE001 - 记录删不掉不影响已入库的文件
             log.warning('删除云下载任务记录失败：%s', exc)
-        return self._receipt(manifest, selection['files'], via='cloud_download')
+        receipt = self._receipt(manifest, selection['files'], via='cloud_download')
+        if matched_subs:
+            receipt['subtitles'] = matched_subs
+        return receipt
 
     @staticmethod
-    def _collect_staged_videos(client, root: int, *, top: list[dict] | None = None, max_depth: int = 4) -> list[dict]:
-        """递归收集暂存目录里的视频文件（磁力资源常自带子目录、字幕与附加文件）。"""
-        out: list[dict] = []
+    def _collect_staged_media(
+        client, root: int, *, top: list[dict] | None = None, max_depth: int = 4,
+    ) -> tuple[list[dict], list[dict]]:
+        """递归收集暂存目录里的视频与外挂字幕文件（磁力资源常自带子目录、字幕与附加文件）。"""
+        videos: list[dict] = []
+        subtitles: list[dict] = []
 
         def walk(entries: list[dict], depth: int) -> None:
             for item in entries:
@@ -1088,25 +1112,64 @@ class P115Storage(ShareStorage):
                     if depth >= max_depth:
                         raise TransferUncertain('磁力下载目录层级过深，无法自动核验视频清单，请核验')
                     walk(list_dir(client, int(item['id'])), depth + 1)
-                elif is_video(item.get('name', '')):
-                    out.append(file_record(item))
+                else:
+                    name = item.get('name', '')
+                    if is_video(name):
+                        videos.append(file_record(item))
+                    elif is_subtitle(name):
+                        subtitles.append(file_record(item))
 
         walk(top if top is not None else list_dir(client, root), 0)
-        return out
+        return videos, subtitles
+
+    @classmethod
+    def _collect_staged_videos(cls, client, root: int, *, top: list[dict] | None = None, max_depth: int = 4) -> list[dict]:
+        """兼容入口：只返回暂存目录里的视频文件列表。"""
+        videos, _ = cls._collect_staged_media(client, root, top=top, max_depth=max_depth)
+        return videos
 
     def _reconcile_sync(self, manifest: dict) -> dict[str, Any]:
-        return self._full_receipt(manifest, self._staged(manifest))
+        staged = self._staged(manifest)
+        expected_subs = manifest.get('subtitles') or []
+        if not expected_subs:
+            return self._full_receipt(manifest, staged)
+        expected_sub_names = {str(s.get('name') or '') for s in expected_subs if s.get('name')}
+        staged_subs: list[dict] = []
+        staged_rest: list[dict] = []
+        for item in staged:
+            if not item.get('is_dir') and item.get('name') in expected_sub_names and is_subtitle(item.get('name', '')):
+                staged_subs.append(item)
+            else:
+                staged_rest.append(item)
+        receipt = self._full_receipt(manifest, staged_rest)
+        if staged_subs:
+            matched = match_subtitles_to_videos(receipt['landed'], staged_subs)
+            if matched:
+                receipt['subtitles'] = matched
+        return receipt
 
     @staticmethod
-    def _collect_share_videos(share_fs, root: int = 0, max_depth: int = 3) -> list[dict]:
-        out = []
+    def _collect_share_media(share_fs, root: int = 0, max_depth: int = 3) -> tuple[list[dict], list[dict]]:
+        videos: list[dict] = []
+        subtitles: list[dict] = []
+
         def walk(cid, depth):
             for item in share_fs.iterdir(cid):
                 if item.get('is_directory') or item.get('is_dir'):
                     if depth >= max_depth:
                         raise NeedsManual('分享目录过深，不能完整核验视频清单')
                     walk(item['id'], depth + 1)
-                elif is_video(item.get('name', '')):
-                    out.append(file_record(item))
+                else:
+                    name = item.get('name', '')
+                    if is_video(name):
+                        videos.append(file_record(item))
+                    elif is_subtitle(name):
+                        subtitles.append(file_record(item))
+
         walk(root, 0)
-        return out
+        return videos, subtitles
+
+    @classmethod
+    def _collect_share_videos(cls, share_fs, root: int = 0, max_depth: int = 3) -> list[dict]:
+        videos, _ = cls._collect_share_media(share_fs, root=root, max_depth=max_depth)
+        return videos

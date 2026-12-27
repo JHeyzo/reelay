@@ -107,6 +107,8 @@ class Worker:
         self._next_dir_paths = 0.0
         self._next_recheck = 0.0
         self._next_watch_sync = 0.0
+        self._next_landing_verify = 0.0
+        self._last_auto_backfill_day = ""
         # 监控循环最近一次推进完一轮的 monotonic 时刻；None 表示尚未开始。只在内存里，不放进心跳时间戳。
         self._monitor_at: float | None = None
         self._last_start: float | None = None  # 上一个任务开始转存/整理的时刻（monotonic），供任务间隔使用
@@ -453,8 +455,71 @@ class Worker:
             await self.pipeline.emit_daily()
         except Exception as exc:  # noqa: BLE001 - 日报失败不影响主链路
             log.warning("每日系统事件发送失败：%s", exc)
+        await self._tick_downstream()
         await self._maybe_sync_watched()
+        await self._maybe_verify_landing()
+        await self._maybe_auto_backfill()
         self.start_periodic_extensions()
+
+    async def _tick_downstream(self) -> None:
+        from . import downstream
+
+        try:
+            await asyncio.wait_for(
+                downstream.tick(self.store, self.pipeline.cfg),
+                timeout=MONITOR_STEP_TIMEOUT_SEC,
+            )
+        except Exception as exc:  # noqa: BLE001 - 下游联动异常绝不影响主链路
+            log.warning("下游同步触发异常（已忽略）：%s", exc)
+
+    async def _maybe_verify_landing(self) -> None:
+        ms = self.pipeline.cfg.get("media_server") or {}
+        ds = self.pipeline.cfg.get("downstream") or {}
+        if not ms.get("enabled") or not ms.get("base_url") or not ds.get("verify_landing_enabled", True):
+            return
+        now = time.time()
+        if now < self._next_landing_verify:
+            return
+        self._next_landing_verify = now + 600  # 每 10 分钟核验一次
+        from . import media_server, secret_store
+
+        if not secret_store.get("media_server_api_key"):
+            return
+        try:
+            res = await asyncio.wait_for(
+                media_server.verify_landing_with_store(self.pipeline.cfg, self.store),
+                timeout=MONITOR_STEP_TIMEOUT_SEC,
+            )
+            if res.get("missing"):
+                log.info("Jellyfin 落地核验：仍有 %d 条已入库任务未在媒体服务器中出现", len(res["missing"]))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Jellyfin 落地核验失败（已忽略）：%s", exc)
+
+    async def _maybe_auto_backfill(self) -> None:
+        today = time.strftime("%Y-%m-%d")
+        if self._last_auto_backfill_day == today:
+            return
+        daily_hour = int((self.pipeline.cfg.get("schedule") or {}).get("daily_hour", 9))
+        if time.localtime().tm_hour < daily_hour:
+            return
+        from . import backfill, subscriptions
+        from .service import ManagementService
+
+        auto_map = self.store.state_get(*subscriptions.AUTO_BACKFILL) or {}
+        if not auto_map:
+            self._last_auto_backfill_day = today
+            return
+        self._last_auto_backfill_day = today
+        try:
+            svc = ManagementService(self.pipeline)
+            res = await asyncio.wait_for(
+                backfill.run_daily_auto_backfill(svc),
+                timeout=MONITOR_STEP_TIMEOUT_SEC,
+            )
+            if res.get("submitted"):
+                log.info("每日自动补缺完成：检查 %d 部，提交 %d 集", res["checked"], res["submitted"])
+        except Exception as exc:  # noqa: BLE001
+            log.warning("每日自动补缺执行失败（已忽略）：%s", exc)
 
     async def _maybe_sync_watched(self) -> None:
         ms = self.pipeline.cfg.get("media_server") or {}

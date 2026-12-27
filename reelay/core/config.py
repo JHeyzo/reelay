@@ -81,6 +81,18 @@ _DEFAULT_CONFIG: dict[str, Any] = {
         "remaining_minutes": 5,
         "use_proxy": False,
     },
+    # 入库后下游联动与落地核验：合并触发 MoviePilot P115StrmHelper 同步 + 延迟触发 Jellyfin 刷新 + 落地核验
+    "downstream": {
+        "moviepilot_enabled": False,
+        "moviepilot_base_url": "",
+        "moviepilot_sync_path": "/api/v1/plugin/P115StrmHelper/full_sync",
+        "moviepilot_use_proxy": False,
+        "debounce_sec": 30,
+        "jellyfin_refresh_after_save": True,
+        "jellyfin_refresh_delay_sec": 60,
+        "verify_landing_enabled": True,
+        "verify_grace_min": 30,
+    },
     "plugins": {},
 }
 # 内核自己的系统配置键；Provider 还可以声明自己的系统配置段（如 115 存储的 p115），见 system_keys
@@ -222,7 +234,7 @@ def normalize_config(data: Any) -> dict[str, Any]:
     if "save_dirs" in data:
         cfg["save_dirs"] = copy.deepcopy(data["save_dirs"])
     for key in ("save_dirs", "defaults", "forward", "providers", "plugins", "approval", "schedule", "ai", "release",
-                "llm", "tmdb", "telegram", "runtime", "proxy", "yysub", "media_server", *sections):
+                "llm", "tmdb", "telegram", "runtime", "proxy", "yysub", "media_server", "downstream", *sections):
         if not isinstance(cfg[key], dict):
             raise ValueError(f"{key} 必须是对象")
     dirs = cfg["save_dirs"]
@@ -362,6 +374,7 @@ def _validate_services(cfg: dict) -> None:
     validate_proxy(cfg["proxy"])
     _validate_yysub(cfg["yysub"])
     _validate_media_server(cfg["media_server"])
+    _validate_downstream(cfg["downstream"])
 
 
 def _validate_media_server(section: dict) -> None:
@@ -386,6 +399,34 @@ def _validate_media_server(section: dict) -> None:
     _number(section, "poll_interval_min", "media_server", 5, 1440, integer=True)
     _number(section, "watched_percent", "media_server", 50, 100, integer=True)
     _number(section, "remaining_minutes", "media_server", 0, 30, integer=True)
+
+
+def _validate_downstream(section: dict) -> None:
+    for key in (
+        "moviepilot_enabled",
+        "moviepilot_use_proxy",
+        "jellyfin_refresh_after_save",
+        "verify_landing_enabled",
+    ):
+        if type(section.get(key)) is not bool:
+            raise ValueError(f"downstream.{key} 必须是 true 或 false")
+    base_url = section.get("moviepilot_base_url")
+    if type(base_url) is not str:
+        raise ValueError("downstream.moviepilot_base_url 必须是字符串")
+    base_url = base_url.strip()
+    if base_url and not re.match(r"https?://[^/\s]+", base_url):
+        raise ValueError("downstream.moviepilot_base_url 必须是 http(s):// 开头的地址（如 http://192.168.1.10:3000）")
+    section["moviepilot_base_url"] = base_url.rstrip("/")
+    sync_path = section.get("moviepilot_sync_path")
+    if type(sync_path) is not str:
+        raise ValueError("downstream.moviepilot_sync_path 必须是字符串")
+    sync_path = sync_path.strip() or "/api/v1/plugin/P115StrmHelper/full_sync"
+    if not sync_path.startswith("/") or len(sync_path) > 300:
+        raise ValueError("downstream.moviepilot_sync_path 必须是以 / 开头的接口路径")
+    section["moviepilot_sync_path"] = sync_path
+    _number(section, "debounce_sec", "downstream", 0, 600, integer=True)
+    _number(section, "jellyfin_refresh_delay_sec", "downstream", 0, 600, integer=True)
+    _number(section, "verify_grace_min", "downstream", 5, 1440, integer=True)
 
 
 def _validate_yysub(section: dict) -> None:

@@ -388,10 +388,11 @@ async def _poll_once_locked(
         remaining_budget = max(1, MAX_LINKS_PER_POLL - links_resolved)
         batch_cap = min(max_per_res, remaining_budget)
         if len(unseen) > batch_cap:
-            # 首次巡检或整季一次放出时，仅换链最新几集，避免一次性爆刷频控与待确认列表
+            # 首次巡检或整季一次放出时，仅换链最新几集，避免一次性爆刷频控与待确认列表；
+            # 订阅目标（target_season 非空）绝不把旧集写死进 seen_set，避免后续无法补齐已播缺集。
             skipped_old = unseen[:-batch_cap]
             unseen = unseen[-batch_cap:]
-            if not seen_set:
+            if not seen_set and target_season is None:
                 for old in skipped_old:
                     seen_set.add(old.item_id)
                     seen_list.append(old.item_id)

@@ -37,7 +37,14 @@ import re
 
 from ...core.contracts import ParsedResource, PipelineContext, StorageBusy
 from ...core.io import run_blocking
-from ...core.media import episode_of as _episode_of, is_extra, is_video, resolution_rank, strip_ext
+from ...core.media import (
+    episode_of as _episode_of,
+    is_extra,
+    is_video,
+    resolution_rank,
+    strip_ext,
+    subtitle_suffix,
+)
 from ...core.registry import register
 from ...core.validation import validate_resource
 from ...core import release, runtime, tmdb
@@ -849,6 +856,54 @@ class Organizer(_MediaLibrary):
                 {"id": source_id, "name": target_name, "is_dir": False,
                  "size": final.get("size"), "parent_id": target_cid},
             ]
+            move_subtitles(item, target_cid, target_name)
+
+        subtitles_by_video: dict[str, list[dict]] = {}
+        for sub in ctx.ns("storage").get("subtitles") or []:
+            vname = str(sub.get("video_name") or "")
+            if vname and sub.get("id") is not None and sub.get("name"):
+                subtitles_by_video.setdefault(vname, []).append(sub)
+
+        def move_subtitles(video_item: dict, target_cid: int | str, video_target_name: str) -> None:
+            subs = subtitles_by_video.get(str(video_item.get("src_name") or ""))
+            if not subs:
+                return
+            vid_stem = strip_ext(video_target_name)
+            cur_entries = entries_of(target_cid)
+            taken = {str(x.get("name") or ""): _drive_id(x["id"]) for x in cur_entries}
+            moved_count = 0
+            for sub in subs:
+                sub_id = _drive_id(sub["id"])
+                sub_orig = str(sub.get("name") or "")
+                suffix = subtitle_suffix(sub_orig, str(video_item.get("src_name") or ""))
+                desired = f"{vid_stem}{suffix}"
+                if taken.get(desired) not in (None, sub_id):
+                    # 同名多条字幕时自动补序号避免覆盖或冲突
+                    dot_idx = desired.rfind(".")
+                    base_part, ext_part = (desired[:dot_idx], desired[dot_idx:]) if dot_idx > 0 else (desired, "")
+                    for idx in range(2, 20):
+                        cand = f"{base_part}.{idx}{ext_part}"
+                        if taken.get(cand) in (None, sub_id):
+                            desired = cand
+                            break
+                try:
+                    sub_attr = drive.get_attr(sub_id)
+                    if sub_attr["name"] != desired:
+                        drive.rename(sub_id, desired)
+                    if _drive_id(sub_attr["parent_id"]) != target_cid:
+                        drive.move(sub_id, target_cid)
+                    taken[desired] = sub_id
+                    target_entries[target_cid] = [
+                        *[x for x in target_entries[target_cid] if _drive_id(x["id"]) != sub_id],
+                        {"id": sub_id, "name": desired, "is_dir": False,
+                         "size": sub_attr.get("size"), "parent_id": target_cid},
+                    ]
+                    moved_count += 1
+                except Exception as exc:  # noqa: BLE001 - 单条外挂字幕异常不阻断正片入库
+                    log.warning("搬运外挂字幕「%s」失败（已忽略）：%s", sub_orig, exc)
+                    ctx.log(f"外挂字幕「{sub_orig}」搬运失败（已忽略）：{exc}")
+            if moved_count:
+                ctx.log(f"已随正片搬运并重命名 {moved_count} 个外挂字幕")
 
         for item in plan:
             try:

@@ -83,6 +83,10 @@ class _TransferMixin(_DeliveryMixin):
             self._adopt_manifest(ctx, ns["manifest"])
         ctx.result = receipt
         ns["landed"] = receipt["landed"]
+        if receipt.get("subtitles"):
+            ns["subtitles"] = receipt["subtitles"]
+        else:
+            ns.pop("subtitles", None)
         ns["phase"] = "stored"
         # 标记本次首次去重提交尚未落库：若下方 finish_transfer 遇 SQLite 错误中断，重试进入 _organize 时仍按覆盖模式补交，
         # 同时与升级前已提交但不含 dedup_committed 字段的旧快照严格区分。
@@ -92,6 +96,11 @@ class _TransferMixin(_DeliveryMixin):
         ctx.log("全部转存文件已核验，回执持久化后进入整理")
         self.store.finish_transfer(ctx)
         await self._organize(ctx)
+
+    @staticmethod
+    def _supersede_allow_ids(ctx: PipelineContext) -> set[str] | None:
+        target = (ctx.meta.get("supersede") or {}).get("target_task_id")
+        return {str(target)} if target else None
 
     async def _prepare_transfer(self, ctx: PipelineContext, storage, provider_name: str) -> bool:
         """第一次执行：前置 Hook、占位、去重，列出分享并把清单落库。返回 False 表示这次不发送（任务已落库）。"""
@@ -113,7 +122,10 @@ class _TransferMixin(_DeliveryMixin):
         # 资源键：分享码、电驴哈希摘要或第三方存储 Provider 链接键（见 ParsedResource.link_code）
         key = f"{storage.name}:{ctx.save_dir_cid}:{code}"
         # 先按消息提示的集数占位，尽早串行化同一集的不同分享；清单确定后再按实际集数占位。
-        if not self.store.claim_resource(ctx, key, content_keys=self._content_keys(storage.name, ctx)):
+        if not self.store.claim_resource(
+            ctx, key, content_keys=self._content_keys(storage.name, ctx),
+            allow_task_ids=self._supersede_allow_ids(ctx),
+        ):
             ctx.state = TaskState.QUEUED
             self.store.save_task(ctx)  # 移到轮询末尾，避免等待资源的任务阻塞新任务
             return False
@@ -236,7 +248,10 @@ class _TransferMixin(_DeliveryMixin):
         ns["phase"] = "ready"
         ns["content_keys"] = self._content_keys(storage.name, ctx)
         self.store.save_task(ctx)
-        if not self.store.claim_resource(ctx, key, content_keys=ns["content_keys"]):
+        if not self.store.claim_resource(
+            ctx, key, content_keys=ns["content_keys"],
+            allow_task_ids=self._supersede_allow_ids(ctx),
+        ):
             # 释放全部占位再排队，避免两个任务各持一集、互相等待。
             self.store.release_resource(ctx.task_id)
             ctx.state = TaskState.QUEUED
@@ -253,7 +268,10 @@ class _TransferMixin(_DeliveryMixin):
         ns = ctx.ns("storage")
         ctx.state = TaskState.SAVING
         ns["content_keys"] = self._content_keys(storage.name, ctx)  # 集数已按清单确定
-        if not self.store.claim_resource(ctx, ns["resource_key"], content_keys=ns["content_keys"]):
+        if not self.store.claim_resource(
+            ctx, ns["resource_key"], content_keys=ns["content_keys"],
+            allow_task_ids=self._supersede_allow_ids(ctx),
+        ):
             ctx.state = TaskState.QUEUED
             self.store.save_task(ctx)
             return False
@@ -440,6 +458,44 @@ class _TransferMixin(_DeliveryMixin):
             await self.notify_all(ctx, "saved" if verified else "organize_failed", persist=False)
             await self.emit("on_saved" if verified else "on_failed", ctx, persist=False)
             self.store.save_task(ctx)
+            if verified:
+                self._enqueue_downstream(ctx)
+                await self._finalize_supersede(ctx)
+
+    def _enqueue_downstream(self, ctx: PipelineContext) -> None:
+        """入库核验通过后登记下游防抖触发（MoviePilot + Jellyfin），任何异常均隔离，绝不影响入库主流程。"""
+        try:
+            from .. import downstream
+
+            downstream.enqueue_saved(self.store, self.cfg, ctx)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("登记下游同步失败（已忽略）：%s", exc)
+
+    async def _finalize_supersede(self, ctx: PipelineContext) -> None:
+        """新分享任务完整入库并核验通过后，才取消并清理被顶替的僵死磁力任务。"""
+        sup = ctx.meta.get("supersede") or {}
+        old_id = str(sup.get("target_task_id") or "").strip()
+        if not old_id or old_id == ctx.task_id:
+            return
+        try:
+            old_ctx = self.store.get_task(old_id)
+            if not old_ctx or old_ctx.state != TaskState.NEED_MANUAL:
+                return
+            old_ns = old_ctx.ns("storage")
+            if old_ns.get("phase") != "receiving" or not old_ns.get("manifest"):
+                return
+            old_ns["abandon"] = True
+            old_ctx.log(f"已由分享任务 {ctx.task_id}（{sup.get('new_resolution') or '同或更高画质'}）顶替入库并核验通过，自动放弃当前僵死磁力任务")
+            provider_name = old_ns.get("provider") or runtime.storage_name(old_ctx, self.task_config(old_ctx))
+            old_storage = self.reg.get_provider("storage", provider_name)
+            try:
+                await self._abandon(old_ctx, old_storage)
+            except StorageBusy:
+                # 115 暂时冷却时把旧任务排入 QUEUED，由 Worker 冷却结束后自动完成放弃清理
+                old_ctx.state = TaskState.QUEUED
+                self.store.save_task(old_ctx)
+        except Exception as exc:  # noqa: BLE001 - 清理旧任务失败绝不影响已入库的新任务
+            log.warning("顶替入库后自动清理僵死任务 %s 失败（已忽略）：%s", old_id, exc)
 
     @staticmethod
     def auto_rechecks(ctx: PipelineContext) -> bool:

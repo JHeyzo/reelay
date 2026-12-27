@@ -4,11 +4,21 @@ import re
 
 VIDEO_EXT = {'.mp4', '.mkv', '.ts', '.avi', '.mov', '.flv', '.wmv', '.webm',
              '.m2ts', '.mpg', '.mpeg', '.rmvb', '.iso'}
+SUBTITLE_EXT = {'.srt', '.ass', '.ssa', '.vtt', '.sub', '.sup'}
 _EXT_RE = re.compile(r'\.[A-Za-z0-9]{1,5}$')
+_SUB_LANG_RE = re.compile(
+    r'^(?:zh(?:[-_](?:cn|tw|hk|hans|hant|sg))?|chs|cht|sc|tc|cn|tw|gb|big5|en|eng|ja|jpn|ko|kor|'
+    r'fr|fra|de|deu|es|spa|ru|rus|default|forced|sdh|hi|cc|bilingual|dual|简体|繁体|中英|双语|简英|繁英)$',
+    re.I,
+)
 
 
 def is_video(name: str) -> bool:
     return any((name or '').lower().endswith(ext) for ext in VIDEO_EXT)
+
+
+def is_subtitle(name: str) -> bool:
+    return any((name or '').lower().endswith(ext) for ext in SUBTITLE_EXT)
 
 
 def size_text(size: int) -> str:
@@ -20,6 +30,119 @@ def size_text(size: int) -> str:
 def strip_ext(name: str) -> str:
     """去掉文件扩展名：「繁花.S01E01.mkv」→「繁花.S01E01」。"""
     return _EXT_RE.sub('', name or '')
+
+
+def subtitle_suffix(sub_name: str, video_name: str = '') -> str:
+    """提取外挂字幕应保留的后缀（语言/特效标签 + 扩展名），对齐 Jellyfin 命名规范。
+
+    例：
+    - video='Show.S01E05.mkv', sub='Show.S01E05.zh-hans.ass' -> '.zh-hans.ass'
+    - video='Show.S01E05.mkv', sub='Show.S01E05.srt' -> '.srt'
+    - video='Movie.2025.mkv', sub='2_Chinese.srt' -> '.zh.srt'
+    """
+    m = _EXT_RE.search(sub_name or '')
+    ext = m.group(0).lower() if m else '.srt'
+    sub_stem = strip_ext(sub_name).strip()
+    vid_stem = strip_ext(video_name).strip() if video_name else ''
+
+    # 1. 字幕以视频 stem 为前缀时，提取剩余后缀里的语言/标记段
+    if vid_stem and sub_stem.lower().startswith(vid_stem.lower()):
+        tail = sub_stem[len(vid_stem):].strip(' ._-')
+        if tail:
+            tokens = [tok for tok in re.split(r'[.\s]+', tail) if tok and _SUB_LANG_RE.match(tok)]
+            if tokens:
+                return '.' + '.'.join(tokens[:3]) + ext
+
+    # 2. 否则从字幕末尾段提取语言/标记标签（最多 2 段，如 .zh.default.ass）
+    parts = [p for p in re.split(r'[._]+', sub_stem) if p]
+    tags: list[str] = []
+    for part in reversed(parts):
+        if _SUB_LANG_RE.match(part):
+            tags.append(part)
+            if len(tags) >= 2:
+                break
+        elif tags:
+            break
+    if tags:
+        return '.' + '.'.join(reversed(tags)) + ext
+
+    low = sub_stem.lower()
+    if any(k in low for k in ('chinese', 'simplified', '简体', '中英', '双语', 'chs')):
+        return f'.zh{ext}'
+    if any(k in low for k in ('traditional', '繁体', 'cht')):
+        return f'.zh-hant{ext}'
+    if 'english' in low:
+        return f'.en{ext}'
+    return ext
+
+
+def match_subtitles_to_videos(videos: list[dict], subtitles: list[dict]) -> list[dict]:
+    """把外挂字幕列表匹配到对应视频文件（返回带 video_name 与 video_id 的字幕副本列表）。
+
+    匹配优先级：
+    1. 同 stem 精确匹配或前缀匹配（如 Show.S01E05.zh.ass → Show.S01E05.mkv）；
+    2. 剧集按 (season, episode) 集号匹配；
+    3. 单个视频（电影或单集分享）兜底绑定同包内全部外挂字幕。
+    """
+    if not videos or not subtitles:
+        return []
+    vid_stems = [(v, strip_ext(str(v.get('name') or '')).strip().lower()) for v in videos]
+    # 预计算视频季集索引
+    ep_index: dict[tuple[int | None, int], list[dict]] = {}
+    ep_only_index: dict[int, list[dict]] = {}
+    for v in videos:
+        s = v.get('season')
+        e = v.get('episode')
+        if not isinstance(e, int):
+            s, e = episode_of(str(v.get('name') or ''))
+        if isinstance(e, int):
+            ep_index.setdefault((s, e), []).append(v)
+            ep_only_index.setdefault(e, []).append(v)
+
+    matched: list[dict] = []
+    seen_ids: set[str] = set()
+    for sub in subtitles:
+        sname = str(sub.get('name') or '')
+        if not sname or not is_subtitle(sname):
+            continue
+        sid = str(sub.get('id') or sname)
+        if sid in seen_ids:
+            continue
+        sstem = strip_ext(sname).strip().lower()
+        target: dict | None = None
+
+        # 1. stem 精确或前缀匹配（最长 stem 优先，防止 S01E01 误匹配 S01E010）
+        stem_hits = [
+            (len(vstem), v) for v, vstem in vid_stems
+            if vstem and (
+                sstem == vstem
+                or (sstem.startswith(vstem) and len(sstem) > len(vstem) and sstem[len(vstem)] in '._- ')
+            )
+        ]
+        if stem_hits:
+            stem_hits.sort(key=lambda x: -x[0])
+            target = stem_hits[0][1]
+
+        # 2. 剧集按季集号匹配
+        if target is None and ep_only_index:
+            ss, se = episode_of(sname)
+            if isinstance(se, int):
+                cands = ep_index.get((ss, se)) or (ep_only_index.get(se) if ss is None else None) or []
+                if len(cands) == 1:
+                    target = cands[0]
+
+        # 3. 单视频（电影或单集资源）兜底绑定全部外挂字幕
+        if target is None and len(videos) == 1:
+            target = videos[0]
+
+        if target is not None:
+            seen_ids.add(sid)
+            matched.append({
+                **sub,
+                'video_name': str(target.get('name') or ''),
+                'video_id': target.get('id'),
+            })
+    return matched
 
 
 # --------------------------------------------------------------------------- #

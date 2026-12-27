@@ -30,6 +30,8 @@ export interface ISubscription {
   finished: { date: string; episodes: number } | null;
   /** 最后一集已看完的记录（由 Jellyfin/Emby 检测或手动标记），用于在已完结分组中标注待清理。 */
   watched?: IWatchedRecord | null;
+  /** 单剧「每日漏集自动补」开关（默认关闭）。 */
+  auto_backfill?: boolean;
   /** 识别这部剧时从 TMDB 补全的海报与剧照；还没识别过时为 null。 */
   poster_path: string | null;
   backdrop_path: string | null;
@@ -88,6 +90,57 @@ export interface IMediaServerTestResp {
   users: Array<{ id: string; name: string; is_admin: boolean }>;
 }
 
+export interface IBackfillPreviewResp {
+  subscription_id: number;
+  title: string;
+  season: number;
+  tmdbid: number | null;
+  have: number[];
+  aired: number | null;
+  total: number | null;
+  missing: number[];
+  original_title: string;
+  year: number | null;
+  tmdb_checked: boolean;
+  sources: Array<{ id: string; label: string; custom?: boolean; enabled: boolean }>;
+}
+
+export interface IBackfillRunResp {
+  ok: boolean;
+  subscription_id: number;
+  title: string;
+  season: number;
+  target_episodes: number[];
+  submitted_episodes: number[];
+  unmatched_episodes: number[];
+  tasks: Array<{ task_id?: string; source: string; episodes: number[]; items: number }>;
+  sources_checked: string[];
+  errors?: string[];
+  note: string;
+}
+
+export interface IDownstreamTriggerResp {
+  ok: boolean;
+  moviepilot: { ok: boolean; status_code?: number; elapsed_ms?: number; error?: string } | null;
+  jellyfin: { ok: boolean; status_code?: number; elapsed_ms?: number; error?: string } | null;
+  jellyfin_scheduled_sec: number | null;
+}
+
+export interface IVerifyLandingResp {
+  checked: number;
+  verified: number;
+  missing: Array<{
+    task_id: string;
+    title: string;
+    tmdbid: number;
+    media_type: 'tv' | 'movie';
+    season: number | null;
+    missing_episodes: number[];
+    elapsed_min: number;
+  }>;
+  checked_at: number;
+}
+
 export interface IShowCandidate {
   tmdbid: number;
   title: string;
@@ -127,9 +180,20 @@ export const subscriptionApi = {
   reopen: (item: ShowKey) => post<{ ok: boolean }>('subscriptions/reopen', item),
   markWatched: (item: ShowKey, watched: boolean) =>
     post<{ ok: boolean; watched: IWatchedRecord | null }>('subscriptions/watched', { ...item, watched }),
+  setAutoBackfill: (item: ShowKey, enabled: boolean) =>
+    post<{ ok: boolean; auto_backfill: boolean }>('subscriptions/auto-backfill', { ...item, enabled }),
+  backfillPreview: (subscriptionId: number) =>
+    get<IBackfillPreviewResp>(`subscriptions/${subscriptionId}/backfill-preview`),
+  backfillRun: (subscriptionId: number, body: { episodes?: number[]; source?: string; probe_trackers?: boolean } = {}) =>
+    post<IBackfillRunResp>(`subscriptions/${subscriptionId}/backfill`, body),
   syncWatched: () => post<ISyncWatchedResp>('subscriptions/sync-watched', {}),
-  testMediaServer: (body: { base_url?: string; api_key?: string; use_proxy?: boolean }) =>
+  testMediaServer: (body: { base_url?: string; api_key?: string; use_proxy?: boolean; type?: string }) =>
     post<IMediaServerTestResp>('media-server/test', body),
+  triggerDownstream: (body: { moviepilot?: boolean; jellyfin?: boolean; delay_jellyfin_sec?: number } = {}) =>
+    post<IDownstreamTriggerResp>('downstream/trigger', body),
+  testMoviePilot: (body: { base_url?: string; sync_path?: string; api_token?: string; use_proxy?: boolean }) =>
+    post<{ ok: boolean; status_code?: number; elapsed_ms?: number; body?: string }>('downstream/test-moviepilot', body),
+  verifyLanding: () => post<IVerifyLandingResp>('media-server/verify-landing', {}),
   /** 订阅建议「不用了」：这部剧这一季不再出现在建议里（Telegram 上同样不再提示）。 */
   dismissSuggestion: (item: ShowKey) => post<{ ok: boolean }>('subscriptions/suggestions/dismiss', item),
   ignoredWorks: () => get<{ items: IIgnoredWork[] }>('ignored-works'),
