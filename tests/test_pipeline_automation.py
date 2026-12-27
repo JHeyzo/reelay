@@ -1284,6 +1284,115 @@ class DownstreamHttpAndOverviewTests(unittest.TestCase):
             finally:
                 svc.store.close()
 
+    def test_reconcile_library_work_partial_and_full_removal(self) -> None:
+        from reelay.core.store import DEDUP_EPISODE
+
+        class _FakeReconcileDrive:
+            def __init__(self) -> None:
+                self.dirs: dict[int, list[dict]] = {
+                    100: [{"id": 101, "name": "新聊斋 (2026)", "is_dir": True}],
+                    101: [{"id": 102, "name": "Season 01", "is_dir": True}],
+                    # 115 目录里 E01/E02 已删，只剩 E03；另单集任务 E04 也被删
+                    102: [{"id": 303, "name": "新聊斋 - S01E03.mkv", "is_dir": False}],
+                }
+
+            def iterdir(self, cid: int) -> list[dict]:
+                if int(cid) not in self.dirs:
+                    raise FileNotFoundError(cid)
+                return list(self.dirs[int(cid)])
+
+        class _FakeStorage:
+            name = "p115"
+            def library(self): return _FakeReconcileDrive()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.yaml"
+            cfg_path.write_text("save_dirs:\n  默认: '0'\n  剧集: '100'\n", encoding="utf-8")
+            svc = open_service(Path(tmp))
+            try:
+                svc.pipeline.reg.providers.setdefault("storage", {})["p115"] = _FakeStorage()
+
+                # 任务 1：合集 E01-E03（E01/E02 已从 115 删除，E03 仍在）
+                c_pack = PipelineContext(raw=RawMessage(source="tg", msg_id="rec-pack", text="t"))
+                c_pack.state = TaskState.DONE
+                c_pack.save_dir_cid = "100"
+                c_pack.parsed = ParsedResource(
+                    is_media=True, media_type="tv", title="新聊斋", year=2026,
+                    season=1, episodes=[1, 2, 3], raw_fields={"tmdbid": 284200},
+                )
+                c_pack.meta["tmdb"] = {"matched": True, "tmdbid": 284200}
+                c_pack.ns("storage").update({
+                    "provider": "p115",
+                    "landed": [
+                        {"id": 301, "name": "新聊斋 - S01E01.mkv", "size": 100},
+                        {"id": 302, "name": "新聊斋 - S01E02.mkv", "size": 100},
+                        {"id": 303, "name": "新聊斋 - S01E03.mkv", "size": 100},
+                    ],
+                })
+                c_pack.ns("organize").update({
+                    "base_cid": "100",
+                    "plan": [
+                        {"src_id": 301, "target_dir": "新聊斋 (2026)/Season 01", "target_name": "新聊斋 - S01E01.mkv"},
+                        {"src_id": 302, "target_dir": "新聊斋 (2026)/Season 01", "target_name": "新聊斋 - S01E02.mkv"},
+                        {"src_id": 303, "target_dir": "新聊斋 (2026)/Season 01", "target_name": "新聊斋 - S01E03.mkv"},
+                    ],
+                })
+                svc.store.save_task(c_pack)
+                with svc.store._lock, svc.store._conn:
+                    for ep in (1, 2, 3):
+                        svc.store._conn.execute(
+                            "INSERT INTO dedup(kind, key, task_id, created_at) VALUES (?,?,?,?)",
+                            (DEDUP_EPISODE, f"p115:100:tmdb:284200|S01|E{ep:02d}", c_pack.task_id, time.time()),
+                        )
+
+                # 任务 2：单集 E04（已从 115 删除 -> 整条任务应撤回）
+                c_single = PipelineContext(raw=RawMessage(source="tg", msg_id="rec-ep4", text="t"))
+                c_single.state = TaskState.DONE
+                c_single.save_dir_cid = "100"
+                c_single.parsed = ParsedResource(
+                    is_media=True, media_type="tv", title="新聊斋", year=2026,
+                    season=1, episodes=[4], raw_fields={"tmdbid": 284200},
+                )
+                c_single.meta["tmdb"] = {"matched": True, "tmdbid": 284200}
+                c_single.ns("storage").update({
+                    "provider": "p115",
+                    "landed": [{"id": 304, "name": "新聊斋 - S01E04.mkv", "size": 100}],
+                })
+                c_single.ns("organize").update({
+                    "base_cid": "100",
+                    "plan": [{"src_id": 304, "target_dir": "新聊斋 (2026)/Season 01", "target_name": "新聊斋 - S01E04.mkv"}],
+                })
+                svc.store.save_task(c_single)
+                with svc.store._lock, svc.store._conn:
+                    svc.store._conn.execute(
+                        "INSERT INTO dedup(kind, key, task_id, created_at) VALUES (?,?,?,?)",
+                        (DEDUP_EPISODE, "p115:100:tmdb:284200|S01|E04", c_single.task_id, time.time()),
+                    )
+
+                res = asyncio.run(svc.reconcile_library_work(title="新聊斋", tmdbid=284200, media_type="tv"))
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["checked_files"], 4)
+                self.assertEqual(res["removed_files"], 3)
+                self.assertEqual(res["remaining_files"], 1)
+                self.assertEqual(res["deleted_tasks"], 1)
+                self.assertEqual(res["updated_tasks"], 1)
+
+                # 影库现在只剩 E03；E01/E02/E04 去重已释放可重新补集，E03 仍受去重保护
+                lib = svc.library()
+                self.assertEqual(len(lib["groups"]), 1)
+                self.assertEqual(lib["groups"][0]["seasons"]["1"], [3])
+                self.assertFalse(svc.store.seen(DEDUP_EPISODE, "p115:100:tmdb:284200|S01|E01"))
+                self.assertFalse(svc.store.seen(DEDUP_EPISODE, "p115:100:tmdb:284200|S01|E02"))
+                self.assertTrue(svc.store.seen(DEDUP_EPISODE, "p115:100:tmdb:284200|S01|E03"))
+                self.assertFalse(svc.store.seen(DEDUP_EPISODE, "p115:100:tmdb:284200|S01|E04"))
+
+                # 再次校准：全部一致，0 变动
+                res2 = asyncio.run(svc.reconcile_library_work(title="新聊斋", tmdbid=284200, media_type="tv"))
+                self.assertEqual(res2["removed_files"], 0)
+                self.assertEqual(res2["remaining_files"], 1)
+            finally:
+                svc.store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

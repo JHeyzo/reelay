@@ -172,16 +172,34 @@ def group_library(snapshots: list[dict], replaced: set[str] = frozenset()) -> li
                         if (fid and fid in kept_ids) or (mf.get("name") and mf.get("name") in kept_names):
                             pairs.append([int(mf["season"]), int(mf["episode"])])
                 else:
-                    skipped_eps = {
-                        (int(c["season"]), int(c["episode"]))
-                        for c in ((meta.get("organize") or {}).get("conflicts") or ())
-                        if isinstance(c, dict) and c.get("action") == "skip"
-                        and type(c.get("season")) is int and type(c.get("episode")) is int
+                    plan_name_by_id = {
+                        str(item["src_id"]): str(item.get("target_name") or "")
+                        for item in plan
+                        if isinstance(item, dict) and item.get("src_id") is not None
                     }
-                    raw_pairs = manifest.get("pairs") or [
-                        [p.get("season") if p.get("season") is not None else 1, ep] for ep in p.get("episodes") or []
-                    ]
-                    pairs = [[int(s), int(e)] for s, e in raw_pairs if (int(s), int(e)) not in skipped_eps]
+                    default_season = p.get("season") if p.get("season") is not None else 1
+                    parsed_kept: list[list[int]] = []
+                    for f in kept:
+                        if not isinstance(f, dict):
+                            continue
+                        fid = str(f["id"]) if f.get("id") is not None else ""
+                        fname = plan_name_by_id.get(fid) or str(f.get("name") or "")
+                        ep_pairs, _ = media.parse_episodes_in_filename(fname)
+                        for s_num, e_num in ep_pairs:
+                            parsed_kept.append([int(s_num if s_num is not None else default_season), int(e_num)])
+                    if parsed_kept:
+                        pairs = parsed_kept
+                    else:
+                        skipped_eps = {
+                            (int(c["season"]), int(c["episode"]))
+                            for c in ((meta.get("organize") or {}).get("conflicts") or ())
+                            if isinstance(c, dict) and c.get("action") == "skip"
+                            and type(c.get("season")) is int and type(c.get("episode")) is int
+                        }
+                        raw_pairs = manifest.get("pairs") or [
+                            [default_season, ep] for ep in p.get("episodes") or []
+                        ]
+                        pairs = [[int(s), int(e)] for s, e in raw_pairs if (int(s), int(e)) not in skipped_eps]
             else:
                 pairs = manifest.get("pairs") or [
                     [p.get("season") if p.get("season") is not None else 1, ep] for ep in p.get("episodes") or []]

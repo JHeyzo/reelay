@@ -1,4 +1,4 @@
-import { BellPlus, Check, CheckCircle2, Clock, Film, FolderTree, LayoutGrid, LibraryBig, List, Loader2, Plus, Search, Trash2 } from 'lucide-react';
+import { BellPlus, Check, CheckCircle2, Clock, Eraser, Film, FolderTree, LayoutGrid, LibraryBig, List, Loader2, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import {
@@ -10,6 +10,7 @@ import {
   type LibrarySourceFilter,
 } from '@/api/library';
 import { subscriptionApi } from '@/api/subscriptions';
+import { ActionMenu, type ActionMenuItem } from '@/components/app/ActionMenu';
 import { EmptyState } from '@/components/app/EmptyState';
 import { ErrorState } from '@/components/app/ErrorState';
 import { MediaCover } from '@/components/app/MediaCover';
@@ -198,6 +199,7 @@ function summary(group: ITitleGroup): string {
 
 function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; onClose: () => void; onDeleted: () => void }) {
   const [deleting, setDeleting] = useState<'cloud' | 'local' | null>(null);
+  const [reconciling, setReconciling] = useState(false);
   const [subscribing, setSubscribing] = useState(false);
   const [metaState, setMetaState] = useState<{ key: string; data: ILibraryWorkMeta | null } | null>(null);
   const [followBusyId, setFollowBusyId] = useState<number | null>(null);
@@ -500,63 +502,106 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
     }
   };
 
+  const handleReconcile = async () => {
+    if (!group || reconciling || deleting) return;
+    setReconciling(true);
+    try {
+      const res = await libraryApi.reconcileWork({
+        title: group.title,
+        year: group.year,
+        tmdbid: group.tmdbid,
+        media_type: group.media_type,
+        tmdb_kind: group.tmdb_kind,
+      });
+      if (res.removed_files > 0) {
+        toast.success(
+          `校准完成：移除 ${res.removed_files} 个网盘已删文件记录${res.remaining_files ? `，保留 ${res.remaining_files} 个现存文件` : ''}`,
+        );
+        void refreshDashboard();
+        onDeleted();
+        if (res.remaining_files === 0) onClose();
+      } else {
+        toast.success(`校准完成：记录与 115 现存文件一致（共 ${res.checked_files} 个文件）`);
+      }
+    } catch (err) {
+      toast.error(errorMessage(err, '校准 115 网盘失败'));
+    } finally {
+      setReconciling(false);
+    }
+  };
+
+  const actionBusy = deleting !== null || subscribing || reconciling;
+  const moreItems: ActionMenuItem[] = canDelete
+    ? [
+        {
+          key: 'reconcile',
+          label: reconciling ? '校准中…' : '校准网盘',
+          hint: '移除 115 已删文件并释放去重',
+          icon: reconciling ? <Loader2 className="animate-spin" /> : <RefreshCw />,
+          disabled: actionBusy,
+          onSelect: () => void handleReconcile(),
+        },
+        {
+          key: 'clear_local',
+          label: '清除记录',
+          hint: '保留 115 网盘文件',
+          icon: <Eraser />,
+          disabled: actionBusy,
+          onSelect: () => void handleDelete(false),
+        },
+        {
+          key: 'delete_cloud',
+          label: '删除文件',
+          hint: '移入 115 回收站并清除记录',
+          icon: <Trash2 />,
+          destructive: true,
+          dividerBefore: true,
+          disabled: actionBusy,
+          onSelect: () => void handleDelete(true),
+        },
+      ]
+    : [];
+
   const footer = (canDelete || isSeries) ? (
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center gap-2">
         {isSeries ? (
           <Button
             size="sm"
-            disabled={deleting !== null || subscribing}
+            disabled={actionBusy}
             onClick={openAddEpisodes}
-            title="在已启用资源站搜片或粘贴链接，给这部剧补齐缺失集数"
+            title="搜索资源站或粘贴链接补齐缺失集数"
           >
-            <Plus />加集数 / 补集
+            <Plus />补集
           </Button>
         ) : null}
         {isSeries ? (
           <Button
             variant={isSubscribed ? 'secondary' : 'outline'}
             size="sm"
-            disabled={deleting !== null || subscribing}
+            disabled={actionBusy}
             onClick={() => void handleSubscribe()}
             title={
               isSubscribed
-                ? '已在追剧列表中，点击可取消追更'
+                ? '已在追剧列表中，点击可取消追剧'
                 : isSubFinished
-                  ? '该剧此前已归入完结追剧，点击恢复追更'
-                  : '加入追剧列表，后续自动检测缺集并转存新集'
+                  ? '此前已归入完结，点击恢复追剧'
+                  : '加入追剧列表，自动跟进新集'
             }
           >
             {subscribing ? <Loader2 className="animate-spin" /> : isSubscribed ? <Check /> : <BellPlus />}
-            {isSubscribed ? '已追更' : isSubFinished ? '恢复追更' : '追这部剧'}
+            {isSubscribed ? '已追剧' : isSubFinished ? '恢复追剧' : '追剧'}
           </Button>
         ) : null}
       </div>
-      {canDelete ? (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={deleting !== null || subscribing}
-            onClick={() => void handleDelete(false)}
-            className="text-muted-foreground hover:text-foreground"
-            title="保留网盘文件，仅清除 Reelay 的入库与去重记录"
-          >
-            {deleting === 'local' ? <Loader2 className="animate-spin" /> : null}
-            仅清记录
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={deleting !== null || subscribing}
-            onClick={() => void handleDelete(true)}
-            className="border-destructive/40 text-destructive-ink not-disabled:hover:bg-destructive/12 not-disabled:hover:text-destructive-ink"
-            title="将 115 网盘中对应的视频文件移入回收站，并清除本地入库记录"
-          >
-            {deleting === 'cloud' ? <Loader2 className="animate-spin" /> : <Trash2 />}
-            删除 115 文件
-          </Button>
-        </div>
+      {moreItems.length ? (
+        <ActionMenu
+          side="top"
+          disabled={actionBusy}
+          label="更多操作"
+          buttonClassName="size-9 rounded-lg border border-border/80 bg-secondary/50 hover:bg-accent"
+          items={moreItems}
+        />
       ) : null}
     </div>
   ) : null;
@@ -564,7 +609,7 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
   return (
     <Sheet
       open={group !== null}
-      onOpenChange={(open) => { if (!open && deleting === null && !subscribing) onClose(); }}
+      onOpenChange={(open) => { if (!open && !actionBusy) onClose(); }}
       title={group?.title ?? ''}
       description={group ? [mediaTypeLabel(group.media_type), group.year, genres.slice(0, 3).join(' / ')].filter(Boolean).join(' · ') : undefined}
       backdrop={group?.backdrop_path}

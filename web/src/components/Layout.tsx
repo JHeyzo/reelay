@@ -474,7 +474,7 @@ export const Layout = () => {
             className="press inline-flex h-8 items-center gap-1 rounded-full bg-primary/15 px-3 text-xs font-medium text-primary-ink hover:bg-primary/25"
           >
             <Plus className="size-3.5" />
-            <span>粘贴链接</span>
+            <span>添加</span>
           </button>
           <button
             type="button"

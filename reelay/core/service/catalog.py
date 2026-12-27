@@ -500,6 +500,231 @@ class CatalogMixin(ServiceBase):
             "cloud_deleted": delete_cloud_files,
         }
 
+    async def reconcile_library_work(
+        self,
+        *,
+        title: str,
+        year: int | None = None,
+        tmdbid: int | None = None,
+        media_type: str | None = None,
+        tmdb_kind: str | None = None,
+        season: int | None = None,
+    ) -> dict[str, Any]:
+        """按 115 网盘当前实际文件校准单部作品的 Reelay 本地台账与去重占位。
+
+        仅列举该作品在 115 对应的目标目录（同目录缓存复用、不扫全盘）；
+        确认已在 115 删除/移走的文件从本地台账与集级去重中剔除，保留仍在 115 的文件不动。
+        """
+        clean_title = (title or "").strip()
+        if not clean_title and not tmdbid:
+            raise ValueError("需要提供片名或 TMDB 编号")
+        req_kind = tmdb_kind if tmdb_kind in ("movie", "tv") else (
+            "movie" if media_type == "movie" else ("tv" if media_type in ("tv", "anime", "variety", "documentary") else None)
+        )
+        norm_title = tmdb.normalize(clean_title) if clean_title else ""
+        replaced = self.store.replaced_file_keys()
+
+        matched_snaps: list[tuple[str, dict[str, Any], list[dict[str, Any]], str]] = []
+        for snap in self.store.done_snapshots():
+            tid = snap.get("task_id")
+            if not tid:
+                continue
+            p = snap.get("parsed") or {}
+            if not p.get("title"):
+                continue
+            kept, all_removed = library.kept_files(snap, replaced)
+            if all_removed or not kept:
+                continue
+            meta = snap.get("meta") or {}
+            raw = p.get("raw_fields") or {}
+            snap_kind = "tv" if media.is_episodic(p, meta.get("tmdb")) else "movie"
+            if req_kind and snap_kind != req_kind:
+                continue
+            snap_tmdbid = raw.get("tmdbid")
+            if tmdbid is not None:
+                if snap_tmdbid is None or int(snap_tmdbid) != int(tmdbid):
+                    continue
+            else:
+                if tmdb.normalize(p["title"]) != norm_title:
+                    continue
+                snap_year = p.get("year") or None
+                if year is not None and snap_year is not None and int(snap_year) != int(year):
+                    continue
+            if season is not None:
+                kept = [f for f in kept if _file_season(snap, f) == season]
+                if not kept:
+                    continue
+            storage_meta = meta.get("storage") or {}
+            provider = str(storage_meta.get("provider") or runtime.storage_name(None, self.pipeline.cfg))
+            matched_snaps.append((str(tid), snap, kept, provider))
+
+        if not matched_snaps:
+            raise NotFoundError("未找到对应的 Reelay 入库记录（本地扫描项请直接在媒体库扫描刷新）")
+
+        self.pipeline.reload_config()
+        cfg = self.pipeline.cfg
+
+        def _probe_sync() -> tuple[list[str], list[tuple[str, list[str], set[tuple[int, int]]]], int, int]:
+            drive_cache: dict[str, Any] = {}
+            dir_cache: dict[tuple[int, str], list[dict[str, Any]] | None] = {}
+            path_cid_cache: dict[tuple[int, str, str], str | None] = {}
+
+            def get_drive(prov_name: str) -> Any:
+                if prov_name not in drive_cache:
+                    st = self.pipeline.reg.providers.get("storage", {}).get(prov_name)
+                    if st is None or not hasattr(st, "library"):
+                        raise ConflictError(f"当前存储（{prov_name}）不支持目录校准")
+                    cooldown.pull(self.services, st)
+                    try:
+                        with self.pipeline.scope(cfg):
+                            drive_cache[prov_name] = (st, st.library())
+                    except Exception as exc:
+                        cooldown.push(self.services, st)
+                        raise ConflictError(f"连接网盘校准失败：{exc}") from exc
+                return drive_cache[prov_name][1]
+
+            def list_cid(drive: Any, cid: str) -> list[dict[str, Any]] | None:
+                key = (id(drive), str(cid))
+                if key not in dir_cache:
+                    try:
+                        arg: Any = int(cid) if str(cid).isdigit() else cid
+                        dir_cache[key] = list(drive.iterdir(arg))
+                    except FileNotFoundError:
+                        dir_cache[key] = None
+                return dir_cache[key]
+
+            def resolve_dir_files(drive: Any, base_cid: str, rel_dir: str) -> tuple[set[str], set[str]]:
+                clean_rel = rel_dir.strip().strip("/")
+                key = (id(drive), str(base_cid), clean_rel)
+                if key not in path_cid_cache:
+                    cur_cid: str | None = str(base_cid)
+                    if clean_rel:
+                        for seg in clean_rel.split("/"):
+                            if not seg:
+                                continue
+                            entries = list_cid(drive, cur_cid)
+                            if entries is None:
+                                cur_cid = None
+                                break
+                            child = next(
+                                (e for e in entries if (e.get("is_dir") or e.get("is_directory")) and str(e.get("name") or "") == seg),
+                                None,
+                            )
+                            if not child or child.get("id") is None:
+                                cur_cid = None
+                                break
+                            cur_cid = str(child["id"])
+                    path_cid_cache[key] = cur_cid
+                tcid = path_cid_cache[key]
+                if tcid is None:
+                    return set(), set()
+                entries = list_cid(drive, tcid)
+                if entries is None:
+                    return set(), set()
+                files = [e for e in entries if not (e.get("is_dir") or e.get("is_directory"))]
+                return (
+                    {str(e.get("id")) for e in files if e.get("id") is not None},
+                    {str(e.get("name") or "") for e in files if e.get("name")},
+                )
+
+            full_purge: list[str] = []
+            partial: list[tuple[str, list[str], set[tuple[int, int]]]] = []
+            checked_files = 0
+            alive_files = 0
+            try:
+                save_dirs = self.pipeline.save_dirs or {}
+                for tid, snap, kept, prov_name in matched_snaps:
+                    drive = get_drive(prov_name)
+                    full_ctx = self.store.get_task(tid)
+                    meta = (full_ctx.meta if full_ctx else None) or (snap.get("meta") or {})
+                    org = meta.get("organize") or {}
+                    base_cid = org.get("base_cid")
+                    if base_cid is None and full_ctx is not None:
+                        base_cid = full_ctx.save_dir_cid
+                    if base_cid is None:
+                        alias = (full_ctx.save_dir_alias if full_ctx else None) or snap.get("save_dir_alias")
+                        if alias and alias in save_dirs:
+                            base_cid = save_dirs[alias]
+                    plan_by_id = {
+                        str(item["src_id"]): item
+                        for item in (org.get("plan") or ())
+                        if isinstance(item, dict) and item.get("src_id") is not None
+                    }
+                    missing_ids: list[str] = []
+                    missing_eps: set[tuple[int, int]] = set()
+                    for f in kept:
+                        if not isinstance(f, dict) or f.get("id") is None:
+                            continue
+                        fid = str(f["id"])
+                        checked_files += 1
+                        pitem = plan_by_id.get(fid)
+                        exists = False
+                        if pitem is not None and base_cid is not None:
+                            live_ids, live_names = resolve_dir_files(drive, str(base_cid), str(pitem.get("target_dir") or ""))
+                            tname = str(pitem.get("target_name") or "")
+                            exists = (fid in live_ids) or (bool(tname) and tname in live_names)
+                        elif hasattr(drive, "get_attr"):
+                            try:
+                                arg_id: Any = int(fid) if fid.isdigit() else fid
+                                drive.get_attr(arg_id)
+                                exists = True
+                            except FileNotFoundError:
+                                exists = False
+                        else:
+                            exists = True
+
+                        if exists:
+                            alive_files += 1
+                        else:
+                            missing_ids.append(fid)
+                            fname = str((pitem or {}).get("target_name") or f.get("name") or "")
+                            parsed_pairs, _ = media.parse_episodes_in_filename(fname)
+                            if parsed_pairs:
+                                for s_num, e_num in parsed_pairs:
+                                    missing_eps.add((int(s_num), int(e_num)))
+                            else:
+                                s_guess = _file_season(snap, f)
+                                p_eps = (snap.get("parsed") or {}).get("episodes") or []
+                                if s_guess is not None and len(kept) == 1 and len(p_eps) == 1:
+                                    missing_eps.add((int(s_guess), int(p_eps[0])))
+
+                    if not missing_ids:
+                        continue
+                    # 只有本任务全部留存文件均不在 115 时才整条撤回；否则按文件粒度标记移除并释放对应集号去重
+                    all_kept_total = len(library.kept_files(snap, replaced)[0])
+                    if len(missing_ids) >= all_kept_total:
+                        full_purge.append(tid)
+                    else:
+                        partial.append((tid, missing_ids, missing_eps))
+                return full_purge, partial, checked_files, alive_files
+            finally:
+                for st, _drv in drive_cache.values():
+                    cooldown.push(self.services, st)
+
+        full_purge, partial, checked_files, alive_files = await asyncio.to_thread(_probe_sync)
+        reason = f"按 115 实际目录校准移除不存在文件（{clean_title or tmdbid}）"
+        purged = self.store.purge_done_tasks(full_purge, reason=reason)
+        partial_updated = 0
+        removed_files = checked_files - alive_files
+        for tid, fids, eps in partial:
+            if self.store.mark_done_task_files_removed(tid, fids, episodes=eps or None, reason=reason):
+                partial_updated += 1
+
+        if full_purge or partial:
+            from .. import media_server
+
+            touched_ids = [*full_purge, *(tid for tid, _, _ in partial)]
+            media_server.dismiss_landing_alerts(self.store, touched_ids)
+
+        return {
+            "ok": True,
+            "checked_files": checked_files,
+            "removed_files": removed_files,
+            "remaining_files": alive_files,
+            "deleted_tasks": purged,
+            "updated_tasks": partial_updated,
+        }
+
     def library_query(self, *, query: str | None = None, media_type: str | None = None,
                       min_resolution: str | None = None, origin_country: str | None = None,
                       genre_id: int | None = None, source: str | None = None, limit: int = 30) -> dict[str, Any]:

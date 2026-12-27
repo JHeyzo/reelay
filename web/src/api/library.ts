@@ -140,10 +140,21 @@ export interface ILibraryDeleteResp {
   cloud_deleted: boolean;
 }
 
+export interface ILibraryReconcileResp {
+  ok: boolean;
+  checked_files: number;
+  removed_files: number;
+  remaining_files: number;
+  deleted_tasks: number;
+  updated_tasks: number;
+}
+
 export const libraryApi = {
   list: ({ q, mediaType, sort, source, limit, offset }: ILibraryParams = {}) =>
     get<ILibraryResp>(`library${query({ q, media_type: mediaType, sort, source: source && source !== 'all' ? source : undefined, limit, offset })}`),
   meta: (tmdbid: number, mediaType: 'tv' | 'movie') =>
     get<ILibraryWorkMeta>(`library/meta${query({ tmdbid: String(tmdbid), media_type: mediaType })}`),
   deleteWork: (body: ILibraryDeleteReq) => post<ILibraryDeleteResp>('library/delete', body, 60_000),
+  reconcileWork: (body: Omit<ILibraryDeleteReq, 'delete_cloud_files'>) =>
+    post<ILibraryReconcileResp>('library/reconcile', body, 60_000),
 };

@@ -779,9 +779,10 @@ class DedupRepository(TaskRepository):
         file_ids: list[str],
         *,
         season: int | None = None,
+        episodes: set[tuple[int, int]] | None = None,
         reason: str = "从影库按季手动删除",
     ) -> bool:
-        """针对跨季合集任务仅移除指定文件 ID：将其记入 organize.skipped_ids，并清除该季集级去重记录。"""
+        """针对合集任务仅移除指定文件 ID：将其记入 organize.skipped_ids，并清除对应季/集的去重记录。"""
         fids = [str(fid) for fid in dict.fromkeys(file_ids) if fid]
         if not task_id or not fids:
             return False
@@ -808,14 +809,18 @@ class DedupRepository(TaskRepository):
                 "UPDATE tasks SET snapshot=?, updated_at=?, version=version+1 WHERE task_id=?",
                 (json.dumps(snapshot, ensure_ascii=False), now, task_id),
             )
-            if season is not None:
+            if season is not None or episodes:
                 rows = self._conn.execute(
                     "SELECT key FROM dedup WHERE task_id=? AND kind=?",
                     (task_id, DEDUP_EPISODE),
                 ).fetchall()
                 for drow in rows:
                     found = split_episode_key(strip_target_prefix(drow["key"]))
-                    if found and found[1] == season:
+                    if not found:
+                        continue
+                    match_season = season is not None and found[1] == season
+                    match_ep = bool(episodes) and (found[1], found[2]) in episodes
+                    if match_season or match_ep:
                         self._conn.execute(
                             "DELETE FROM dedup WHERE kind=? AND key=? AND task_id=?",
                             (DEDUP_EPISODE, drow["key"], task_id),

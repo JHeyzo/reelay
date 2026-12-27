@@ -1,11 +1,12 @@
 import {
-  Ban, BellPlus, BellRing, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Download, Eye, Flag, Lightbulb, Loader2, RefreshCw, Search, ShieldAlert, Trash2, Undo2, X,
+  Ban, BellPlus, BellRing, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Download, Eye, Flag, Lightbulb, Loader2, RefreshCw, Search, ShieldAlert, Sparkles, Trash2, Undo2, X,
 } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { libraryApi } from '@/api/library';
 import { subscriptionApi, type IIgnoredWork, type IResolveResp, type IShowCandidate, type ISubscription } from '@/api/subscriptions';
+import { ActionMenu, type ActionMenuItem } from '@/components/app/ActionMenu';
 import { SideBackdrop } from '@/components/app/Backdrop';
 import { EpisodeProgress } from '@/components/app/EpisodeProgress';
 import { ErrorState } from '@/components/app/ErrorState';
@@ -181,7 +182,7 @@ function SubscriptionRow({
             {!item.tmdbid ? <ToneBadge tone="warning" className="max-sm:hidden">按片名匹配</ToneBadge> : null}
           </div>
 
-          <div className="-mr-1.5 -mt-1 flex shrink-0 items-center gap-1">
+          <div className="-mr-1 -mt-0.5 flex shrink-0 items-center gap-1">
             {!finished && onBackfill && item.media_type !== 'movie' ? (
               <Button
                 variant={hasMissing ? 'default' : 'outline'}
@@ -189,52 +190,87 @@ function SubscriptionRow({
                 disabled={busy}
                 onClick={onBackfill}
                 title="核对 TMDB 已播缺集并多源一键补齐"
+                className="h-8 px-2.5 text-xs"
               >
                 <Download className="size-3.5" />
-                <span className="max-sm:hidden">{hasMissing ? `一键补齐 (${item.missing.length})` : '补齐缺集'}</span>
+                <span>{hasMissing ? `补齐 (${item.missing.length})` : '补齐'}</span>
               </Button>
             ) : null}
-            {finished && onCleanCloud && item.media_type !== 'movie' ? (
+            {finished && item.media_type !== 'movie' && watched && onCleanCloud ? (
               <Button
                 variant="outline"
                 size="sm"
                 disabled={busy}
                 onClick={onCleanCloud}
-                className="border-destructive/35 text-destructive-ink not-disabled:hover:bg-destructive/12 not-disabled:hover:text-destructive-ink"
+                className="h-8 border-destructive/35 px-2.5 text-xs text-destructive-ink not-disabled:hover:bg-destructive/12 not-disabled:hover:text-destructive-ink"
                 title="将该季在 Reelay 中入库的 115 文件移入回收站并清除去重记录"
               >
                 <Trash2 className="size-3.5" />
-                <span className="max-sm:hidden">清理网盘</span>
+                <span>清理文件</span>
               </Button>
             ) : null}
-            {finished && onToggleWatched && item.media_type !== 'movie' ? (
+            {finished && item.media_type !== 'movie' && !watched && onToggleWatched ? (
               <Button
                 variant="outline"
                 size="sm"
                 disabled={busy}
                 onClick={onToggleWatched}
-                title={watched ? '取消「已看完」标注' : '手动标注为「已看完」方便清理'}
+                className="h-8 px-2.5 text-xs"
+                title="标为已看完，方便后续集中清理"
               >
                 <Eye className="size-3.5" />
-                <span className="max-sm:hidden">{watched ? '取消已看' : '标为已看'}</span>
+                <span>标为已看</span>
               </Button>
             ) : null}
-            {finished ? (
-              <Button variant="outline" size="sm" disabled={busy} onClick={onReopen} title="恢复自动追更">
-                <Undo2 /><span className="max-sm:hidden">继续追更</span>
-              </Button>
-            ) : null}
-            <Button
-              variant="ghost"
-              size="icon"
+            <ActionMenu
               disabled={busy}
-              onClick={onRemove}
-              aria-label={`删除订阅《${item.title}》`}
-              title={finished ? '删除记录' : '取消追更'}
-              className="size-9 shrink-0 text-muted-foreground not-disabled:hover:bg-destructive/12 not-disabled:hover:text-destructive-ink sm:size-8"
-            >
-              <X />
-            </Button>
+              label={`更多操作《${item.title}》`}
+              items={[
+                ...(!finished && onToggleAutoBackfill && item.media_type !== 'movie'
+                  ? [{
+                      key: 'auto_backfill',
+                      label: item.auto_backfill ? '关闭自动补缺' : '开启自动补缺',
+                      hint: item.auto_backfill ? '已开启每日漏集自动补' : '默认关闭，不自动扫老集',
+                      icon: <Sparkles />,
+                      onSelect: onToggleAutoBackfill,
+                    } satisfies ActionMenuItem]
+                  : []),
+                ...(finished && watched && onToggleWatched && item.media_type !== 'movie'
+                  ? [{
+                      key: 'unwatch',
+                      label: '取消已看',
+                      icon: <Eye />,
+                      onSelect: onToggleWatched,
+                    } satisfies ActionMenuItem]
+                  : []),
+                ...(finished && !watched && onCleanCloud && item.media_type !== 'movie'
+                  ? [{
+                      key: 'clean_cloud',
+                      label: '清理文件',
+                      hint: '移入 115 回收站并清去重记录',
+                      icon: <Trash2 />,
+                      destructive: true,
+                      onSelect: onCleanCloud,
+                    } satisfies ActionMenuItem]
+                  : []),
+                ...(finished
+                  ? [{
+                      key: 'reopen',
+                      label: '恢复追剧',
+                      icon: <Undo2 />,
+                      onSelect: onReopen,
+                    } satisfies ActionMenuItem]
+                  : []),
+                {
+                  key: 'remove',
+                  label: finished ? '移除记录' : '取消追剧',
+                  icon: <X />,
+                  destructive: true,
+                  dividerBefore: true,
+                  onSelect: onRemove,
+                },
+              ]}
+            />
           </div>
         </div>
 
@@ -281,21 +317,10 @@ function SubscriptionRow({
                   <span className="text-faint">TMDB 已播 {item.aired} 集</span>
                 </>
               ) : null}
-              {onToggleAutoBackfill ? (
+              {item.auto_backfill ? (
                 <>
                   <span className="text-faint">/</span>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={onToggleAutoBackfill}
-                    className={cn(
-                      'font-sans text-[11px] transition-colors hover:underline',
-                      item.auto_backfill ? 'font-medium text-primary-ink' : 'text-faint hover:text-muted-foreground',
-                    )}
-                    title="开启后每日巡检发现漏集时自动搜源兜底补齐（默认关闭，不擅自扫老集）"
-                  >
-                    {item.auto_backfill ? '✓ 每日漏集自动补' : '每日漏集自动补：关'}
-                  </button>
+                  <span className="font-sans text-[11px] font-medium text-primary-ink">自动补缺已开</span>
                 </>
               ) : null}
             </div>

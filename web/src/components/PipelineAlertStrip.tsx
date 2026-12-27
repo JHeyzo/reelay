@@ -209,7 +209,7 @@ export function PipelineAlertStrip({
                 to="/tasks?state=need_manual"
                 className="press inline-flex h-7 items-center rounded-md border border-destructive/40 bg-card/85 px-2.5 text-xs font-medium text-destructive-ink hover:bg-destructive/15"
               >
-                去处理待人工
+                处理异常
               </Link>
             ) : null}
             {landing.length > 0 ? (
@@ -220,10 +220,11 @@ export function PipelineAlertStrip({
                   variant="outline"
                   className="h-7 border-destructive/40 bg-card/85 px-2.5 text-xs text-destructive-ink hover:bg-destructive/15"
                   disabled={triggering}
+                  title="触发 MoviePilot 生成 STRM 并扫库 Jellyfin"
                   onClick={() => void triggerSync()}
                 >
                   {triggering ? <Loader2 className="size-3 animate-spin" /> : <RefreshCw className="size-3" />}
-                  一键刷新 MP + Jellyfin
+                  同步刷新
                 </Button>
                 <Button
                   type="button"
@@ -268,7 +269,7 @@ export function PipelineAlertStrip({
                 onClick={() => setExpanded(false)}
                 className="press inline-flex h-7 items-center rounded-md border border-destructive/40 bg-card px-2.5 text-xs font-medium text-destructive-ink hover:bg-destructive/15 md:hidden"
               >
-                去处理待人工
+                处理异常
               </Link>
             ) : null}
             {landing.length > 0 ? (
@@ -279,10 +280,11 @@ export function PipelineAlertStrip({
                   variant="outline"
                   className="h-7 border-destructive/40 bg-card px-2.5 text-xs text-destructive-ink hover:bg-destructive/15 md:hidden"
                   disabled={triggering}
+                  title="触发 MoviePilot 生成 STRM 并扫库 Jellyfin"
                   onClick={() => void triggerSync()}
                 >
                   {triggering ? <Loader2 className="size-3 animate-spin" /> : <RefreshCw className="size-3" />}
-                  一键刷新 MP + Jellyfin
+                  同步刷新
                 </Button>
                 <Button
                   type="button"
@@ -308,7 +310,7 @@ export function PipelineAlertStrip({
                 </Button>
               </>
             ) : (
-              <span className="text-[11px] text-muted-foreground">以下任务卡在待人工状态，点击「去处理待人工」统一清理或重跑</span>
+              <span className="text-[11px] text-muted-foreground">以下任务处于待人工状态，点击「处理异常」统一清理或重跑</span>
             )}
           </div>
 

@@ -127,6 +127,25 @@ def router(service) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
 
+    @api.post("/api/library/reconcile")
+    async def reconcile_library_work(req: LibraryDeleteRequest):
+        """按 115 实际目录校准单部作品台账与去重占位（只剔除网盘已不存在的文件）。"""
+        try:
+            return await service.reconcile_library_work(
+                title=req.title,
+                year=req.year,
+                tmdbid=req.tmdbid,
+                media_type=req.media_type,
+                tmdb_kind=req.tmdb_kind,
+                season=req.season,
+            )
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        except ConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
     @api.get("/api/library/artwork/{token}")
     async def artwork(token: str):
         """本地影视库刮削海报/背景图的安全代理：逐层 O_NOFOLLOW 打开、校验光栅魔数、脱离事件循环执行 I/O。"""

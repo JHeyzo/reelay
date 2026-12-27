@@ -643,7 +643,7 @@ export function MobileSwipeDeck({
                     className="press flex h-10 items-center justify-center gap-1.5 rounded-xl bg-primary px-2 text-[13px] font-bold text-primary-foreground shadow-sm disabled:opacity-40"
                   >
                     {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5 shrink-0" />}
-                    <span className="truncate">收进 115</span>
+                    <span className="truncate">入库</span>
                   </button>
                 </>
               )}
