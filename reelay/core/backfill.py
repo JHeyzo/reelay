@@ -621,7 +621,7 @@ async def run_daily_auto_backfill(service: Any, *, now: float | None = None) -> 
             last_at = float(rec.get("last_at") or 0)
             if attempts >= AUTO_BACKFILL_MAX_ATTEMPTS:
                 continue
-            if now - last_at < AUTO_BACKFILL_COOLDOWN_SEC:
+            if last_at > 0 and (now - last_at) < AUTO_BACKFILL_COOLDOWN_SEC:
                 continue
             eligible.append(ep)
         if not eligible:

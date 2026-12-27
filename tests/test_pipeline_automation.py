@@ -404,6 +404,98 @@ class SubscriptionBackfillTests(unittest.TestCase):
         self.assertEqual(len(picks_single), 1)
         self.assertEqual(picks_single[0]["item_id"], "ep1_alive")
 
+        # 辅助解析与匹配打分分支
+        self.assertEqual(backfill._parse_size_bytes("2.5 GB"), int(2.5 * 1024 ** 3))
+        self.assertEqual(backfill._parse_size_bytes(1024), 1024)
+        self.assertIsNone(backfill._parse_size_bytes("unknown"))
+        self.assertTrue(backfill._is_pack_name("Severance.S01.2160p.WEB-DL", 1))
+        self.assertTrue(backfill._is_pack_name("人生切割术 第一季 全集", 1))
+        self.assertFalse(backfill._is_pack_name("Severance.S01E01.1080p", 1))
+        self.assertGreater(backfill._match_score({"title": "人生切割术", "year": 2022, "media_type": "tv"}, "人生切割术", "Severance", 2022), 100)
+        self.assertGreater(backfill._match_score({"title": "Severance", "year": 2023, "media_type": "tv"}, "人生切割术", "Severance", 2022), 90)
+        self.assertEqual(backfill._match_score({"title": "完全无关", "year": 2020, "media_type": "tv"}, "人生切割术", "Severance", 2022), 0.0)
+        self.assertEqual(backfill._item_episodes({"name": "Show.S02E03-E04.1080p.mkv"}, 2), [3, 4])
+        self.assertEqual(backfill._item_episodes({"name": "Show.S01E03.1080p.mkv"}, 2), [])
+
+    def test_preview_run_and_daily_auto_backfill_end_to_end(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.yaml"
+            cfg_path.write_text("save_dirs:\n  默认: '0'\n", encoding="utf-8")
+            svc = open_service(Path(tmp))
+            try:
+                added = asyncio.run(svc.add_subscription({"title": "人生切割术", "season": 2, "tmdbid": 95396, "total": 6}))
+                sub = added["subscription"]
+
+                fake_eps = [
+                    {"episode": 1, "air_date": "2025-01-17"},
+                    {"episode": 2, "air_date": "2025-01-24"},
+                    {"episode": 3, "air_date": "2025-01-31"},
+                    {"episode": 4, "air_date": "2099-01-01"},  # 未播出，不应进入缺集
+                ]
+                fake_details = {"original_name": "Severance", "first_air_date": "2022-02-18"}
+
+                async def fake_sources():
+                    return [{"id": "btbtla", "label": "BT影视", "enabled": True}]
+
+                async def fake_search(q: str, *, source: str = "all"):
+                    return {
+                        "items": [{
+                            "source": "btbtla", "id": "res-1", "title": "人生切割术",
+                            "original_title": "Severance", "year": 2022, "media_type": "tv",
+                        }],
+                        "sources": {"btbtla": {"ok": True, "count": 1, "note": ""}},
+                    }
+
+                async def fake_resource(src: str, rid: str):
+                    return {
+                        "source": src, "id": rid, "title": "人生切割术",
+                        "items": [
+                            {"item_id": "i1", "name": "Severance.S02E01.1080p.WEB-DL", "resolution": "1080p",
+                             "season": 2, "episodes": [1], "size": "2.1 GB", "has_magnet": True, "has_ed2k": False},
+                            {"item_id": "i2", "name": "Severance.S02E02.1080p.WEB-DL", "resolution": "1080p",
+                             "season": 2, "episodes": [2], "size": "2.2 GB", "has_magnet": True, "has_ed2k": False},
+                        ],
+                    }
+
+                async def fake_probe(src: str, rid: str, ids: list[str]):
+                    return {"results": {i: {"seeders": 12, "status": "alive"} for i in ids}, "trackers_ok": 2}
+
+                submitted_calls: list[tuple[str, str, list[str]]] = []
+
+                async def fake_submit(src: str, rid: str, item_ids: list[str], **kwargs):
+                    submitted_calls.append((src, rid, list(item_ids)))
+                    return {"task_id": f"t-{len(submitted_calls)}"}
+
+                with (
+                    mock.patch("reelay.core.tmdb.api_key", return_value="k"),
+                    mock.patch("reelay.core.tmdb.season_episodes", return_value=fake_eps),
+                    mock.patch("reelay.core.tmdb.tv_details", return_value=fake_details),
+                    mock.patch.object(svc, "media_sources", side_effect=fake_sources),
+                    mock.patch.object(svc, "media_search", side_effect=fake_search),
+                    mock.patch.object(svc, "media_resource", side_effect=fake_resource),
+                    mock.patch.object(svc, "media_probe", side_effect=fake_probe),
+                    mock.patch.object(svc, "media_submit", side_effect=fake_submit),
+                ):
+                    preview = asyncio.run(svc.preview_subscription_backfill(sub["id"]))
+                    self.assertEqual(preview["missing"], [1, 2, 3])
+                    self.assertEqual(preview["aired"], 3)
+
+                    res = asyncio.run(svc.backfill_subscription(sub["id"]))
+                    self.assertTrue(res["ok"])
+                    self.assertEqual(res["submitted_episodes"], [1, 2])
+                    self.assertEqual(res["unmatched_episodes"], [3])
+                    self.assertEqual(len(submitted_calls), 1)
+
+                    # 开启单剧自动补缺后跑一轮每日兜底，并验证 24h 冷却防重复
+                    svc.set_subscription_auto_backfill({"id": sub["id"]}, True)
+                    d1 = asyncio.run(backfill.run_daily_auto_backfill(svc, now=10000.0))
+                    self.assertEqual(d1["checked"], 1)
+                    self.assertEqual(d1["submitted"], 2)
+                    d2 = asyncio.run(backfill.run_daily_auto_backfill(svc, now=10100.0))
+                    self.assertEqual(d2["submitted"], 0)
+            finally:
+                svc.store.close()
+
     def test_auto_backfill_toggle_default_off(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "config.yaml"
@@ -418,6 +510,375 @@ class SubscriptionBackfillTests(unittest.TestCase):
                 self.assertTrue(svc.list_subscriptions()["items"][0]["auto_backfill"])
                 svc.set_subscription_auto_backfill({"id": sub["id"]}, False)
                 self.assertFalse(svc.list_subscriptions()["items"][0]["auto_backfill"])
+            finally:
+                svc.store.close()
+
+
+class DownstreamHttpAndOverviewTests(unittest.TestCase):
+    def test_downstream_url_builder_sanitize_and_manual_trigger(self) -> None:
+        url = downstream._build_mp_url("http://192.168.1.10:3000/", "/api/v1/plugin/P115StrmHelper/full_sync", "tok 123")
+        self.assertIn("http://192.168.1.10:3000/api/v1/plugin/P115StrmHelper/full_sync?", url)
+        self.assertIn("token=tok+123", url)
+        self.assertEqual(downstream._sanitize("err tok 123 end", "tok 123"), "err *** end")
+
+        class _FakeResp:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self, n=-1): return b'{"success":true}'
+
+        with mock.patch("urllib.request.urlopen", return_value=_FakeResp()):
+            r = downstream._post_mp_sync(url, token="tok 123")
+            self.assertTrue(r["ok"])
+            self.assertEqual(r["status_code"], 200)
+
+        with mock.patch("urllib.request.urlopen", return_value=_FakeResp()):
+            jf = media_server._post_sync(
+                "http://192.168.1.10:8096/Library/Refresh",
+                api_key="jf-k",
+                server_type="jellyfin",
+            )
+            self.assertTrue(jf["ok"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.yaml"
+            cfg_path.write_text(
+                "save_dirs:\n  默认: '0'\n"
+                "media_server:\n  enabled: true\n  type: jellyfin\n  base_url: http://192.168.1.10:8096\n"
+                "downstream:\n  moviepilot_enabled: true\n  moviepilot_base_url: http://192.168.1.10:3000\n",
+                encoding="utf-8",
+            )
+            svc = open_service(Path(tmp))
+            try:
+                sec_vals = {"moviepilot_api_token": "mp-t", "media_server_api_key": "jf-k"}
+                with (
+                    mock.patch.object(secret_store, "get", side_effect=lambda k: sec_vals.get(k)),
+                    mock.patch("urllib.request.urlopen", return_value=_FakeResp()),
+                ):
+                    st = svc.downstream_status()
+                    self.assertTrue(st["moviepilot_ready"])
+                    self.assertTrue(st["jellyfin_ready"])
+
+                    mp_t = asyncio.run(svc.test_moviepilot_sync())
+                    self.assertTrue(mp_t["ok"])
+
+                    trig_delay = asyncio.run(svc.trigger_downstream_sync(moviepilot=True, jellyfin=True))
+                    self.assertTrue(trig_delay["ok"])
+                    self.assertEqual(trig_delay["jellyfin_scheduled_sec"], 60)
+
+                    trig_now = asyncio.run(svc.trigger_downstream_sync(moviepilot=True, jellyfin=True, delay_jellyfin_sec=0))
+                    self.assertTrue(trig_now["ok"])
+                    self.assertTrue(trig_now["jellyfin"]["ok"])
+
+                    # 构造卡住的 need_manual（磁力僵死 + 整理冲突），验证 dashboard 返回 stuck_manual
+                    c1 = PipelineContext(raw=RawMessage(source="yysub", msg_id="sm-1", text="t"))
+                    c1.state = TaskState.NEED_MANUAL
+                    c1.parsed = ParsedResource(is_media=True, media_type="tv", title="卡死剧", season=1, episodes=[3])
+                    c1.ns("storage").update({
+                        "phase": "receiving",
+                        "manifest": {"cloud_kind": "magnet"},
+                        "auto_recheck": {"notified": True, "since": time.time() - 3600},
+                    })
+                    svc.store.save_task(c1, error="磁力进度 0%")
+
+                    c2 = PipelineContext(raw=RawMessage(source="tg", msg_id="sm-2", text="t"))
+                    c2.state = TaskState.NEED_MANUAL
+                    c2.parsed = ParsedResource(is_media=True, media_type="movie", title="冲突片")
+                    c2.ns("organize")["pending_conflict"] = {"target_name": "x.mkv"}
+                    svc.store.save_task(c2, error="同名冲突")
+
+                    dash = svc.dashboard()
+                    self.assertEqual(dash["stuck_manual"]["total"], 2)
+                    self.assertEqual(dash["stuck_manual"]["magnet_stalled"], 1)
+                    self.assertEqual(dash["stuck_manual"]["organize_conflicts"], 1)
+            finally:
+                svc.store.close()
+
+    def test_verify_landing_movie_and_verified_recovery(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.yaml"
+            cfg_path.write_text("save_dirs:\n  默认: '0'\n", encoding="utf-8")
+            svc = open_service(Path(tmp))
+            try:
+                now = time.time()
+                old_ts = now - 3600
+                ctx_m = PipelineContext(raw=RawMessage(source="tg", msg_id="mv-1", text="t"))
+                ctx_m.state = TaskState.DONE
+                ctx_m.parsed = ParsedResource(
+                    is_media=True, media_type="movie", title="沙丘2", year=2024,
+                    raw_fields={"tmdbid": 693134},
+                )
+                ctx_m.meta["tmdb"] = {"matched": True, "tmdbid": 693134}
+                svc.store.save_task(ctx_m)
+                with svc.store._lock, svc.store._conn:
+                    svc.store._conn.execute("UPDATE tasks SET updated_at=? WHERE task_id=?", (old_ts, ctx_m.task_id))
+
+                cfg = config.normalize_config({
+                    "media_server": {"enabled": True, "type": "jellyfin", "base_url": "http://192.168.1.10:8096", "user_id": "u1"},
+                    "downstream": {"verify_landing_enabled": True, "verify_grace_min": 30},
+                })
+
+                # 第一次未见 -> 标红 missing
+                async def fake_missing(url: str, **kwargs):
+                    return {"Items": []}
+
+                with mock.patch.object(media_server, "_get_json", side_effect=fake_missing):
+                    r1 = asyncio.run(media_server.verify_landing_with_store(cfg, svc.store, api_key="k1", now=now))
+                self.assertEqual(len(r1["missing"]), 1)
+                self.assertEqual(r1["missing"][0]["media_type"], "movie")
+
+                # 第二次在 Jellyfin 命中 TMDB 693134 -> 自动消警并记入 verified
+                async def fake_found(url: str, **kwargs):
+                    return {"Items": [{"Id": "m1", "Name": "Dune: Part Two", "ProviderIds": {"Tmdb": "693134"}}]}
+
+                with mock.patch.object(media_server, "_get_json", side_effect=fake_found):
+                    r2 = asyncio.run(media_server.verify_landing_with_store(cfg, svc.store, api_key="k1", now=now))
+                self.assertEqual(r2["verified"], 1)
+                self.assertEqual(r2["missing"], [])
+            finally:
+                svc.store.close()
+
+    def test_supersede_movie_and_finalize_abandons_old_task(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.yaml"
+            cfg_path.write_text("save_dirs:\n  默认: '0'\n", encoding="utf-8")
+            svc = open_service(Path(tmp))
+            try:
+                old_ctx = PipelineContext(raw=RawMessage(source="yysub", msg_id="m-old", text="mag"))
+                old_ctx.state = TaskState.NEED_MANUAL
+                old_ctx.save_dir_cid = "0"
+                old_ctx.parsed = ParsedResource(
+                    is_media=True, media_type="movie", title="沙丘2", year=2024, resolution=None,
+                    magnet=[{"name": "Dune.Part.Two.2024.mkv", "hash": "c" * 40, "url": "magnet:?xt=urn:btih:" + "c" * 40}],
+                    raw_fields={"tmdbid": 693134},
+                )
+                old_ctx.meta["tmdb"] = {"matched": True, "tmdbid": 693134}
+                old_ctx.ns("storage").update({
+                    "phase": "receiving",
+                    "manifest": {"cloud_kind": "magnet", "staging_cid": 888, "to_cid": 0, "files": []},
+                    "auto_recheck": {"gave_up": True, "since": time.time() - 90000},
+                })
+                svc.store.save_task(old_ctx)
+
+                # 新分享 1080p 电影命中未知画质僵死电影
+                new_ctx = PipelineContext(raw=RawMessage(source="tg", msg_id="m-new", text="share"))
+                new_ctx.parsed = ParsedResource(
+                    is_media=True, media_type="movie", title="沙丘2", year=2024, resolution="1080p",
+                    share_code="sh123", raw_fields={"tmdbid": 693134},
+                )
+                new_ctx.meta["tmdb"] = {"matched": True, "tmdbid": 693134}
+                matched = supersede.find_stalled_magnet_match(svc.store, new_ctx)
+                self.assertIsNotNone(matched)
+                new_ctx.ns("supersede").update(matched)
+
+                # 模拟新分享入库核验通过后调用 _finalize_supersede -> 自动放弃旧僵死任务
+                abandoned: list[str] = []
+
+                async def fake_abandon(ctx_arg, storage_arg):
+                    abandoned.append(ctx_arg.task_id)
+                    ctx_arg.state = TaskState.SKIPPED
+                    svc.store.save_task(ctx_arg)
+
+                with mock.patch.object(svc.pipeline, "_abandon", side_effect=fake_abandon):
+                    asyncio.run(svc.pipeline._finalize_supersede(new_ctx))
+                self.assertEqual(abandoned, [old_ctx.task_id])
+                self.assertEqual(svc.store.get_task(old_ctx.task_id).state, TaskState.SKIPPED)
+            finally:
+                svc.store.close()
+
+    def test_error_paths_and_worker_hooks_coverage(self) -> None:
+        import urllib.error
+
+        from reelay.core.worker import Worker
+
+        # 1. downstream 错误处理与参数校验
+        with self.assertRaises(ValueError):
+            asyncio.run(downstream.trigger_moviepilot_sync({"downstream": {}}, base_url="", api_token="t"))
+        with self.assertRaises(ValueError):
+            asyncio.run(downstream.trigger_moviepilot_sync({"downstream": {}}, base_url="http://192.168.1.10:3000", api_token=""))
+
+        http_err = urllib.error.HTTPError("http://x", 500, "err", {}, None)
+        with mock.patch("urllib.request.urlopen", side_effect=http_err):
+            with self.assertRaises(RuntimeError):
+                downstream._post_mp_sync("http://192.168.1.10:3000/api?token=sec", token="sec")
+            with self.assertRaises(RuntimeError):
+                media_server._post_sync("http://192.168.1.10:8096/Library/Refresh", api_key="k")
+
+        auth_err = urllib.error.HTTPError("http://x", 401, "unauth", {}, None)
+        with mock.patch("urllib.request.urlopen", side_effect=auth_err):
+            with self.assertRaises(ValueError):
+                media_server._post_sync("http://192.168.1.10:8096/Library/Refresh", api_key="k")
+
+        url_err = urllib.error.URLError("conn refused")
+        with mock.patch("urllib.request.urlopen", side_effect=url_err):
+            with self.assertRaises(RuntimeError):
+                downstream._post_mp_sync("http://192.168.1.10:3000/api", token="sec")
+            with self.assertRaises(RuntimeError):
+                media_server._post_sync("http://192.168.1.10:8096/Library/Refresh", api_key="k")
+
+        # 2. media_server.test_connection 与 trigger_library_refresh 边界
+        async def fake_test_get(url: str, **kwargs):
+            if url.endswith("/System/Info"):
+                return {"ServerName": "HomeJF", "ProductName": "Jellyfin", "Version": "10.10.7"}
+            return [{"Id": "u-admin", "Name": "Admin", "Policy": {"IsAdministrator": True}}]
+
+        with mock.patch.object(media_server, "_get_json", side_effect=fake_test_get):
+            info = asyncio.run(media_server.test_connection(
+                base_url="http://192.168.1.10:8096", api_key="k1", server_type="jellyfin"
+            ))
+        self.assertTrue(info["ok"])
+        self.assertEqual(info["users"][0]["id"], "u-admin")
+
+        with self.assertRaises(ValueError):
+            asyncio.run(media_server.trigger_library_refresh({"media_server": {}}, base_url="", api_key="k"))
+        with self.assertRaises(ValueError):
+            asyncio.run(media_server.trigger_library_refresh({"media_server": {}}, base_url="http://192.168.1.10:8096", api_key=""))
+
+        # 3. Worker 周期钩子（_tick_downstream / _maybe_verify_landing / _maybe_auto_backfill）
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.yaml"
+            cfg_path.write_text(
+                "save_dirs:\n  默认: '0'\n"
+                "schedule:\n  daily_hour: 0\n"
+                "media_server:\n  enabled: true\n  type: jellyfin\n  base_url: http://192.168.1.10:8096\n"
+                "downstream:\n  verify_landing_enabled: true\n  verify_grace_min: 30\n",
+                encoding="utf-8",
+            )
+            svc = open_service(Path(tmp))
+            try:
+                worker = Worker(svc.pipeline, svc.store)
+                with (
+                    mock.patch.object(secret_store, "get", return_value="k1"),
+                    mock.patch.object(media_server, "verify_landing_with_store", return_value={"checked": 0, "verified": 0, "missing": []}),
+                ):
+                    asyncio.run(worker._tick_downstream())
+                    asyncio.run(worker._maybe_verify_landing())
+                    asyncio.run(worker._maybe_auto_backfill())
+
+                # backfill 边界：电影不支持、无搜索源报错、无匹配结果返回友好说明
+                m_sub = asyncio.run(svc.add_subscription({"title": "沙丘2", "media_type": "movie", "tmdbid": 693134}))["subscription"]
+                with self.assertRaises(ValueError):
+                    asyncio.run(svc.preview_subscription_backfill(m_sub["id"]))
+                with self.assertRaises(ValueError):
+                    asyncio.run(svc.backfill_subscription(m_sub["id"]))
+
+                tv_sub = asyncio.run(svc.add_subscription({"title": "不存在的冷门剧", "season": 1, "total": 2}))["subscription"]
+                with (
+                    mock.patch.object(svc, "media_sources", return_value=[]),
+                ):
+                    with self.assertRaises(ValueError):
+                        asyncio.run(svc.backfill_subscription(tv_sub["id"]))
+                with (
+                    mock.patch.object(svc, "media_sources", return_value=[{"id": "btbtla", "label": "BT", "enabled": True}]),
+                    mock.patch.object(svc, "media_search", return_value={"items": [], "sources": {"btbtla": {"ok": True}}}),
+                ):
+                    empty_res = asyncio.run(svc.backfill_subscription(tv_sub["id"]))
+                    self.assertEqual(empty_res["submitted_episodes"], [])
+                    self.assertEqual(empty_res["unmatched_episodes"], [1, 2])
+            finally:
+                svc.store.close()
+
+    def test_p115_subtitle_collect_and_media_server_full_paths(self) -> None:
+        import urllib.error
+
+        # 1. p115._collect_share_media 与 _collect_staged_media 递归收集视频与字幕
+        class _FakeShareFs:
+            def iterdir(self, cid: int):
+                if cid == 0:
+                    return [
+                        {"id": 1, "name": "Season 1", "is_directory": True},
+                        {"id": 2, "name": "Movie.2025.mkv", "size": 1000},
+                    ]
+                return [
+                    {"id": 3, "name": "Ep01.mkv", "size": 900},
+                    {"id": 4, "name": "Ep01.zh.ass", "size": 50},
+                ]
+
+        vids, subs = P115Storage._collect_share_media(_FakeShareFs())
+        self.assertEqual(len(vids), 2)
+        self.assertEqual(len(subs), 1)
+        self.assertEqual(subs[0]["name"], "Ep01.zh.ass")
+        self.assertEqual(len(P115Storage._collect_share_videos(_FakeShareFs())), 2)
+
+        def fake_list_dir(_client, cid: int):
+            if cid == 100:
+                return [{"id": 101, "name": "Subs", "is_dir": True}, {"id": 102, "name": "Show.S01E01.mkv", "size": 900}]
+            return [{"id": 103, "name": "Show.S01E01.srt", "size": 30}]
+
+        with mock.patch("reelay.providers.storage.p115.list_dir", side_effect=fake_list_dir):
+            svids, ssubs = P115Storage._collect_staged_media(object(), 100)
+            self.assertEqual(len(svids), 1)
+            self.assertEqual(len(ssubs), 1)
+            self.assertEqual(len(P115Storage._collect_staged_videos(object(), 100)), 1)
+
+        # 2. media_server._get_json_sync 正常与错误路径 + fetch_watched_matches
+        class _FakeJsonResp:
+            def __init__(self, payload: bytes) -> None:
+                self._payload = payload
+
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self, n=-1): return self._payload
+
+        with mock.patch("urllib.request.urlopen", return_value=_FakeJsonResp(b'{"ok":true}')):
+            self.assertEqual(media_server._get_json_sync("http://192.168.1.10:8096/System/Info", api_key="k"), {"ok": True})
+
+        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.HTTPError("http://x", 403, "f", {}, None)):
+            with self.assertRaises(ValueError):
+                media_server._get_json_sync("http://192.168.1.10:8096/System/Info", api_key="k")
+        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.HTTPError("http://x", 502, "b", {}, None)):
+            with self.assertRaises(RuntimeError):
+                media_server._get_json_sync("http://192.168.1.10:8096/System/Info", api_key="k")
+        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("refused")):
+            with self.assertRaises(RuntimeError):
+                media_server._get_json_sync("http://192.168.1.10:8096/System/Info", api_key="k")
+
+        # 3. media_server.fetch_watched_matches 与 verify_landing_with_store（无 user_id 自动识别管理员 + TV 全部命中）
+        cfg = config.normalize_config({
+            "media_server": {"enabled": True, "type": "jellyfin", "base_url": "http://192.168.1.10:8096", "user_id": ""},
+            "downstream": {"verify_landing_enabled": True, "verify_grace_min": 30},
+        })
+
+        async def fake_jf_api(url: str, **kwargs):
+            if url.endswith("/Users"):
+                return [{"Id": "adm1", "Name": "Admin", "Policy": {"IsAdministrator": True}}]
+            if url.endswith("/Items"):
+                return {"Items": [{"Id": "ser1", "Name": "Severance", "ProviderIds": {"Tmdb": "95396"}}]}
+            if "/Shows/ser1/Episodes" in url:
+                return {"Items": [
+                    {"ParentIndexNumber": 2, "IndexNumber": 5, "UserData": {"Played": True, "LastPlayedDate": "2026-12-26T01:00:00Z"}},
+                ]}
+            return {"Items": []}
+
+        with mock.patch.object(media_server, "_get_json", side_effect=fake_jf_api):
+            matched = asyncio.run(media_server.fetch_watched_matches(
+                cfg,
+                [({"id": 1, "title": "人生切割术", "season": 2, "tmdbid": 95396}, 5)],
+                api_key="k1",
+            ))
+        self.assertTrue(matched[1][1].watched)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.yaml"
+            cfg_path.write_text("save_dirs:\n  默认: '0'\n", encoding="utf-8")
+            svc = open_service(Path(tmp))
+            try:
+                now = time.time()
+                ctx_tv = PipelineContext(raw=RawMessage(source="tg", msg_id="tv-ok", text="t"))
+                ctx_tv.state = TaskState.DONE
+                ctx_tv.parsed = ParsedResource(
+                    is_media=True, media_type="tv", title="人生切割术", season=2, episodes=[5],
+                    raw_fields={"tmdbid": 95396},
+                )
+                ctx_tv.meta["tmdb"] = {"matched": True, "tmdbid": 95396}
+                svc.store.save_task(ctx_tv)
+                with svc.store._lock, svc.store._conn:
+                    svc.store._conn.execute("UPDATE tasks SET updated_at=? WHERE task_id=?", (now - 3600, ctx_tv.task_id))
+
+                with mock.patch.object(media_server, "_get_json", side_effect=fake_jf_api):
+                    vr = asyncio.run(media_server.verify_landing_with_store(cfg, svc.store, api_key="k1", now=now))
+                self.assertEqual(vr["verified"], 1)
+                self.assertEqual(vr["missing"], [])
             finally:
                 svc.store.close()
 

@@ -131,7 +131,7 @@ def find_stalled_magnet_match(
                 continue
         else:
             # 原磁力画质未知时，要求新分享至少有明确 720p 以上画质，避免换成低清枪版
-            if new_rank < 720:
+            if new_rank < resolution_rank("720p"):
                 continue
 
         return {
