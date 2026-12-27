@@ -566,18 +566,306 @@ def get_landing_state(store: Any) -> dict[str, Any]:
     }
 
 
+def dismiss_landing_alerts(store: Any, task_ids: list[str] | None = None) -> dict[str, Any]:
+    """手动忽略指定（或全部）Jellyfin 落地告警，写入 verified_ids 不再重复标红。"""
+    raw = store.state_get(*LANDING_STATE_KEY) or {}
+    verified_ids: list[str] = list(raw.get("verified_ids") or [])
+    verified_set = set(verified_ids)
+    current_missing: list[dict[str, Any]] = list(raw.get("missing") or [])
+
+    if task_ids is None:
+        dismiss_set: set[str] = set()
+        for item in current_missing:
+            for tid in item.get("task_ids") or [item.get("task_id")]:
+                if tid:
+                    dismiss_set.add(str(tid))
+        next_missing: list[dict[str, Any]] = []
+    else:
+        dismiss_set = {str(tid).strip() for tid in task_ids if str(tid).strip()}
+        next_missing = []
+        for item in current_missing:
+            item_ids = [str(t) for t in (item.get("task_ids") or [item.get("task_id")]) if t]
+            remaining = [t for t in item_ids if t not in dismiss_set]
+            if remaining:
+                next_missing.append({**item, "task_id": remaining[0], "task_ids": remaining})
+
+    for tid in dismiss_set:
+        if tid not in verified_set:
+            verified_ids.append(tid)
+            verified_set.add(tid)
+
+    state = {
+        "checked_at": raw.get("checked_at"),
+        "verified_ids": verified_ids[-500:],
+        "missing": next_missing,
+        "error": None,
+    }
+    store.state_set(*LANDING_STATE_KEY, state)
+    return {"ok": True, "dismissed": len(dismiss_set), "remaining": len(next_missing)}
+
+
+def _is_entry_dir(entry: dict[str, Any]) -> bool:
+    return bool(entry.get("is_dir") or entry.get("is_directory"))
+
+
+def _check_missing_against_storage_sync(
+    pending: list[dict[str, Any]],
+    drive_resolver: Any,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """仅对 Jellyfin 未见的候选项，精准核对 115 目标目录当前实际文件。
+
+    - 同目录内缓存列举结果，避免重复调 115；
+    - 仅在 115 明确确认文件/目录已不存在时，将其归入 ``absent_task_ids`` 消警；
+    - 若 115 暂时不可达或报错，保守保留该告警不误消。
+    """
+    from . import media
+
+    drive_cache: dict[str, Any] = {}
+    dir_entries_cache: dict[tuple[int, str], list[dict[str, Any]] | None] = {}
+    path_cid_cache: dict[tuple[int, str, str], str | None] = {}
+
+    def resolve_drive(ctx: Any) -> Any:
+        sname = str(ctx.meta.get("storage_name") or "default")
+        if sname not in drive_cache:
+            try:
+                drive_cache[sname] = drive_resolver(ctx)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("落地核验：获取存储驱动失败（保守保留告警）：%s", exc)
+                drive_cache[sname] = None
+        return drive_cache[sname]
+
+    def list_cid(drive: Any, cid: str) -> list[dict[str, Any]] | None:
+        key = (id(drive), str(cid))
+        if key not in dir_entries_cache:
+            try:
+                arg: Any = int(cid) if str(cid).isdigit() else cid
+                dir_entries_cache[key] = list(drive.iterdir(arg))
+            except FileNotFoundError:
+                dir_entries_cache[key] = None
+        return dir_entries_cache[key]
+
+    def resolve_rel_dir(drive: Any, base_cid: str, rel_dir: str) -> str | None:
+        clean_rel = rel_dir.strip().strip("/")
+        key = (id(drive), str(base_cid), clean_rel)
+        if key in path_cid_cache:
+            return path_cid_cache[key]
+        cur_cid = str(base_cid)
+        if clean_rel:
+            for seg in clean_rel.split("/"):
+                if not seg:
+                    continue
+                entries = list_cid(drive, cur_cid)
+                if entries is None:
+                    path_cid_cache[key] = None
+                    return None
+                child = next(
+                    (e for e in entries if _is_entry_dir(e) and str(e.get("name") or "") == seg),
+                    None,
+                )
+                if not child or child.get("id") is None:
+                    path_cid_cache[key] = None
+                    return None
+                cur_cid = str(child["id"])
+        path_cid_cache[key] = cur_cid
+        return cur_cid
+
+    def _filename_episodes(name: str) -> set[int]:
+        pairs, _ = media.parse_episodes_in_filename(name)
+        return {int(ep) for _, ep in pairs}
+
+    def dir_snapshot(drive: Any, base_cid: str, rel_dir: str) -> tuple[set[str], set[str], list[str], set[int]] | None:
+        tcid = resolve_rel_dir(drive, base_cid, rel_dir)
+        if tcid is None:
+            return set(), set(), [], set()
+        entries = list_cid(drive, tcid)
+        if entries is None:
+            return set(), set(), [], set()
+        files = [e for e in entries if not _is_entry_dir(e)]
+        live_ids = {str(e.get("id")) for e in files if e.get("id") is not None}
+        live_names = {str(e.get("name") or "") for e in files if e.get("name")}
+        live_videos = [n for n in live_names if media.is_video(n)]
+        live_eps: set[int] = set()
+        for vn in live_videos:
+            live_eps.update(_filename_episodes(vn))
+        return live_ids, live_names, live_videos, live_eps
+
+    kept: list[dict[str, Any]] = []
+    absent_task_ids: list[str] = []
+
+    for item in pending:
+        ctx = item["ctx"]
+        drive = resolve_drive(ctx)
+        if drive is None:
+            kept.append(item)
+            continue
+
+        org = ctx.meta.get("organize") or {}
+        plan = org.get("plan") if isinstance(org.get("plan"), list) else []
+        base_cid = org.get("base_cid") if org.get("base_cid") is not None else ctx.save_dir_cid
+
+        try:
+            if plan and base_cid is not None:
+                if item["media_type"] == "movie":
+                    exists_any = False
+                    for pitem in plan:
+                        if not isinstance(pitem, dict):
+                            continue
+                        rel = str(pitem.get("target_dir") or "")
+                        snap = dir_snapshot(drive, str(base_cid), rel)
+                        if snap is None:
+                            exists_any = True
+                            break
+                        live_ids, live_names, live_videos, _ = snap
+                        src_id = str(pitem.get("src_id") or "")
+                        tname = str(pitem.get("target_name") or "")
+                        if (src_id and src_id in live_ids) or (tname and tname in live_names) or (rel.strip("/") and live_videos):
+                            exists_any = True
+                            break
+                    if exists_any:
+                        kept.append(item)
+                    else:
+                        absent_task_ids.append(item["task_id"])
+                    continue
+
+                # TV：逐集核对目标季目录里文件是否仍在 115
+                unseen_pairs: list[tuple[int, int]] = list(item.get("unseen_pairs") or [])
+                if not unseen_pairs:
+                    # 无具体集号时只要任一整理目录还有视频即保留
+                    exists_any = False
+                    for pitem in plan:
+                        if not isinstance(pitem, dict):
+                            continue
+                        snap = dir_snapshot(drive, str(base_cid), str(pitem.get("target_dir") or ""))
+                        if snap is None or snap[2]:
+                            exists_any = True
+                            break
+                    if exists_any:
+                        kept.append(item)
+                    else:
+                        absent_task_ids.append(item["task_id"])
+                    continue
+
+                still_present: list[tuple[int, int]] = []
+                for season, ep in unseen_pairs:
+                    matched_plans = [
+                        pitem for pitem in plan
+                        if isinstance(pitem, dict) and (
+                            ep in _filename_episodes(str(pitem.get("target_name") or ""))
+                            or ep in _filename_episodes(str(pitem.get("src_name") or ""))
+                        )
+                    ]
+                    check_plans = matched_plans or [pitem for pitem in plan if isinstance(pitem, dict)]
+                    ep_exists = False
+                    for pitem in check_plans:
+                        snap = dir_snapshot(drive, str(base_cid), str(pitem.get("target_dir") or ""))
+                        if snap is None:
+                            ep_exists = True
+                            break
+                        live_ids, live_names, _, live_eps = snap
+                        src_id = str(pitem.get("src_id") or "")
+                        tname = str(pitem.get("target_name") or "")
+                        if (src_id and src_id in live_ids) or (tname and tname in live_names) or (ep in live_eps):
+                            ep_exists = True
+                            break
+                    if ep_exists:
+                        still_present.append((season, ep))
+
+                if still_present:
+                    seasons = sorted({s for s, _ in still_present})
+                    kept.append({
+                        **item,
+                        "season": seasons[0] if len(seasons) == 1 else None,
+                        "unseen_pairs": still_present,
+                        "missing_episodes": [ep for _, ep in still_present],
+                        "missing_pairs": [list(p) for p in still_present],
+                    })
+                else:
+                    absent_task_ids.append(item["task_id"])
+                continue
+
+            # 未整理任务回退：按 storage.landed 文件 ID 用 get_attr 确认文件是否仍在 115
+            landed = (ctx.meta.get("storage") or {}).get("landed") or []
+            fids = [str(f.get("id")) for f in landed if isinstance(f, dict) and f.get("id") is not None]
+            if not fids or not hasattr(drive, "get_attr"):
+                kept.append(item)
+                continue
+            any_alive = False
+            for fid in fids:
+                try:
+                    arg_id: Any = int(fid) if fid.isdigit() else fid
+                    drive.get_attr(arg_id)
+                    any_alive = True
+                    break
+                except FileNotFoundError:
+                    continue
+            if any_alive:
+                kept.append(item)
+            else:
+                absent_task_ids.append(item["task_id"])
+        except Exception as exc:  # noqa: BLE001 - 115 网络/风控异常时保守保留告警，不误消
+            log.debug("落地核验：检查 115 存在性异常（任务 %s，保守保留）：%s", item["task_id"], exc)
+            kept.append(item)
+
+    return kept, absent_task_ids
+
+
+def _aggregate_missing_alerts(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """按 (tmdbid, media_type, season) 聚合告警，同剧同季多集缺口合并为一条，避免刷屏。"""
+    grouped: dict[tuple[int, str, int | None], dict[str, Any]] = {}
+    for item in items:
+        key = (int(item["tmdbid"]), str(item["media_type"]), item.get("season"))
+        cur = grouped.get(key)
+        task_ids = list(dict.fromkeys([*(cur["task_ids"] if cur else []), item["task_id"]]))
+        pan_dirs = list(dict.fromkeys([*(cur["pan_dirs"] if cur else []), *(item.get("pan_dirs") or [])]))
+        raw_pairs = [*(cur["missing_pairs"] if cur else []), *(item.get("missing_pairs") or [])]
+        unique_pairs = sorted({(int(p[0]), int(p[1])) for p in raw_pairs if len(p) == 2})
+        unique_eps = [ep for _, ep in unique_pairs] if unique_pairs else sorted(
+            set([*(cur["missing_episodes"] if cur else []), *(item.get("missing_episodes") or [])])
+        )
+        if cur is None:
+            grouped[key] = {
+                "task_id": item["task_id"],
+                "task_ids": task_ids,
+                "title": item["title"],
+                "tmdbid": int(item["tmdbid"]),
+                "media_type": item["media_type"],
+                "season": item.get("season"),
+                "missing_episodes": unique_eps,
+                "missing_pairs": [list(p) for p in unique_pairs],
+                "pan_dirs": pan_dirs,
+                "saved_at": item["saved_at"],
+                "elapsed_min": item["elapsed_min"],
+            }
+        else:
+            cur["task_ids"] = task_ids
+            cur["pan_dirs"] = pan_dirs
+            cur["missing_episodes"] = unique_eps
+            cur["missing_pairs"] = [list(p) for p in unique_pairs]
+            cur["saved_at"] = min(cur["saved_at"], item["saved_at"])
+            cur["elapsed_min"] = max(cur["elapsed_min"], item["elapsed_min"])
+    out = list(grouped.values())
+    out.sort(key=lambda x: -x["elapsed_min"])
+    return out
+
+
 async def verify_landing_with_store(
     cfg: dict[str, Any],
     store: Any,
     *,
     api_key: str | None = None,
     now: float | None = None,
+    drive_resolver: Any = None,
 ) -> dict[str, Any]:
     """按 tmdbid + 季集号精准核验近期 115 已入库任务是否已出现在 Jellyfin / Emby 中。
 
-    严格只按 ProviderIds.Tmdb 匹配，绝不做标题模糊匹配，避免误报；未绑定 tmdbid 的任务自动跳过。
-    入库超过 verify_grace_min（默认 30 分钟）仍未出现在媒体服务器中的条目记入 missing 列表供前端标红提醒。
+    核验原则：
+    - 严格只按 ProviderIds.Tmdb 匹配，绝不做标题模糊匹配；未绑定 tmdbid 的任务自动跳过；
+    - 先查 Jellyfin（零 115 请求），命中即标为已核验；
+    - 仅对 Jellyfin 未见的候选项，若提供了 ``drive_resolver``，再核对 115 目标目录当前实际文件：
+      只有「115 里实际仍在 + Jellyfin 里未见」才报缺；115 里已删除/移走的旧文件自动消警；
+    - 同一部剧同一季的多条任务告警自动聚合成一条，并附带精确 115 目录供一键精准刷新使用。
     """
+    from . import downstream
     from .contracts import TaskState
 
     ms = cfg.get("media_server") or {}
@@ -616,11 +904,13 @@ async def verify_landing_with_store(
             pairs = sorted(set(ctx.episode_pairs()))
             is_tv = bool(pairs) or p.media_type in ("tv", "anime")
             candidates.append({
+                "ctx": ctx,
                 "task_id": tid,
                 "title": p.title,
                 "tmdbid": str(int(tmdb_id)),
                 "media_type": "tv" if is_tv else "movie",
                 "pairs": pairs,
+                "pan_dirs": downstream.extract_pan_dirs(store, ctx),
                 "saved_at": saved_at,
                 "elapsed_min": max(1, int((now_ts - saved_at) // 60)),
             })
@@ -633,7 +923,7 @@ async def verify_landing_with_store(
                 "error": None,
             }
             store.state_set(*LANDING_STATE_KEY, state)
-            return {"checked": 0, "verified": 0, "missing": [], "checked_at": now_ts}
+            return {"checked": 0, "verified": 0, "absent_in_storage": 0, "missing": [], "checked_at": now_ts}
 
         via = _resolve_proxy(cfg)
         user_id = str(ms.get("user_id") or "").strip()
@@ -676,7 +966,7 @@ async def verify_landing_with_store(
                     movie_tmdbs.add(tmdb_key)
 
         episodes_cache: dict[str, list[dict[str, Any]]] = {}
-        missing_alerts: list[dict[str, Any]] = []
+        raw_missing: list[dict[str, Any]] = []
         newly_verified = 0
 
         for cand in candidates:
@@ -686,13 +976,17 @@ async def verify_landing_with_store(
                     verified_set.add(cand["task_id"])
                     newly_verified += 1
                 else:
-                    missing_alerts.append({
+                    raw_missing.append({
+                        "ctx": cand["ctx"],
                         "task_id": cand["task_id"],
                         "title": cand["title"],
                         "tmdbid": int(cand["tmdbid"]),
                         "media_type": "movie",
                         "season": None,
+                        "unseen_pairs": [],
                         "missing_episodes": [],
+                        "missing_pairs": [],
+                        "pan_dirs": cand["pan_dirs"],
                         "saved_at": cand["saved_at"],
                         "elapsed_min": cand["elapsed_min"],
                     })
@@ -701,14 +995,17 @@ async def verify_landing_with_store(
             sids = series_by_tmdb.get(cand["tmdbid"]) or []
             if not sids:
                 seasons = sorted({s for s, _ in cand["pairs"]})
-                missing_alerts.append({
+                raw_missing.append({
+                    "ctx": cand["ctx"],
                     "task_id": cand["task_id"],
                     "title": cand["title"],
                     "tmdbid": int(cand["tmdbid"]),
                     "media_type": "tv",
                     "season": seasons[0] if len(seasons) == 1 else None,
+                    "unseen_pairs": list(cand["pairs"]),
                     "missing_episodes": [ep for _, ep in cand["pairs"]],
                     "missing_pairs": [list(p) for p in cand["pairs"]],
+                    "pan_dirs": cand["pan_dirs"],
                     "saved_at": cand["saved_at"],
                     "elapsed_min": cand["elapsed_min"],
                 })
@@ -743,19 +1040,34 @@ async def verify_landing_with_store(
                 newly_verified += 1
             else:
                 seasons = sorted({s for s, _ in unseen_pairs})
-                missing_alerts.append({
+                raw_missing.append({
+                    "ctx": cand["ctx"],
                     "task_id": cand["task_id"],
                     "title": cand["title"],
                     "tmdbid": int(cand["tmdbid"]),
                     "media_type": "tv",
                     "season": seasons[0] if len(seasons) == 1 else None,
+                    "unseen_pairs": unseen_pairs,
                     "missing_episodes": [ep for _, ep in unseen_pairs],
                     "missing_pairs": [list(p) for p in unseen_pairs],
+                    "pan_dirs": cand["pan_dirs"],
                     "saved_at": cand["saved_at"],
                     "elapsed_min": cand["elapsed_min"],
                 })
 
-        missing_alerts.sort(key=lambda x: -x["elapsed_min"])
+        absent_ids: list[str] = []
+        if raw_missing and drive_resolver is not None:
+            raw_missing, absent_ids = await asyncio.to_thread(
+                _check_missing_against_storage_sync,
+                raw_missing,
+                drive_resolver,
+            )
+            for tid in absent_ids:
+                if tid not in verified_set:
+                    verified_ids.append(tid)
+                    verified_set.add(tid)
+
+        missing_alerts = _aggregate_missing_alerts(raw_missing)
         state = {
             "checked_at": now_ts,
             "verified_ids": verified_ids[-500:],
@@ -766,6 +1078,7 @@ async def verify_landing_with_store(
         return {
             "checked": len(candidates),
             "verified": newly_verified,
+            "absent_in_storage": len(absent_ids),
             "missing": missing_alerts[:50],
             "checked_at": now_ts,
         }

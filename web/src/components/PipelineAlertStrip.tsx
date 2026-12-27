@@ -1,13 +1,13 @@
-import { AlertTriangle, ChevronDown, ChevronUp, Loader2, RefreshCw, ShieldAlert } from 'lucide-react';
-import { useState } from 'react';
+import { AlertTriangle, CheckCheck, ChevronDown, ChevronUp, Loader2, RefreshCw, ShieldAlert, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { subscriptionApi } from '@/api/subscriptions';
 import { Button } from '@/components/ui/button';
 import { refreshDashboard } from '@/hooks/useDashboard';
 import { compactEpisodes } from '@/lib/format';
-import type { IDashboard } from '@/lib/types';
-import { errorMessage } from '@/lib/utils';
+import type { IDashboard, ILandingAlert } from '@/lib/types';
+import { cn, errorMessage } from '@/lib/utils';
 
 const STUCK_KIND_LABEL: Record<string, string> = {
   magnet_stalled: '磁力僵死',
@@ -23,28 +23,70 @@ function formatMins(mins: number): string {
   return `${Math.max(1, mins)} 分钟`;
 }
 
-/** 全局卡点与落地告警条：当存在 need_manual 卡住任务或 115 已入库但 Jellyfin 超时未见条目时在顶部醒目提醒。 */
-export function PipelineAlertStrip({ dashboard }: { dashboard: IDashboard | null }) {
+/** 全局卡点与落地告警条：默认轻量化单行（不挤占审片滑卡与影库首屏），点击以浮层展开明细与一键操作。 */
+export function PipelineAlertStrip({
+  dashboard,
+  compact = false,
+}: {
+  dashboard: IDashboard | null;
+  compact?: boolean;
+}) {
   const [expanded, setExpanded] = useState(false);
   const [triggering, setTriggering] = useState(false);
   const [verifying, setVerifying] = useState(false);
+  const [dismissingKey, setDismissingKey] = useState<string | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
 
   const stuck = dashboard?.stuck_manual;
   const stuckTotal = stuck?.total ?? 0;
   const landing = dashboard?.landing_alerts ?? [];
+
+  useEffect(() => {
+    if (!expanded) return undefined;
+    const onPointerDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setExpanded(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExpanded(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [expanded]);
 
   if (stuckTotal === 0 && landing.length === 0) return null;
 
   const triggerSync = async () => {
     setTriggering(true);
     try {
-      const res = await subscriptionApi.triggerDownstream({ moviepilot: true, jellyfin: true, delay_jellyfin_sec: 0 });
+      // 不传 delay_jellyfin_sec=0：优先按缺失条目的精确 115 目录走 by_path，再按延迟扫 Jellyfin 并在扫库后自动复核
+      const res = await subscriptionApi.triggerDownstream({
+        moviepilot: true,
+        jellyfin: true,
+        use_landing_paths: true,
+      });
       const parts: string[] = [];
       if (res.moviepilot) {
-        parts.push(res.moviepilot.ok ? '已触发 MoviePilot STRM 同步' : `MP 失败：${res.moviepilot.error}`);
+        if (res.moviepilot.ok) {
+          const dirCount = res.moviepilot.paths?.length ?? 0;
+          parts.push(
+            res.moviepilot.mode === 'by_path' && dirCount > 0
+              ? `已按 ${dirCount} 个 115 目录精准生成 STRM`
+              : '已触发 MoviePilot STRM 同步',
+          );
+        } else {
+          parts.push(`MP 失败：${res.moviepilot.error}`);
+        }
       }
-      if (res.jellyfin) {
-        parts.push(res.jellyfin.ok ? '已触发 Jellyfin 扫库' : `Jellyfin 失败：${res.jellyfin.error}`);
+      if (res.jellyfin_scheduled_sec && res.jellyfin_scheduled_sec > 0) {
+        parts.push(`${res.jellyfin_scheduled_sec} 秒后自动扫 Jellyfin 并复核`);
+      } else if (res.jellyfin) {
+        parts.push(res.jellyfin.ok ? '已触发 Jellyfin 扫库，约 20 秒后自动复核' : `Jellyfin 失败：${res.jellyfin.error}`);
       }
       if (res.ok) toast.success(parts.join('，') || '已触发刷新');
       else toast.error(parts.join('；') || '刷新触发失败');
@@ -60,10 +102,11 @@ export function PipelineAlertStrip({ dashboard }: { dashboard: IDashboard | null
     setVerifying(true);
     try {
       const res = await subscriptionApi.verifyLanding();
+      const absentNote = res.absent_in_storage ? `（自动清理 ${res.absent_in_storage} 条 115 已删除旧记录）` : '';
       if (res.missing.length === 0) {
-        toast.success('重新核验通过：近期入库均已在 Jellyfin 中可见');
+        toast.success(`核验通过：115 现存近期入库均已在 Jellyfin 中可见${absentNote}`);
       } else {
-        toast.warning(`仍有 ${res.missing.length} 项未在 Jellyfin 中出现`);
+        toast.warning(`仍有 ${res.missing.length} 项在 115 存在但 Jellyfin 未见${absentNote}`);
       }
       void refreshDashboard();
     } catch (err) {
@@ -73,36 +116,94 @@ export function PipelineAlertStrip({ dashboard }: { dashboard: IDashboard | null
     }
   };
 
+  const dismissOne = async (item: ILandingAlert) => {
+    const ids = item.task_ids?.length ? item.task_ids : [item.task_id];
+    setDismissingKey(item.task_id);
+    try {
+      await subscriptionApi.dismissLanding(ids);
+      toast.success(`已忽略「${item.title}」的落地提醒`);
+      void refreshDashboard();
+    } catch (err) {
+      toast.error(errorMessage(err, '忽略失败'));
+    } finally {
+      setDismissingKey(null);
+    }
+  };
+
+  const dismissAll = async () => {
+    setDismissingKey('__all__');
+    try {
+      await subscriptionApi.dismissLanding();
+      toast.success('已清除全部 Jellyfin 落地提醒');
+      setExpanded(false);
+      void refreshDashboard();
+    } catch (err) {
+      toast.error(errorMessage(err, '清除失败'));
+    } finally {
+      setDismissingKey(null);
+    }
+  };
+
+  const compactParts: string[] = [];
+  if (stuckTotal > 0) {
+    compactParts.push(`${stuckTotal} 条待人工${stuck?.magnet_stalled ? `（${stuck.magnet_stalled} 僵死）` : ''}`);
+  }
+  if (landing.length > 0) {
+    compactParts.push(`${landing.length} 项 Jellyfin 未见`);
+  }
+
   return (
-    <div className="mx-auto w-full max-w-[1440px] px-4 pt-3 sm:px-6 lg:px-8">
+    <div
+      ref={rootRef}
+      className={cn(
+        'relative z-30 shrink-0 w-full',
+        compact
+          ? 'border-b border-destructive/25 bg-destructive/10 px-3 py-1.5 sm:px-5'
+          : 'mx-auto max-w-[1440px] px-4 pt-2.5 sm:px-6 lg:px-8',
+      )}
+    >
       <div
         role="alert"
-        className="rounded-lg border border-destructive/35 bg-destructive/10 px-3.5 py-2.5 text-xs text-foreground shadow-sm"
+        className={cn(
+          'flex items-center justify-between gap-2 text-xs text-foreground',
+          compact
+            ? ''
+            : 'rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 shadow-sm',
+        )}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+        {/* 左侧摘要：手机端强制单行紧凑，桌面端展示完整文案 */}
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        >
+          {stuckTotal > 0 ? (
+            <AlertTriangle className="size-3.5 shrink-0 text-destructive-ink" />
+          ) : (
+            <ShieldAlert className="size-3.5 shrink-0 text-destructive-ink" />
+          )}
+          <span className="truncate font-semibold text-destructive-ink md:hidden">
+            {compactParts.join(' · ')}
+          </span>
+          <span className="hidden min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 md:flex">
             {stuckTotal > 0 ? (
-              <span className="inline-flex items-center gap-1.5 font-semibold text-destructive-ink">
-                <AlertTriangle className="size-3.5 shrink-0" />
-                <span>
-                  {stuckTotal} 条任务卡在待人工
-                  {stuck?.magnet_stalled ? `（含 ${stuck.magnet_stalled} 条磁力僵死）` : ''}
-                  {stuck?.oldest_min ? ` · 最久已卡 ${formatMins(stuck.oldest_min)}` : ''}
-                </span>
+              <span className="font-semibold text-destructive-ink">
+                {stuckTotal} 条任务卡在待人工
+                {stuck?.magnet_stalled ? `（含 ${stuck.magnet_stalled} 条磁力僵死）` : ''}
+                {stuck?.oldest_min ? ` · 最久已卡 ${formatMins(stuck.oldest_min)}` : ''}
               </span>
             ) : null}
-
             {landing.length > 0 ? (
-              <span className="inline-flex items-center gap-1.5 font-semibold text-destructive-ink">
-                <ShieldAlert className="size-3.5 shrink-0" />
-                <span>
-                  {landing.length} 项 115 已入库但 Jellyfin 未见（最久 {formatMins(landing[0].elapsed_min)}）
-                </span>
+              <span className="font-semibold text-destructive-ink">
+                {landing.length} 项 115 现存但 Jellyfin 未见（最久 {formatMins(landing[0].elapsed_min)}）
               </span>
             ) : null}
-          </div>
+          </span>
+        </button>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+        {/* 右侧操作：桌面端直出高频按钮，手机端收进单键「查看」 */}
+        <div className="flex shrink-0 items-center gap-1.5">
+          <div className="hidden items-center gap-1.5 md:flex">
             {stuckTotal > 0 ? (
               <Link
                 to="/tasks?state=need_manual"
@@ -137,32 +238,94 @@ export function PipelineAlertStrip({ dashboard }: { dashboard: IDashboard | null
                 </Button>
               </>
             ) : null}
-            <button
-              type="button"
-              onClick={() => setExpanded((v) => !v)}
-              className="press inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-            >
-              {expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
-              <span>{expanded ? '收起' : '明细'}</span>
-            </button>
           </div>
-        </div>
 
-        {expanded ? (
-          <div className="mt-2.5 grid gap-2.5 border-t border-destructive/20 pt-2.5 md:grid-cols-2">
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            aria-expanded={expanded}
+            className="press inline-flex h-7 items-center gap-1 rounded-md border border-destructive/30 bg-card/75 px-2 text-xs font-medium text-destructive-ink hover:bg-destructive/15 md:border-transparent md:bg-transparent md:text-muted-foreground md:hover:bg-accent/60 md:hover:text-foreground"
+          >
+            <span>{expanded ? '收起' : '查看'}</span>
+            {expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+          </button>
+        </div>
+      </div>
+
+      {/* 浮层展开面板：不推挤审片滑卡与桌面检片台 */}
+      {expanded ? (
+        <div
+          className={cn(
+            'absolute left-3 right-3 top-full z-40 mt-1.5 max-h-[65dvh] overflow-y-auto rounded-xl border border-destructive/35 bg-popover/98 p-3.5 text-xs shadow-overlay backdrop-blur-md',
+            compact ? 'sm:left-5 sm:right-5' : 'sm:left-6 sm:right-6 lg:left-8 lg:right-8',
+          )}
+        >
+          {/* 移动端操作按钮行 + 全部忽略 */}
+          <div className="mb-3 flex flex-wrap items-center gap-2 border-b border-border/70 pb-2.5">
+            {stuckTotal > 0 ? (
+              <Link
+                to="/tasks?state=need_manual"
+                onClick={() => setExpanded(false)}
+                className="press inline-flex h-7 items-center rounded-md border border-destructive/40 bg-card px-2.5 text-xs font-medium text-destructive-ink hover:bg-destructive/15 md:hidden"
+              >
+                去处理待人工
+              </Link>
+            ) : null}
+            {landing.length > 0 ? (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 border-destructive/40 bg-card px-2.5 text-xs text-destructive-ink hover:bg-destructive/15 md:hidden"
+                  disabled={triggering}
+                  onClick={() => void triggerSync()}
+                >
+                  {triggering ? <Loader2 className="size-3 animate-spin" /> : <RefreshCw className="size-3" />}
+                  一键刷新 MP + Jellyfin
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground md:hidden"
+                  disabled={verifying}
+                  onClick={() => void reverify()}
+                >
+                  {verifying ? <Loader2 className="size-3 animate-spin" /> : null}
+                  重新核验
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="ml-auto h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  disabled={dismissingKey === '__all__'}
+                  onClick={() => void dismissAll()}
+                >
+                  {dismissingKey === '__all__' ? <Loader2 className="size-3 animate-spin" /> : <CheckCheck className="size-3.5" />}
+                  全部忽略
+                </Button>
+              </>
+            ) : (
+              <span className="text-[11px] text-muted-foreground">以下任务卡在待人工状态，点击「去处理待人工」统一清理或重跑</span>
+            )}
+          </div>
+
+          <div className="grid gap-3 md:grid-cols-2">
             {stuckTotal > 0 && stuck?.items?.length ? (
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <div className="text-[11px] font-semibold text-muted-foreground">待人工 / 卡住任务</div>
-                {stuck.items.slice(0, 6).map((it) => (
-                  <div key={it.task_id} className="flex items-center justify-between gap-2 rounded bg-card/70 px-2.5 py-1.5">
-                    <div className="min-w-0 truncate">
-                      <span className="font-medium text-foreground">{it.title}</span>
+                {stuck.items.slice(0, 8).map((it) => (
+                  <div key={it.task_id} className="flex items-center justify-between gap-2 rounded-lg bg-secondary/60 px-2.5 py-1.5">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate font-medium text-foreground">{it.title}</span>
                       {it.episodes.length ? (
-                        <span className="ml-1.5 font-mono text-[11px] text-muted-foreground">
+                        <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
                           {it.season ? `S${String(it.season).padStart(2, '0')} ` : ''}{compactEpisodes(it.episodes)}
                         </span>
                       ) : null}
-                      <span className="ml-1.5 rounded bg-destructive/15 px-1 py-0.5 text-[10px] font-medium text-destructive-ink">
+                      <span className="shrink-0 whitespace-nowrap rounded bg-destructive/15 px-1.5 py-0.5 text-[10px] font-medium text-destructive-ink">
                         {STUCK_KIND_LABEL[it.kind] ?? '待人工'}
                       </span>
                     </div>
@@ -173,10 +336,12 @@ export function PipelineAlertStrip({ dashboard }: { dashboard: IDashboard | null
             ) : null}
 
             {landing.length > 0 ? (
-              <div className="space-y-1">
-                <div className="text-[11px] font-semibold text-muted-foreground">115 已入库但 Jellyfin 未见（按 TMDB ID 精准核验）</div>
-                {landing.slice(0, 6).map((item) => (
-                  <div key={item.task_id} className="flex items-center justify-between gap-2 rounded bg-card/70 px-2.5 py-1.5">
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold text-muted-foreground">
+                  115 现存但 Jellyfin 未见（按 115 目录 + TMDB ID 精准核验）
+                </div>
+                {landing.slice(0, 10).map((item) => (
+                  <div key={item.task_id} className="flex items-center justify-between gap-2 rounded-lg bg-secondary/60 px-2.5 py-1.5">
                     <div className="min-w-0 truncate">
                       <span className="font-medium text-foreground">{item.title}</span>
                       {item.media_type === 'tv' && item.missing_episodes.length ? (
@@ -184,17 +349,29 @@ export function PipelineAlertStrip({ dashboard }: { dashboard: IDashboard | null
                           {item.season ? `S${String(item.season).padStart(2, '0')} ` : ''}缺 {compactEpisodes(item.missing_episodes)}
                         </span>
                       ) : (
-                        <span className="ml-1.5 font-mono text-[11px] text-destructive-ink">电影未扫入</span>
+                        <span className="ml-1.5 font-mono text-[11px] text-destructive-ink">未扫入</span>
                       )}
                     </div>
-                    <span className="shrink-0 font-mono text-[11px] text-faint">已过 {formatMins(item.elapsed_min)}</span>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span className="font-mono text-[11px] text-faint">已过 {formatMins(item.elapsed_min)}</span>
+                      <button
+                        type="button"
+                        title="忽略此条落地提醒"
+                        aria-label={`忽略 ${item.title}`}
+                        disabled={dismissingKey === item.task_id}
+                        onClick={() => void dismissOne(item)}
+                        className="press grid size-5 place-items-center rounded text-faint hover:bg-accent hover:text-foreground"
+                      >
+                        {dismissingKey === item.task_id ? <Loader2 className="size-3 animate-spin" /> : <X className="size-3" />}
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
             ) : null}
           </div>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
     </div>
   );
 }

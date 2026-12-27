@@ -453,16 +453,28 @@ class FollowMixin(ServiceBase):
         moviepilot: bool = True,
         jellyfin: bool = True,
         delay_jellyfin_sec: int | None = None,
+        use_landing_paths: bool = False,
     ) -> dict[str, Any]:
         from .. import downstream
 
         cfg = self.get_config()
+        paths: list[str] | None = None
+        if use_landing_paths:
+            landing = media_server.get_landing_state(self.store)
+            collected: list[str] = []
+            for item in landing.get("missing") or []:
+                for p in item.get("pan_dirs") or []:
+                    if p and p not in collected:
+                        collected.append(p)
+            if collected:
+                paths = collected[:30]
         return await downstream.trigger_now(
             self.store,
             cfg,
             moviepilot=moviepilot,
             jellyfin=jellyfin,
             delay_jellyfin_sec=delay_jellyfin_sec,
+            paths=paths,
         )
 
     async def test_moviepilot_sync(
@@ -484,9 +496,23 @@ class FollowMixin(ServiceBase):
             use_proxy=use_proxy,
         )
 
+    def _resolve_landing_drive(self, ctx: Any) -> Any:
+        try:
+            storage = self.pipeline.services.storage_for(ctx)
+            return storage.library() if hasattr(storage, "library") else None
+        except Exception:  # noqa: BLE001
+            return None
+
     async def verify_jellyfin_landing(self) -> dict[str, Any]:
         cfg = self.get_config()
-        return await media_server.verify_landing_with_store(cfg, self.store)
+        return await media_server.verify_landing_with_store(
+            cfg,
+            self.store,
+            drive_resolver=self._resolve_landing_drive,
+        )
+
+    def dismiss_landing_alerts(self, task_ids: list[str] | None = None) -> dict[str, Any]:
+        return media_server.dismiss_landing_alerts(self.store, task_ids)
 
     async def _remember_genres(self, item: dict[str, Any]) -> None:
         """还没有这部剧的入库任务时，从 TMDB 记下它的题材，订阅列表据此显示类型（动漫、综艺……）。"""

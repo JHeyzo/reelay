@@ -74,12 +74,14 @@ export interface IDashboard {
 
 export interface ILandingAlert {
   task_id: string;
+  task_ids?: string[];
   title: string;
   tmdbid: number;
   media_type: 'tv' | 'movie';
   season: number | null;
   missing_episodes: number[];
   missing_pairs?: number[][];
+  pan_dirs?: string[];
   saved_at: number;
   elapsed_min: number;
 }
@@ -97,6 +99,7 @@ export interface IStuckManualItem {
 export interface IStuckManualSummary {
   total: number;
   magnet_stalled: number;
+  magnet_waiting?: number;
   organize_conflicts: number;
   oldest_min: number;
   items: IStuckManualItem[];
@@ -104,6 +107,8 @@ export interface IStuckManualSummary {
 
 export interface IDownstreamStepResult {
   ok: boolean;
+  mode?: string;
+  paths?: string[];
   status_code?: number;
   elapsed_ms?: number;
   error?: string;

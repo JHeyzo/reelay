@@ -362,13 +362,21 @@ export const Layout = () => {
   }, [submitOpen, saveDirs.length]);
 
   const versionTag = status.version ? `v${status.version.replace(/^v/, '')}` : '';
+  const isDashboard = pathname === '/' || pathname === '/dashboard';
 
   return (
-    <div className="flex min-h-screen flex-col text-foreground">
+    <div
+      className={cn(
+        'flex flex-col text-foreground',
+        isDashboard
+          ? 'h-[100dvh] overflow-hidden pb-[calc(4.65rem+env(safe-area-inset-bottom))] lg:pb-0'
+          : 'min-h-screen',
+      )}
+    >
       <AppBackdrop path={status.backdrop} />
 
       {/* 桌面顶部导航栏：极简 3 主入口（审片 / 影库 / 设置） */}
-      <header className="glass-page glass-blur sticky top-0 z-30 hidden h-14 items-center justify-between gap-4 border-b border-border px-6 lg:flex">
+      <header className="glass-page glass-blur sticky top-0 z-30 hidden h-14 shrink-0 items-center justify-between gap-4 border-b border-border px-6 lg:flex">
         <div className="flex shrink-0 items-center gap-2.5">
           <NavLink to="/dashboard" className="flex items-center gap-2.5 outline-none">
             <BrandMark className="size-[26px]" />
@@ -446,7 +454,7 @@ export const Layout = () => {
       </header>
 
       {/* 移动端极简顶栏（无汉堡抽屉，聚焦高频动作） */}
-      <header className="glass-page glass-blur sticky top-0 z-30 flex h-[calc(3.25rem+env(safe-area-inset-top))] items-center justify-between border-b border-border/70 px-4 pt-[env(safe-area-inset-top)] lg:hidden">
+      <header className="glass-page glass-blur sticky top-0 z-30 flex h-[calc(3.25rem+env(safe-area-inset-top))] shrink-0 items-center justify-between border-b border-border/70 px-4 pt-[env(safe-area-inset-top)] lg:hidden">
         <NavLink to="/dashboard" className="flex items-center gap-2">
           <BrandMark className="size-6" />
           <span className="font-serif text-[15px] font-bold tracking-[0.06em] text-foreground">REELAY</span>
@@ -479,8 +487,8 @@ export const Layout = () => {
         </div>
       </header>
 
-      <main className="min-w-0 flex-1">
-        <PipelineAlertStrip dashboard={status.dashboard} />
+      <main className={cn('min-w-0 flex-1', isDashboard && 'flex min-h-0 flex-col')}>
+        <PipelineAlertStrip dashboard={status.dashboard} compact={isDashboard} />
         <ErrorBoundary FallbackComponent={ErrorFallback} resetKeys={[pathname]}>
           <Suspense fallback={null}><Outlet context={update} /></Suspense>
         </ErrorBoundary>

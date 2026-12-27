@@ -1097,6 +1097,193 @@ class DownstreamHttpAndOverviewTests(unittest.TestCase):
             finally:
                 svc.store.close()
 
+    def test_landing_verify_filters_deleted_115_files_aggregates_and_refreshes_by_path(self) -> None:
+        class _FakeVerifyDrive:
+            def __init__(self) -> None:
+                self.dirs: dict[int, list[dict]] = {
+                    100: [{"id": 101, "name": "心诉 (2026)", "is_dir": True}],
+                    101: [{"id": 102, "name": "Season 01", "is_dir": True}],
+                    102: [
+                        # E01 已从 115 删除，只剩 E12、E13、E14
+                        {"id": 502, "name": "心诉 - S01E12.mkv", "is_dir": False},
+                        {"id": 503, "name": "心诉 - S01E13.mkv", "is_dir": False},
+                        {"id": 504, "name": "心诉 - S01E14.mkv", "is_dir": False},
+                    ],
+                    200: [],  # 电影目录已被清空
+                }
+
+            def iterdir(self, cid: int) -> list[dict]:
+                if int(cid) not in self.dirs:
+                    raise FileNotFoundError(cid)
+                return list(self.dirs[int(cid)])
+
+            def get_attr(self, fid: int) -> dict:
+                if int(fid) == 9999:
+                    raise FileNotFoundError(fid)
+                return {"id": int(fid), "name": "alive.mkv"}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.yaml"
+            cfg_path.write_text(
+                "save_dirs:\n  默认: '0'\n  剧集: '100'\n  电影: '200'\n"
+                "media_server:\n  enabled: true\n  type: jellyfin\n  base_url: http://192.168.1.10:8096\n  user_id: u1\n"
+                "downstream:\n  moviepilot_enabled: true\n  moviepilot_base_url: http://192.168.1.10:3000\n"
+                "  verify_landing_enabled: true\n  verify_grace_min: 30\n",
+                encoding="utf-8",
+            )
+            svc = open_service(Path(tmp))
+            try:
+                now = time.time()
+                old_ts = now - 7200
+                svc.store.state_set("kernel", "save_dir_paths", {
+                    "剧集": {"cid": "100", "path": "/Media/TV"},
+                    "电影": {"cid": "200", "path": "/Media/Movies"},
+                })
+
+                def save_done(msg_id: str, *, media_type: str, title: str, tmdbid: int,
+                              alias: str, cid: str, season: int | None = None, eps: list[int] | None = None,
+                              plan: list[dict] | None = None, landed: list[dict] | None = None) -> PipelineContext:
+                    ctx = PipelineContext(raw=RawMessage(source="tg", msg_id=msg_id, text="t"))
+                    ctx.state = TaskState.DONE
+                    ctx.save_dir_alias = alias
+                    ctx.save_dir_cid = cid
+                    ctx.parsed = ParsedResource(
+                        is_media=True, media_type=media_type, title=title,
+                        season=season, episodes=eps or [], raw_fields={"tmdbid": tmdbid},
+                    )
+                    ctx.meta["tmdb"] = {"matched": True, "tmdbid": tmdbid}
+                    if plan is not None:
+                        ctx.ns("organize").update({"base_cid": cid, "plan": plan})
+                    if landed is not None:
+                        ctx.ns("storage")["landed"] = landed
+                    svc.store.save_task(ctx)
+                    with svc.store._lock, svc.store._conn:
+                        svc.store._conn.execute("UPDATE tasks SET updated_at=? WHERE task_id=?", (old_ts, ctx.task_id))
+                    return ctx
+
+                # E01（115 已删）、E12（115 还在、JF 未见）、E13（JF 已有）、E14（115 还在、JF 未见）
+                save_done(
+                    "xs-1", media_type="tv", title="心诉", tmdbid=280001, alias="剧集", cid="100", season=1, eps=[1],
+                    plan=[{"src_id": 501, "target_dir": "心诉 (2026)/Season 01", "target_name": "心诉 - S01E01.mkv"}],
+                )
+                save_done(
+                    "xs-12", media_type="tv", title="心诉", tmdbid=280001, alias="剧集", cid="100", season=1, eps=[12],
+                    plan=[{"src_id": 502, "target_dir": "心诉 (2026)/Season 01", "target_name": "心诉 - S01E12.mkv"}],
+                )
+                save_done(
+                    "xs-13", media_type="tv", title="心诉", tmdbid=280001, alias="剧集", cid="100", season=1, eps=[13],
+                    plan=[{"src_id": 503, "target_dir": "心诉 (2026)/Season 01", "target_name": "心诉 - S01E13.mkv"}],
+                )
+                save_done(
+                    "xs-14", media_type="tv", title="心诉", tmdbid=280001, alias="剧集", cid="100", season=1, eps=[14],
+                    plan=[{"src_id": 504, "target_dir": "心诉 (2026)/Season 01", "target_name": "心诉 - S01E14.mkv"}],
+                )
+                # 电影已从 115 删除 -> 应自动消警不报缺
+                save_done(
+                    "mv-del", media_type="movie", title="已删电影", tmdbid=280002, alias="电影", cid="200",
+                    plan=[{"src_id": 601, "target_dir": "已删电影 (2025)", "target_name": "已删电影.mkv"}],
+                )
+                # 未整理电影文件 ID 9999 已从 115 删除 -> get_attr FileNotFoundError 自动消警
+                save_done(
+                    "mv-unorg", media_type="movie", title="未整理旧片", tmdbid=280003, alias="电影", cid="200",
+                    landed=[{"id": 9999, "name": "old.mkv"}],
+                )
+
+                async def fake_jf(url: str, **kwargs):
+                    if url.endswith("/Items"):
+                        inc = (kwargs.get("params") or {}).get("IncludeItemTypes")
+                        if inc == "Series":
+                            return {"Items": [{"Id": "ser-xs", "Name": "心诉", "ProviderIds": {"Tmdb": "280001"}}]}
+                        return {"Items": []}
+                    if "/Shows/ser-xs/Episodes" in url:
+                        return {"Items": [{"ParentIndexNumber": 1, "IndexNumber": 13}]}
+                    return {"Items": []}
+
+                fake_drive = _FakeVerifyDrive()
+                cfg = svc.get_config()
+                with mock.patch.object(media_server, "_get_json", side_effect=fake_jf):
+                    res = asyncio.run(media_server.verify_landing_with_store(
+                        cfg, svc.store, api_key="k1", now=now, drive_resolver=lambda _ctx: fake_drive
+                    ))
+                self.assertEqual(res["verified"], 1)  # E13
+                self.assertEqual(res["absent_in_storage"], 3)  # E01 + 两部已删电影
+                # E12 与 E14 聚合成 1 条告警，并携带精确 115 目录
+                self.assertEqual(len(res["missing"]), 1)
+                alert = res["missing"][0]
+                self.assertEqual(alert["title"], "心诉")
+                self.assertEqual(alert["missing_episodes"], [12, 14])
+                self.assertEqual(len(alert["task_ids"]), 2)
+                self.assertEqual(alert["pan_dirs"], ["/Media/TV/心诉 (2026)/Season 01"])
+
+                # 一键刷新 use_landing_paths=True：直接按精确目录调 by_path，安排 15s 后扫 Jellyfin，扫库后再安排 20s 后复核
+                bp_paths: list[list[str]] = []
+
+                async def fake_bp(c, paths, **kwargs):
+                    bp_paths.append(list(paths))
+                    return {"ok": True, "mode": "by_path", "status_code": 200, "elapsed_ms": 10, "paths": list(paths)}
+
+                async def fake_jf_refresh(c, **kwargs):
+                    return {"ok": True, "status_code": 204, "elapsed_ms": 5}
+
+                sec_vals = {"moviepilot_api_token": "mp-t", "media_server_api_key": "jf-k"}
+                with (
+                    mock.patch.object(secret_store, "get", side_effect=lambda k: sec_vals.get(k)),
+                    mock.patch.object(downstream, "trigger_moviepilot_by_path", side_effect=fake_bp),
+                    mock.patch.object(media_server, "trigger_library_refresh", side_effect=fake_jf_refresh),
+                ):
+                    trig = asyncio.run(svc.trigger_downstream_sync(moviepilot=True, jellyfin=True, use_landing_paths=True))
+                    self.assertTrue(trig["ok"])
+                    self.assertEqual(bp_paths, [["/Media/TV/心诉 (2026)/Season 01"]])
+                    self.assertEqual(trig["jellyfin_scheduled_sec"], 15)
+
+                    jf_due = svc.store.state_get(downstream.STATE_PLUGIN, downstream.JELLYFIN_DUE_KEY)
+                    t_jf = float(jf_due["due_at"]) + 1.0
+                    r_jf = asyncio.run(downstream.tick(svc.store, cfg, now=t_jf))
+                    self.assertTrue(r_jf["jellyfin"])
+                    self.assertFalse(r_jf["verify_due"])
+
+                    r_ver = asyncio.run(downstream.tick(svc.store, cfg, now=t_jf + downstream.POST_REFRESH_VERIFY_DELAY_SEC + 1.0))
+                    self.assertTrue(r_ver["verify_due"])
+
+                # 单条/全部手动忽略落地告警
+                dis = svc.dismiss_landing_alerts(alert["task_ids"])
+                self.assertEqual(dis["dismissed"], 2)
+                self.assertEqual(dis["remaining"], 0)
+                self.assertEqual(media_server.get_landing_state(svc.store)["missing"], [])
+
+                # 电影在 115 仍存在但 Jellyfin 未见 -> 保留告警；测试 dismiss_landing_alerts(None) 全部清除
+                fake_drive.dirs[200] = [{"id": 201, "name": "仍在盘电影 (2026)", "is_dir": True}]
+                fake_drive.dirs[201] = [{"id": 602, "name": "仍在盘电影.mkv", "is_dir": False}]
+                save_done(
+                    "mv-keep", media_type="movie", title="仍在盘电影", tmdbid=280004, alias="电影", cid="200",
+                    plan=[{"src_id": 602, "target_dir": "仍在盘电影 (2026)", "target_name": "仍在盘电影.mkv"}],
+                )
+                with mock.patch.object(media_server, "_get_json", side_effect=fake_jf):
+                    res2 = asyncio.run(media_server.verify_landing_with_store(
+                        cfg, svc.store, api_key="k1", now=now, drive_resolver=lambda _ctx: fake_drive
+                    ))
+                self.assertEqual(len(res2["missing"]), 1)
+                self.assertEqual(res2["missing"][0]["title"], "仍在盘电影")
+                dis_all = svc.dismiss_landing_alerts(None)
+                self.assertEqual(dis_all["dismissed"], 1)
+                self.assertEqual(dis_all["remaining"], 0)
+
+                # 刚提交 2 分钟正在正常下载的 magnet_waiting 不应进入 stuck_manual 红色告警
+                c_wait = PipelineContext(raw=RawMessage(source="yysub", msg_id="mw-1", text="t"))
+                c_wait.state = TaskState.NEED_MANUAL
+                c_wait.parsed = ParsedResource(is_media=True, media_type="tv", title="正常下载中", season=1, episodes=[5])
+                c_wait.ns("storage").update({
+                    "phase": "receiving",
+                    "manifest": {"cloud_kind": "magnet"},
+                    "auto_recheck": {"since": now - 120},
+                })
+                svc.store.save_task(c_wait)
+                dash = svc.dashboard()
+                self.assertEqual(dash["stuck_manual"]["total"], 0)
+                self.assertEqual(dash["stuck_manual"]["magnet_waiting"], 1)
+            finally:
+                svc.store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -121,7 +121,7 @@ export interface IBackfillRunResp {
 
 export interface IDownstreamTriggerResp {
   ok: boolean;
-  moviepilot: { ok: boolean; status_code?: number; elapsed_ms?: number; error?: string } | null;
+  moviepilot: { ok: boolean; mode?: string; paths?: string[]; status_code?: number; elapsed_ms?: number; error?: string } | null;
   jellyfin: { ok: boolean; status_code?: number; elapsed_ms?: number; error?: string } | null;
   jellyfin_scheduled_sec: number | null;
 }
@@ -129,13 +129,16 @@ export interface IDownstreamTriggerResp {
 export interface IVerifyLandingResp {
   checked: number;
   verified: number;
+  absent_in_storage?: number;
   missing: Array<{
     task_id: string;
+    task_ids?: string[];
     title: string;
     tmdbid: number;
     media_type: 'tv' | 'movie';
     season: number | null;
     missing_episodes: number[];
+    pan_dirs?: string[];
     elapsed_min: number;
   }>;
   checked_at: number;
@@ -189,11 +192,13 @@ export const subscriptionApi = {
   syncWatched: () => post<ISyncWatchedResp>('subscriptions/sync-watched', {}),
   testMediaServer: (body: { base_url?: string; api_key?: string; use_proxy?: boolean; type?: string }) =>
     post<IMediaServerTestResp>('media-server/test', body),
-  triggerDownstream: (body: { moviepilot?: boolean; jellyfin?: boolean; delay_jellyfin_sec?: number } = {}) =>
+  triggerDownstream: (body: { moviepilot?: boolean; jellyfin?: boolean; delay_jellyfin_sec?: number; use_landing_paths?: boolean } = {}) =>
     post<IDownstreamTriggerResp>('downstream/trigger', body),
   testMoviePilot: (body: { base_url?: string; sync_path?: string; api_token?: string; use_proxy?: boolean }) =>
     post<{ ok: boolean; status_code?: number; elapsed_ms?: number; body?: string }>('downstream/test-moviepilot', body),
   verifyLanding: () => post<IVerifyLandingResp>('media-server/verify-landing', {}),
+  dismissLanding: (taskIds?: string[]) =>
+    post<{ ok: boolean; dismissed: number; remaining: number }>('media-server/landing/dismiss', { task_ids: taskIds ?? null }),
   /** 订阅建议「不用了」：这部剧这一季不再出现在建议里（Telegram 上同样不再提示）。 */
   dismissSuggestion: (item: ShowKey) => post<{ ok: boolean }>('subscriptions/suggestions/dismiss', item),
   ignoredWorks: () => get<{ items: IIgnoredWork[] }>('ignored-works'),

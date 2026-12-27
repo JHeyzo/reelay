@@ -60,6 +60,11 @@ class DownstreamTriggerPayload(BaseModel):
     moviepilot: bool = True
     jellyfin: bool = True
     delay_jellyfin_sec: int | None = None
+    use_landing_paths: bool = False
+
+
+class LandingDismissPayload(BaseModel):
+    task_ids: list[str] | None = None
 
 
 class MoviePilotTestPayload(BaseModel):
@@ -142,6 +147,7 @@ def router(service) -> APIRouter:
             moviepilot=payload.moviepilot,
             jellyfin=payload.jellyfin,
             delay_jellyfin_sec=payload.delay_jellyfin_sec,
+            use_landing_paths=payload.use_landing_paths,
         )
 
     @api.post("/api/downstream/test-moviepilot")
@@ -156,6 +162,10 @@ def router(service) -> APIRouter:
     @api.post("/api/media-server/verify-landing")
     async def verify_landing():
         return await service.verify_jellyfin_landing()
+
+    @api.post("/api/media-server/landing/dismiss")
+    async def dismiss_landing(payload: LandingDismissPayload):
+        return service.dismiss_landing_alerts(payload.task_ids)
 
     @api.post("/api/subscriptions/remove")
     async def remove(payload: SubscriptionPayload):

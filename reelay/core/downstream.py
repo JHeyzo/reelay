@@ -33,10 +33,12 @@ PENDING_KEY = "pending_sync"
 JELLYFIN_DUE_KEY = "jellyfin_due"
 LAST_RUN_KEY = "last_run"
 LAST_FULL_SYNC_KEY = "last_full_sync_at"
+VERIFY_DUE_KEY = "verify_due"
 
 DEFAULT_BY_PATH_ENDPOINT = "/api/v1/plugin/P115StrmHelper/api_strm_sync_create_by_path"
 DEFAULT_FULL_SYNC_ENDPOINT = "/api/v1/plugin/P115StrmHelper/full_sync"
 BY_PATH_JELLYFIN_MAX_DELAY_SEC = 15
+POST_REFRESH_VERIFY_DELAY_SEC = 20
 
 _TICK_LOCK = asyncio.Lock()
 
@@ -501,6 +503,7 @@ async def tick(store: Any, cfg: dict[str, Any], *, now: float | None = None) -> 
                         "下游同步：已触发 Jellyfin/Emby 扫库（HTTP %s，%dms）",
                         jf_res.get("status_code"), jf_res.get("elapsed_ms", 0),
                     )
+                    store.state_set(STATE_PLUGIN, VERIFY_DUE_KEY, now_ts + POST_REFRESH_VERIFY_DELAY_SEC)
                 except Exception as exc:  # noqa: BLE001
                     jf_res = {"ok": False, "error": str(exc)}
                     log.warning("下游同步：触发 Jellyfin/Emby 扫库失败（已忽略）：%s", exc)
@@ -510,7 +513,13 @@ async def tick(store: Any, cfg: dict[str, Any], *, now: float | None = None) -> 
                 })
                 store.state_set(STATE_PLUGIN, LAST_RUN_KEY, last_run)
 
-        return {"ran": ran_mp or ran_jf, "moviepilot": ran_mp, "jellyfin": ran_jf}
+        verify_due_hit = False
+        verify_due = store.state_get(STATE_PLUGIN, VERIFY_DUE_KEY)
+        if isinstance(verify_due, (int, float)) and now_ts >= float(verify_due):
+            store.state_delete(STATE_PLUGIN, VERIFY_DUE_KEY)
+            verify_due_hit = True
+
+        return {"ran": ran_mp or ran_jf, "moviepilot": ran_mp, "jellyfin": ran_jf, "verify_due": verify_due_hit}
 
 
 async def trigger_now(
@@ -569,6 +578,7 @@ async def trigger_now(
             try:
                 jf_res = await media_server.trigger_library_refresh(cfg)
                 out["jellyfin"] = {**jf_res, "at": now_ts}
+                store.state_set(STATE_PLUGIN, VERIFY_DUE_KEY, now_ts + POST_REFRESH_VERIFY_DELAY_SEC)
             except Exception as exc:  # noqa: BLE001
                 out["jellyfin"] = {"ok": False, "error": str(exc), "at": now_ts}
                 out["ok"] = False

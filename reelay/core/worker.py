@@ -465,12 +465,21 @@ class Worker:
         from . import downstream
 
         try:
-            await asyncio.wait_for(
+            res = await asyncio.wait_for(
                 downstream.tick(self.store, self.pipeline.cfg),
                 timeout=MONITOR_STEP_TIMEOUT_SEC,
             )
+            if isinstance(res, dict) and res.get("verify_due"):
+                self._next_landing_verify = 0.0
         except Exception as exc:  # noqa: BLE001 - 下游联动异常绝不影响主链路
             log.warning("下游同步触发异常（已忽略）：%s", exc)
+
+    def _resolve_landing_drive(self, ctx):
+        try:
+            storage = self.pipeline.services.storage_for(ctx)
+            return storage.library() if hasattr(storage, "library") else None
+        except Exception:  # noqa: BLE001
+            return None
 
     async def _maybe_verify_landing(self) -> None:
         ms = self.pipeline.cfg.get("media_server") or {}
@@ -487,11 +496,15 @@ class Worker:
             return
         try:
             res = await asyncio.wait_for(
-                media_server.verify_landing_with_store(self.pipeline.cfg, self.store),
+                media_server.verify_landing_with_store(
+                    self.pipeline.cfg,
+                    self.store,
+                    drive_resolver=self._resolve_landing_drive,
+                ),
                 timeout=MONITOR_STEP_TIMEOUT_SEC,
             )
             if res.get("missing"):
-                log.info("Jellyfin 落地核验：仍有 %d 条已入库任务未在媒体服务器中出现", len(res["missing"]))
+                log.info("Jellyfin 落地核验：仍有 %d 项在 115 存在但未在媒体服务器中出现", len(res["missing"]))
         except Exception as exc:  # noqa: BLE001
             log.warning("Jellyfin 落地核验失败（已忽略）：%s", exc)
 

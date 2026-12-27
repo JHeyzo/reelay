@@ -99,6 +99,7 @@ class OverviewMixin(ServiceBase):
         rows = self.store.list_task_contexts([TaskState.NEED_MANUAL], 50)
         items: list[dict[str, Any]] = []
         magnet_stalled = 0
+        magnet_waiting = 0
         organize_conflicts = 0
         oldest_min = 0
         for row, ctx in rows:
@@ -108,13 +109,15 @@ class OverviewMixin(ServiceBase):
             recheck = storage.get("auto_recheck") or {}
             since = float(recheck.get("since") or row.get("updated_at") or now)
             stuck_min = max(0, int((now - since) // 60))
-            if stuck_min > oldest_min:
-                oldest_min = stuck_min
             is_magnet = manifest.get("cloud_kind") == "magnet"
             if is_magnet:
-                kind = "magnet_stalled" if (recheck.get("notified") or recheck.get("gave_up") or stuck_min >= 30) else "magnet_waiting"
-                if kind == "magnet_stalled":
-                    magnet_stalled += 1
+                is_stalled = bool(recheck.get("notified") or recheck.get("gave_up") or stuck_min >= 30)
+                if not is_stalled:
+                    # 刚提交不久、正在 115 正常离线下载中的磁力不算「卡住」，不触发红色告警条
+                    magnet_waiting += 1
+                    continue
+                kind = "magnet_stalled"
+                magnet_stalled += 1
             elif org.get("pending_conflict"):
                 kind = "organize_conflict"
                 organize_conflicts += 1
@@ -122,6 +125,8 @@ class OverviewMixin(ServiceBase):
                 kind = "manual_selection"
             else:
                 kind = "need_manual"
+            if stuck_min > oldest_min:
+                oldest_min = stuck_min
             p = ctx.parsed
             items.append({
                 "task_id": ctx.task_id,
@@ -136,6 +141,7 @@ class OverviewMixin(ServiceBase):
         return {
             "total": len(items),
             "magnet_stalled": magnet_stalled,
+            "magnet_waiting": magnet_waiting,
             "organize_conflicts": organize_conflicts,
             "oldest_min": oldest_min,
             "items": items[:12],

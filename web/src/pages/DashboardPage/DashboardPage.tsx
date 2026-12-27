@@ -445,7 +445,7 @@ export default function DashboardPage() {
   const topAutoSource = data?.autoSources[0] ?? null;
 
   return (
-    <div className="fixed inset-x-0 top-[calc(3.25rem+env(safe-area-inset-top))] bottom-[calc(4.65rem+env(safe-area-inset-bottom))] flex flex-col overflow-hidden lg:static lg:inset-auto lg:h-[calc(100vh-3.5rem)] lg:min-h-[680px]">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* 系统告警与刷新错误条（仅异常时出现） */}
       {error ? (
         <div className="border-b border-border px-4 py-2 lg:px-7">
