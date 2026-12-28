@@ -26,6 +26,7 @@ import { adviceKey, advicePending, markSubscribed, withoutTasks, type InboxData,
 import { MobileSwipeDeck } from './MobileSwipeDeck';
 import { ReelBar } from './ReelBar';
 import { EmptyScreeningStage, ScreeningStage, type FrameMotion } from './ScreeningStage';
+import { TransferProgressSheet } from './TransferProgressSheet';
 
 interface DeskSnapshot extends InboxData {
   active: ITaskSummary[];
@@ -40,8 +41,8 @@ const DESK_QUEUE_LIMIT = 50;
 const fetchDesk = (): Promise<DeskSnapshot> => Promise.all([
   inboxApi.list('pending_approval', DESK_QUEUE_LIMIT),
   inboxApi.list('need_manual', DESK_QUEUE_LIMIT),
-  taskApi.list({ state: ACTIVE_STATES.join(','), limit: 4 }).catch(() => ({ items: [] as ITaskSummary[] })),
-  taskApi.list({ state: 'done', limit: 5 }).catch(() => ({ items: [] as ITaskSummary[] })),
+  taskApi.list({ state: ACTIVE_STATES.join(','), limit: 20 }).catch(() => ({ items: [] as ITaskSummary[] })),
+  taskApi.list({ state: 'done', limit: 8 }).catch(() => ({ items: [] as ITaskSummary[] })),
   subscriptionApi.list().catch(() => null),
   sourceApi.insights().catch(() => null),
 ]).then(([pending_approval, need_manual, active, done, subs, insights]) => ({
@@ -162,6 +163,7 @@ export default function DashboardPage() {
   const [enablingSource, setEnablingSource] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const [openConflict, setOpenConflict] = useState(false);
+  const [progressOpen, setProgressOpen] = useState(false);
   // 检片台手选保存目录提升到父层：键盘 Enter 与舞台按钮必须用同一份选择，避免 Enter 静默落自动目录。
   const [deskDir, setDeskDir] = useState('');
   const [dirTaskId, setDirTaskId] = useState<string | null>(null);
@@ -201,6 +203,17 @@ export default function DashboardPage() {
   const data = desk.data;
   const pendingItems = useMemo(() => data?.pending_approval.items ?? [], [data]);
   const manualItems = useMemo(() => data?.need_manual.items ?? [], [data]);
+  const activeItems = useMemo(() => data?.active ?? [], [data]);
+  const recentDoneItems = useMemo(() => data?.recent ?? [], [data]);
+  const cloudWaitingItems = useMemo(
+    () => manualItems.filter((i) => Boolean(i.cloud_recheck?.active)),
+    [manualItems],
+  );
+  const inFlightCount = useMemo(() => {
+    const activeIds = new Set(activeItems.map((t) => t.task_id));
+    const waitingExtra = cloudWaitingItems.filter((i) => !activeIds.has(i.task_id)).length;
+    return Math.max(d?.active ?? 0, activeItems.length) + waitingExtra;
+  }, [activeItems, cloudWaitingItems, d?.active]);
   // 未手动切换页签且待确认为空、待人工有条目时，直接落到待人工队列
   const tab: InboxTab = pickedTab ?? (pendingItems.length === 0 && manualItems.length > 0 ? 'need_manual' : 'pending_approval');
 
@@ -337,6 +350,14 @@ export default function DashboardPage() {
           : action === 'approve'
             ? `已加入转存队列「${item.title ?? '资源'}」`
             : ACTION_DONE[action],
+        entersRelay
+          ? {
+              action: {
+                label: '查看进度',
+                onClick: () => setProgressOpen(true),
+              },
+            }
+          : undefined,
       );
     } catch (err) {
       toast.error(errorMessage(err, '操作失败'));
@@ -473,6 +494,8 @@ export default function DashboardPage() {
           tab={tab}
           pendingCount={pendingItems.length}
           manualCount={manualItems.length}
+          inFlightCount={inFlightCount}
+          recentDoneCount={recentDoneItems.length}
           onTabChange={(next) => { setPickedTab(next); setSelectedId(null); setFrameMotion('idle'); }}
           items={queueItems}
           selectedIndex={selectedIndex}
@@ -483,6 +506,7 @@ export default function DashboardPage() {
           busy={currentItem ? busy.has(currentItem.task_id) : false}
           onOpenDetail={(id) => { setOpenConflict(false); setOpenId(id); }}
           onResolveConflict={(id) => { setOpenConflict(true); setOpenId(id); }}
+          onOpenProgress={() => setProgressOpen(true)}
           onAct={(target, action, opts) => void act(target, action, opts)}
           onIgnoreWork={(target) => void ignoreWork(target)}
         />
@@ -654,12 +678,23 @@ export default function DashboardPage() {
       <div className="hidden lg:block">
         <ReelBar
           dashboard={d}
-          active={data?.active ?? []}
-          recent={data?.recent ?? []}
+          active={activeItems}
+          recent={recentDoneItems}
           recentlyQueuedId={recentlyQueuedId}
           onOpenTask={(id) => setOpenId(id)}
+          onOpenProgress={() => setProgressOpen(true)}
         />
       </div>
+
+      <TransferProgressSheet
+        open={progressOpen}
+        onClose={() => setProgressOpen(false)}
+        active={activeItems}
+        cloudWaiting={cloudWaitingItems}
+        recent={recentDoneItems}
+        onOpenTask={(id) => { setOpenConflict(false); setOpenId(id); }}
+        onRefresh={refresh}
+      />
 
       <TaskDetailSheet
         taskId={openId}

@@ -85,12 +85,19 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
     """
     hints = hints or {}
     episodic = is_episodic(parsed, tmdb_ns)
-    videos = [x for x in video_items if not is_extra(x.get('name', ''))]
-    if not videos and not episodic:
-        # 原盘、合集的文件名常列出附带内容（如「花絮中字」）：分享里总有正片，按文件名全像花絮时改按大小判断
-        videos = [x for x in video_items if type(x.get('size')) is int and x['size'] >= MOVIE_MIN_SIZE]
-    if not videos:
-        raise NeedsManual('分享内未找到正片视频文件')
+    raw_keep = hints.get('keep_files') if hints.get('user_selected') and isinstance(hints.get('keep_files'), list) else None
+    if raw_keep:
+        keep_set = {str(n).strip() for n in raw_keep if str(n or '').strip()}
+        videos = [x for x in video_items if x.get('name', '') in keep_set]
+        if not videos:
+            raise NeedsManual('所选保留文件在当前目录中不存在')
+    else:
+        videos = [x for x in video_items if not is_extra(x.get('name', ''))]
+        if not videos and not episodic:
+            # 原盘、合集的文件名常列出附带内容（如「花絮中字」）：分享里总有正片，按文件名全像花絮时改按大小判断
+            videos = [x for x in video_items if type(x.get('size')) is int and x['size'] >= MOVIE_MIN_SIZE]
+        if not videos:
+            raise NeedsManual('分享内未找到正片视频文件')
     names = {x.get('name', '') for x in videos}
     for name in [*hints.get('episodes', {}), *hints.get('drop', []), *filter(None, [hints.get('movie_file')])]:
         if name not in names:

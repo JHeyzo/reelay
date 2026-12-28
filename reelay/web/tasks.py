@@ -136,7 +136,12 @@ def router(service) -> APIRouter:
 
     @api.post("/api/tasks/{task_id}/select-file")
     async def select_file(task_id: str, payload: dict[str, Any]):
-        await service.select_task_file(task_id, str(payload.get("movie_file") or ""))
+        keep_files = payload.get("keep_files") if isinstance(payload.get("keep_files"), list) else None
+        await service.select_task_file(
+            task_id,
+            str(payload.get("movie_file") or ""),
+            keep_files=keep_files,
+        )
         return {"ok": True}
 
     @api.post("/api/tasks/{task_id}/split-preview")

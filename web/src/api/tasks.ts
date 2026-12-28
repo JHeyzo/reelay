@@ -74,6 +74,9 @@ export const taskApi = {
   /** 在电影多正片候选中选定保留的文件并立即触发核验整理入库。 */
   selectFile: (taskId: string, movieFile: string) =>
     post<{ ok: boolean }>(`tasks/${taskId}/select-file`, { movie_file: movieFile }),
+  /** 在剧集多文件候选中选定要保留入库的多个文件并立即触发核验整理入库。 */
+  selectFiles: (taskId: string, keepFiles: string[]) =>
+    post<{ ok: boolean }>(`tasks/${taskId}/select-file`, { keep_files: keepFiles }),
   /** 扫描合集暂存目录并批量匹配 TMDB 电影信息，返回拆分预览列表。 */
   splitPreview: (
     taskId: string,

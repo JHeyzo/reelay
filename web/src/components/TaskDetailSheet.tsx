@@ -1,5 +1,5 @@
 import {
-  AlertTriangle, Ban, BellPlus, Check, ChevronDown, CircleAlert, Clock, Copy, FolderTree, Layers, Loader2, Pencil, RefreshCw, RotateCcw, Search, ShieldCheck, Star, Trash2, X,
+  AlertTriangle, Ban, BellPlus, Check, CheckSquare, ChevronDown, CircleAlert, Clock, Copy, FolderTree, Layers, Loader2, Pencil, RefreshCw, RotateCcw, Search, ShieldCheck, Square, Star, Trash2, X,
 } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
@@ -34,6 +34,37 @@ import type { IOrganizeConflict, IParsedResource, ITaskDetail, ITransferPartial,
 import { cn, copyText, errorMessage } from '@/lib/utils';
 
 const MEDIA_TYPES = Object.entries(MEDIA_TYPE_LABELS).map(([value, label]) => ({ value, label }));
+
+const EXTRA_HINT_RE = /(?:^|[^a-z])(?:sample|trailer|teaser|featurette|preview|extras?|quick[ ._-]?view|recap|reaction|highlight)(?![a-z])|预告|花絮|片花|样片|彩蛋|特辑|幕后|速看|抢先看|先导片?|纯享|陪看|精编|看点|超前营业|衍生/i;
+const EP_HINT_RE = /(?:S(\d{1,2})[ ._-]*EP?(\d{1,4})|(?<![a-z0-9])EP?[ ._-]?(\d{1,4})(?![0-9])|第\s*(\d{1,4})\s*[集话話])/i;
+
+function candidateEpisodeTag(name: string): string | null {
+  const m = name.match(EP_HINT_RE);
+  if (!m) return null;
+  if (m[1] && m[2]) return `S${m[1].padStart(2, '0')}E${m[2].padStart(2, '0')}`;
+  const ep = m[3] || m[4];
+  return ep ? `E${ep.padStart(2, '0')}` : null;
+}
+
+function defaultKeepNames(cands: Array<{ name: string; size?: number | null }>): string[] {
+  const nonExtra = cands.filter((c) => !EXTRA_HINT_RE.test(c.name));
+  const pool = nonExtra.length > 0 ? nonExtra : cands;
+  const bestByEp = new Map<string, { name: string; size: number }>();
+  const unkeyed: string[] = [];
+  for (const c of pool) {
+    const tag = candidateEpisodeTag(c.name);
+    const sz = typeof c.size === 'number' ? c.size : 0;
+    if (!tag) {
+      unkeyed.push(c.name);
+      continue;
+    }
+    const prev = bestByEp.get(tag);
+    if (!prev || sz > prev.size) {
+      bestByEp.set(tag, { name: c.name, size: sz });
+    }
+  }
+  return [...[...bestByEp.values()].map((v) => v.name), ...unkeyed];
+}
 
 function Section({ title, badge, icon: Icon, children }: {
   title: string; badge?: React.ReactNode; icon?: typeof FolderTree; children: React.ReactNode;
@@ -282,6 +313,18 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
   const isManualSelectionBlock = Boolean(
     manualCandidates.length > 0 || detail?.error?.includes('无法自动筛选视频'),
   );
+  const candidateSig = `${detail?.task_id ?? ''}:${manualCandidates.map((c) => c.name).join('|')}`;
+  const [keepSig, setKeepSig] = useState('');
+  const [keepFiles, setKeepFiles] = useState<string[]>([]);
+  if (candidateSig !== keepSig) {
+    setKeepSig(candidateSig);
+    setKeepFiles(manualCandidates.length > 0 ? defaultKeepNames(manualCandidates) : []);
+  }
+  const keepSet = new Set(keepFiles);
+
+  const toggleKeepFile = (name: string) => {
+    setKeepFiles((prev) => (prev.includes(name) ? prev.filter((n) => n !== name) : [...prev, name]));
+  };
 
   const selectCandidate = async (movieFile: string) => {
     if (!detail || busy) return;
@@ -295,6 +338,25 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
       onClose();
     } catch (err) {
       const msg = errorMessage(err, '选定文件失败');
+      setActionError(msg);
+      toast.error(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitKeepFiles = async () => {
+    if (!detail || busy || keepFiles.length === 0) return;
+    setBusy(true);
+    setActionError('');
+    try {
+      await taskApi.selectFiles(detail.task_id, keepFiles);
+      toast.success(`已选定保留 ${keepFiles.length} 个文件，正在自动核验并整理入库`);
+      void refreshDashboard();
+      onChanged?.();
+      onClose();
+    } catch (err) {
+      const msg = errorMessage(err, '提交保留文件失败');
       setActionError(msg);
       toast.error(msg);
     } finally {
@@ -655,72 +717,8 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
             </div>
           ) : null}
 
-          {/* 多个正片候选：支持单选保留，或按电影合集一键识别拆分入库 */}
-          {manualCandidates.length > 0 ? (
-            <div className="rounded-xl border border-primary/40 bg-primary/8 p-3.5 space-y-3">
-              <div className="space-y-0.5">
-                <p className="text-[13px] font-semibold text-foreground">115 已下载完成 · 请选择处理方式</p>
-                <p className="text-xs text-muted-foreground">
-                  {manualCandidates.length >= 2
-                    ? '如果是多部电影合集，推荐直接拆分入库（零重下）；若只是同一部电影的多个版本，点下方单条「选这个」即可。'
-                    : '点击下方文件，后台会立刻按你选的版本完成核验并整理入库（推荐优先选 `.mkv`）。'}
-                </p>
-              </div>
-              {manualCandidates.length >= 2 ? (
-                <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-primary/45 bg-card/90 px-3 py-2.5">
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <p className="text-xs font-semibold text-foreground">
-                      这是多部电影合集？（共 {manualCandidates.length} 个视频）
-                    </p>
-                    <p className="text-[11px] text-muted-foreground">
-                      逐一识别每部电影的 TMDB 规范名并原地分目录整理，已下载文件不用重下
-                    </p>
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => setSplitOpen(true)}
-                    className="shrink-0"
-                  >
-                    <Layers className="size-3.5" />
-                    按多部电影拆分入库
-                  </Button>
-                </div>
-              ) : null}
-              <div className="space-y-1.5">
-                {manualCandidates.map((cand) => {
-                  const ext = cand.name.includes('.') ? cand.name.split('.').pop()?.toUpperCase() : '';
-                  const sizeGb = typeof cand.size === 'number' && cand.size > 0
-                    ? `${(cand.size / (1024 ** 3)).toFixed(2)} GB`
-                    : null;
-                  return (
-                    <button
-                      key={cand.name}
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void selectCandidate(cand.name)}
-                      className="press flex w-full items-center justify-between gap-2.5 rounded-lg border border-border/80 bg-card px-3 py-2.5 text-left transition-colors hover:border-primary/60 hover:bg-primary/10 disabled:opacity-60"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <p className="break-all font-mono text-xs leading-5 text-foreground">{cand.name}</p>
-                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                          {ext ? <span className="rounded bg-secondary px-1.5 py-0.5 font-medium text-foreground">{ext}</span> : null}
-                          {sizeGb ? <span className="tabular-nums">{sizeGb}</span> : null}
-                        </div>
-                      </div>
-                      <span className="shrink-0 rounded-md bg-primary px-2.5 py-1 text-xs font-semibold text-primary-foreground">
-                        选这个
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ) : null}
-
-          {/* 异常与待人工诊断块（统一安全灯红） */}
-          {(detail.error || organizeError || detail.explanation) && manualCandidates.length === 0 ? (
+          {/* 异常与待人工诊断块：电影多选卡片有专属引导时隐藏；剧集多文件时保留真实原因便于勾选判断 */}
+          {(detail.error || organizeError || detail.explanation) && (manualCandidates.length === 0 || !isMovie) ? (
             <div className="flex gap-2.5 rounded-md border-l-[3px] border-destructive bg-destructive/10 px-3.5 py-3 text-sm">
               <AlertTriangle className="mt-0.5 size-4 shrink-0 text-destructive-ink" />
               <div className="min-w-0 space-y-1">
@@ -731,6 +729,135 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
                 ) : null}
               </div>
             </div>
+          ) : null}
+
+          {/* 多个正片候选：电影支持合集拆分或单选，剧集/动漫支持勾选多集正片原地入库 */}
+          {manualCandidates.length > 0 ? (
+            isMovie ? (
+              <div className="rounded-xl border border-primary/40 bg-primary/8 p-3.5 space-y-3">
+                <div className="space-y-0.5">
+                  <p className="text-[13px] font-semibold text-foreground">115 已下载完成 · 请选择处理方式</p>
+                  <p className="text-xs text-muted-foreground">
+                    {manualCandidates.length >= 2
+                      ? '如果是多部电影合集，推荐直接拆分入库（零重下）；若只是同一部电影的多个版本，点下方单条「选这个」即可。'
+                      : '点击下方文件，后台会立刻按你选的版本完成核验并整理入库（推荐优先选 `.mkv`）。'}
+                  </p>
+                </div>
+                {manualCandidates.length >= 2 ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-primary/45 bg-card/90 px-3 py-2.5">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <p className="text-xs font-semibold text-foreground">
+                        这是多部电影合集？（共 {manualCandidates.length} 个视频）
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        逐一识别每部电影的 TMDB 规范名并原地分目录整理，已下载文件不用重下
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => setSplitOpen(true)}
+                      className="shrink-0"
+                    >
+                      <Layers className="size-3.5" />
+                      按多部电影拆分入库
+                    </Button>
+                  </div>
+                ) : null}
+                <div className="space-y-1.5">
+                  {manualCandidates.map((cand) => {
+                    const ext = cand.name.includes('.') ? cand.name.split('.').pop()?.toUpperCase() : '';
+                    const sizeGb = typeof cand.size === 'number' && cand.size > 0
+                      ? `${(cand.size / (1024 ** 3)).toFixed(2)} GB`
+                      : null;
+                    return (
+                      <button
+                        key={cand.name}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void selectCandidate(cand.name)}
+                        className="press flex w-full items-center justify-between gap-2.5 rounded-lg border border-border/80 bg-card px-3 py-2.5 text-left transition-colors hover:border-primary/60 hover:bg-primary/10 disabled:opacity-60"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="break-all font-mono text-xs leading-5 text-foreground">{cand.name}</p>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                            {ext ? <span className="rounded bg-secondary px-1.5 py-0.5 font-medium text-foreground">{ext}</span> : null}
+                            {sizeGb ? <span className="tabular-nums">{sizeGb}</span> : null}
+                          </div>
+                        </div>
+                        <span className="shrink-0 rounded-md bg-primary px-2.5 py-1 text-xs font-semibold text-primary-foreground">
+                          选这个
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-primary/40 bg-primary/8 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <p className="text-[13px] font-semibold text-foreground">115 已下载完成 · 勾选要保留入库的剧集文件</p>
+                    <p className="text-xs text-muted-foreground">
+                      已自动预选每集最大正片并跳过速看/花絮类衍生文件；未勾选的不会入库。
+                    </p>
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  {manualCandidates.map((cand) => {
+                    const checked = keepSet.has(cand.name);
+                    const ext = cand.name.includes('.') ? cand.name.split('.').pop()?.toUpperCase() : '';
+                    const sizeGb = typeof cand.size === 'number' && cand.size > 0
+                      ? `${(cand.size / (1024 ** 3)).toFixed(2)} GB`
+                      : null;
+                    const epTag = candidateEpisodeTag(cand.name);
+                    const looksExtra = EXTRA_HINT_RE.test(cand.name);
+                    return (
+                      <button
+                        key={cand.name}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => toggleKeepFile(cand.name)}
+                        className={cn(
+                          'press flex w-full items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors disabled:opacity-60',
+                          checked
+                            ? 'border-primary/60 bg-card'
+                            : 'border-border/70 bg-card/50 opacity-75 hover:opacity-100',
+                        )}
+                      >
+                        {checked
+                          ? <CheckSquare className="mt-0.5 size-4 shrink-0 text-primary-ink" />
+                          : <Square className="mt-0.5 size-4 shrink-0 text-faint" />}
+                        <div className="min-w-0 flex-1">
+                          <p className="break-all font-mono text-xs leading-5 text-foreground">{cand.name}</p>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                            {epTag ? <span className="rounded bg-primary/15 px-1.5 py-0.5 font-mono font-semibold text-primary-ink">{epTag}</span> : null}
+                            {looksExtra ? <span className="rounded bg-muted px-1.5 py-0.5 text-faint">疑似衍生</span> : null}
+                            {ext ? <span className="rounded bg-secondary px-1.5 py-0.5 font-medium text-foreground">{ext}</span> : null}
+                            {sizeGb ? <span className="tabular-nums">{sizeGb}</span> : null}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <span className="text-xs text-muted-foreground">
+                    已选 {keepFiles.length} / {manualCandidates.length} 个文件
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busy || keepFiles.length === 0}
+                    onClick={() => void submitKeepFiles()}
+                  >
+                    {busy ? <Loader2 className="animate-spin" /> : <Check />}
+                    保留已选（{keepFiles.length}）并入库
+                  </Button>
+                </div>
+              </div>
+            )
           ) : null}
 
           {conflict ? (

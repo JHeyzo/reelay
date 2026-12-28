@@ -1,5 +1,5 @@
 import {
-  Ban, Check, ChevronLeft, ChevronRight, Copy, FolderInput, Inbox, Loader2, Search, ShieldCheck, Sparkles, Star, Trash2, X,
+  Activity, Ban, Check, ChevronLeft, ChevronRight, Copy, FolderInput, Inbox, Loader2, Search, ShieldCheck, Sparkles, Star, Trash2, X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -22,6 +22,8 @@ export function MobileSwipeDeck({
   tab,
   pendingCount,
   manualCount,
+  inFlightCount,
+  recentDoneCount,
   onTabChange,
   items,
   selectedIndex,
@@ -32,12 +34,15 @@ export function MobileSwipeDeck({
   busy,
   onOpenDetail,
   onResolveConflict,
+  onOpenProgress,
   onAct,
   onIgnoreWork,
 }: {
   tab: InboxTab;
   pendingCount: number;
   manualCount: number;
+  inFlightCount: number;
+  recentDoneCount: number;
   onTabChange: (next: InboxTab) => void;
   items: IInboxItem[];
   selectedIndex: number;
@@ -48,6 +53,7 @@ export function MobileSwipeDeck({
   busy: boolean;
   onOpenDetail: (taskId: string) => void;
   onResolveConflict?: (taskId: string) => void;
+  onOpenProgress: () => void;
   onAct: (item: IInboxItem, action: PostedAction, opts?: { dir?: string }) => void;
   onIgnoreWork: (item: IInboxItem) => void;
 }) {
@@ -137,12 +143,35 @@ export function MobileSwipeDeck({
     setDragX(0);
   };
 
+  const progressPill = inFlightCount > 0 ? (
+    <button
+      type="button"
+      onClick={onOpenProgress}
+      aria-label={`查看 ${inFlightCount} 个进行中的转存进度`}
+      className="press inline-flex h-8 items-center gap-1.5 rounded-full border border-info/40 bg-info/15 px-2.5 text-xs font-semibold text-info-ink"
+    >
+      <span className="size-1.5 animate-pulse rounded-full bg-info-ink" />
+      <span className="tabular-nums">转存中 {inFlightCount}</span>
+    </button>
+  ) : recentDoneCount > 0 ? (
+    <button
+      type="button"
+      onClick={onOpenProgress}
+      aria-label="查看转存进度与最近入库"
+      title="转存进度与最近入库"
+      className="press grid size-8 place-items-center rounded-full border border-border/80 bg-card/80 text-muted-foreground hover:text-foreground"
+    >
+      <Activity className="size-3.5" />
+    </button>
+  ) : null;
+
   if (!item) {
     return (
       <div className="flex flex-1 flex-col px-4 pt-4 pb-6 lg:hidden">
-        <div className="mb-4 flex items-center justify-between">
+        <div className="mb-4 flex items-center justify-between gap-2">
           <h1 className="text-xl font-bold tracking-tight text-foreground">审片</h1>
           <div className="flex items-center gap-2">
+            {progressPill}
             {manualCount > 0 && tab === 'pending_approval' ? (
               <button
                 type="button"
@@ -172,9 +201,21 @@ export function MobileSwipeDeck({
             {tab === 'pending_approval' ? '当前全部审完啦' : '没有需要人工处理的异常'}
           </h2>
           <p className="mt-1.5 max-w-[260px] text-xs leading-5 text-muted-foreground">
-            新抓到的磁力或 115 分享需要确认时会自动出现在这里，你也可以随时搜片或粘贴链接直存 115。
+            {inFlightCount > 0
+              ? `当前有 ${inFlightCount} 个任务正在 115 转存或整理中，可随时点下方按钮查看进度。`
+              : '新抓到的磁力或 115 分享需要确认时会自动出现在这里，你也可以随时搜片或粘贴链接直存 115。'}
           </p>
-          <div className="mt-6 flex items-center gap-2.5">
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+            {inFlightCount > 0 ? (
+              <button
+                type="button"
+                onClick={onOpenProgress}
+                className="press inline-flex h-10 items-center gap-1.5 rounded-xl bg-info/20 px-4 text-xs font-semibold text-info-ink ring-1 ring-info/40"
+              >
+                <Activity className="size-3.5" />
+                查看转存进度 ({inFlightCount})
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => openSubmitDialog({ tab: 'search' })}
@@ -251,13 +292,13 @@ export function MobileSwipeDeck({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 pt-2.5 pb-1.5 lg:hidden">
-      {/* 顶栏：审片 (1/3) + 批量 + 不再接收 + 更多 */}
+      {/* 顶栏：审片 (1/3) + 转存中胶囊 + 批量 + 不再接收 */}
       <div className="mb-2.5 flex shrink-0 items-center justify-between gap-2">
-        <div className="flex items-baseline gap-2">
-          <h1 className="font-serif text-[21px] font-bold tracking-[0.01em] text-foreground">
+        <div className="flex min-w-0 items-baseline gap-2">
+          <h1 className="shrink-0 font-serif text-[21px] font-bold tracking-[0.01em] text-foreground">
             审片
           </h1>
-          <span className="font-mono text-xs font-medium text-muted-foreground tabular-nums">
+          <span className="shrink-0 font-mono text-xs font-medium text-muted-foreground tabular-nums">
             ({selectedIndex + 1}/{total})
           </span>
           {(pendingCount > 0 && manualCount > 0) ? (
@@ -265,7 +306,7 @@ export function MobileSwipeDeck({
               type="button"
               onClick={() => onTabChange(tab === 'pending_approval' ? 'need_manual' : 'pending_approval')}
               className={cn(
-                'press rounded-full px-2.5 py-0.5 text-[11px] font-semibold',
+                'press truncate rounded-full px-2.5 py-0.5 text-[11px] font-semibold',
                 tab === 'need_manual'
                   ? 'bg-destructive/15 text-destructive-ink'
                   : 'bg-warning/15 text-warning-ink',
@@ -275,7 +316,8 @@ export function MobileSwipeDeck({
             </button>
           ) : null}
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
+          {progressPill}
           <Link
             to="/inbox"
             className="press inline-flex h-8 items-center rounded-full border border-border/80 bg-card/80 px-3 text-xs font-medium text-muted-foreground hover:text-foreground"

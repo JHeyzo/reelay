@@ -684,11 +684,13 @@ def pairs_text(pairs, *, with_season: bool = False) -> str:
 
 _EXTRA_RE = re.compile(
     r'(?i)(?<![a-z])(sample|trailer|teaser|featurette|preview|extras?|'
-    r'behind[ ._-]?the[ ._-]?scenes|making[ ._-]?of)(?![a-z])|预告|花絮|片花|样片|彩蛋|特辑|幕后')
+    r'behind[ ._-]?the[ ._-]?scenes|making[ ._-]?of|'
+    r'quick[ ._-]?view|recap|reaction|highlight)(?![a-z])|'
+    r'预告|花絮|片花|样片|彩蛋|特辑|幕后|速看|抢先看|先导片?|纯享|陪看|精编|看点|超前营业|衍生')
 
 
 def is_extra(filename: str) -> bool:
-    """样片、预告、花絮等非正片文件；不参与转存和整理。"""
+    """样片、预告、花絮、综艺速看/纯享/先导等非正片文件；不参与转存和整理。"""
     return bool(_EXTRA_RE.search(filename or ''))
 
 

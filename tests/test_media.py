@@ -80,3 +80,58 @@ class ResolutionTest(unittest.TestCase):
         self.assertEqual(resolution_rank("WEB-DL 720p"), 2)
         self.assertEqual(resolution_label("576p"), "标清")
         self.assertIsNone(resolution_name("HDR WEB-DL"))
+
+
+class ExtraFilterAndKeepFilesTest(unittest.TestCase):
+    def test_variety_spin_offs_are_filtered_while_main_and_jiageng_kept(self):
+        from reelay.core.media import is_extra
+        for extra_name in (
+            "向野的我们.速看.On.the.Road.S01E01.Quick.View.2026.2160p.YK.WEB-DL.H265.AAC-DeePTV.mkv",
+            "某综艺.S01E01.先导片.2160p.mkv",
+            "某综艺.S01E02.纯享版.1080p.mp4",
+            "某综艺.S01E03.抢先看.1080p.mp4",
+            "某综艺.S01E04.陪看.1080p.mp4",
+            "某综艺.S01E05.精编版.1080p.mp4",
+            "Show.S01E01.Recap.1080p.mkv",
+        ):
+            with self.subTest(extra=extra_name):
+                self.assertTrue(is_extra(extra_name))
+        for main_name in (
+            "向野的我们.On.the.Road.S01E01.2026.2160p.YK.WEB-DL.H265.AAC-DeePTV.mkv",
+            "向野的我们.On.the.Road.S01E02.2026.2160p.YK.WEB-DL.H265.AAC-DeePTV.mkv",
+            "某综艺.S01E03.加更版.2160p.mkv",
+        ):
+            with self.subTest(main=main_name):
+                self.assertFalse(is_extra(main_name))
+
+    def test_select_videos_filters_quick_view_and_supports_keep_files(self):
+        from reelay.core.contracts import ParsedResource
+        from reelay.providers.storage.selection import _select_video_items
+
+        parsed = ParsedResource(
+            is_media=True, media_type="tv", title="向野的我们", year=2026, season=1, episodes=[1, 2],
+        )
+        items = [
+            {"id": "1", "name": "向野的我们.On.the.Road.S01E01.2026.2160p.YK.WEB-DL.H265.AAC-DeePTV.mkv", "size": 1_360_000_000},
+            {"id": "2", "name": "向野的我们.On.the.Road.S01E02.2026.2160p.YK.WEB-DL.H265.AAC-DeePTV.mkv", "size": 1_030_000_000},
+            {"id": "3", "name": "向野的我们.速看.On.the.Road.S01E01.Quick.View.2026.2160p.YK.WEB-DL.H265.AAC-DeePTV.mkv", "size": 630_000_000},
+        ]
+        # 自动过滤速看衍生版，直接选出 E01 + E02 不转人工
+        result = _select_video_items(items, parsed)
+        self.assertEqual([f["id"] for f in result["files"]], ["1", "2"])
+        self.assertEqual(result["episodes"], [1, 2])
+
+        # 同集多正片版本时，通过 user_selected + keep_files 多选保留可直接入库
+        dup_items = [
+            {"id": "a1", "name": "Show.S01E01.2160p.mkv", "size": 2_000_000_000},
+            {"id": "a2", "name": "Show.S01E01.1080p.mkv", "size": 1_000_000_000},
+            {"id": "b1", "name": "Show.S01E02.2160p.mkv", "size": 2_100_000_000},
+        ]
+        kept = _select_video_items(
+            dup_items,
+            ParsedResource(is_media=True, media_type="tv", title="Show", season=1, episodes=[1, 2]),
+            hints={"keep_files": ["Show.S01E01.1080p.mkv", "Show.S01E02.2160p.mkv"], "user_selected": True},
+        )
+        self.assertEqual([f["id"] for f in kept["files"]], ["a2", "b1"])
+        self.assertEqual(kept["episodes"], [1, 2])
+

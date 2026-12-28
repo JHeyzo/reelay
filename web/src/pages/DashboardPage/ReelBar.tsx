@@ -30,10 +30,11 @@ interface ReelBarProps {
   /** 刚刚批准入轨的任务 ID：触发底部接力轨滑入与青蓝脉冲反馈。 */
   recentlyQueuedId?: string | null;
   onOpenTask: (taskId: string) => void;
+  onOpenProgress?: () => void;
 }
 
 /** 底部 35mm 胶片接力轨：左段显示正在转存/整理的任务进度（青蓝进行中色调），右段用连续胶片格展示最近入库的 5 部作品。 */
-export function ReelBar({ dashboard, active, recent, recentlyQueuedId, onOpenTask }: ReelBarProps) {
+export function ReelBar({ dashboard, active, recent, recentlyQueuedId, onOpenTask, onOpenProgress }: ReelBarProps) {
   const totalDone = dashboard?.done ?? 0;
   const activeCount = Math.max(dashboard?.active ?? 0, active.length);
   const shownActive = active.slice(0, 2);
@@ -43,9 +44,19 @@ export function ReelBar({ dashboard, active, recent, recentlyQueuedId, onOpenTas
       {/* 左段：正在接力转存 */}
       <div className="mb-5 flex flex-col justify-between lg:mb-0">
         <div className="mb-2.5 flex items-center justify-between text-xs">
-          <span className="font-semibold tracking-[0.02em] text-foreground">
-            正在接力转存 · <span className="font-mono text-info-ink tabular-nums">{activeCount}</span>
-          </span>
+          {onOpenProgress ? (
+            <button
+              type="button"
+              onClick={onOpenProgress}
+              className="press font-semibold tracking-[0.02em] text-foreground hover:text-primary-ink"
+            >
+              正在接力转存 · <span className="font-mono text-info-ink tabular-nums">{activeCount}</span>
+            </button>
+          ) : (
+            <span className="font-semibold tracking-[0.02em] text-foreground">
+              正在接力转存 · <span className="font-mono text-info-ink tabular-nums">{activeCount}</span>
+            </span>
+          )}
           <Link to="/tasks?group=active" className="text-faint hover:text-primary-ink">
             全部任务 →
           </Link>
