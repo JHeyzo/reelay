@@ -26,9 +26,11 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useAsync } from '@/hooks/useAsync';
 import { refreshDashboard } from '@/hooks/useDashboard';
 import { useDebounced } from '@/hooks/useDebounced';
+import { useLiveReload } from '@/hooks/useLiveReload';
 import { confirmDialog } from '@/lib/confirm';
 import { compactEpisodes, fullTime, mediaTypeLabel, relativeTime, seasonsLabel } from '@/lib/format';
 import { appendLibraryPage, initLibraryPages, LIBRARY_PAGE_SIZE, type LibraryPageState } from '@/lib/libraryPaging';
+import type { ChangeScope } from '@/lib/realtime';
 import { MEDIA_TYPE_LABELS } from '@/lib/status';
 import { openSubmitDialog } from '@/lib/submitDialog';
 import { announceSubscription } from '@/lib/subscriptions';
@@ -37,6 +39,7 @@ import { cn, errorMessage } from '@/lib/utils';
 type Sort = 'recent' | 'title' | 'size';
 type View = 'grid' | 'list';
 const VIEW_STORAGE_KEY = 'reelay-library-view';
+const LIBRARY_LIVE_SCOPES: ChangeScope[] = ['tasks'];
 
 /** 禁用站点存储/无痕模式下 localStorage 访问会抛错；读取失败或值非法时回退网格视图。 */
 function readStoredView(): View {
@@ -925,6 +928,12 @@ export default function LibraryPage() {
     return list;
   }, [loaded, sort]);
 
+  useLiveReload(LIBRARY_LIVE_SCOPES, library.reload);
+  const activeGroup = useMemo(
+    () => (open ? groups.find((g) => groupKey(g) === groupKey(open)) ?? open : null),
+    [open, groups],
+  );
+
   const switchView = (next: View) => { setView(next); storeView(next); };
 
   return (
@@ -1015,7 +1024,7 @@ export default function LibraryPage() {
       ) : null}
 
       <GroupSheet
-        group={open}
+        group={activeGroup}
         onClose={() => setOpen(null)}
         onDeleted={() => {
           setPagedState(null);

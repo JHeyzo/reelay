@@ -191,6 +191,11 @@ _EP_RE = re.compile(r'(?i)(?<![a-z0-9])EP?[ ._\-]?(\d{1,4})(?![0-9])|第\s*(\d{1
 _ANIME_EP_RE = re.compile(r'(?i)[\s_]-[\s_]*(\d{1,3})(?:v\d)?(?=[\s_\[(.]|$)|\[(\d{1,3})(?:v\d)?\]')
 # 年份与分辨率不会是集号
 _NOT_EPISODE = {480, 576, 720, 1080, 2160}
+# 严格短集号 + 可选修订标记 + 画质标签，如「106 4K.mp4」「08 V2.4K.mp4」「106 V3 - 4K HDR.mp4」；整段去后缀匹配，排除年份与普通片名
+_NUMBER_QUALITY_RE = re.compile(
+    r'(?i)^\s*(\d{1,3})(?:[ ._-]*v\d+)?[ ._-]+(?:-[ ._-]*)?(?:4K|UHD|2160p|1080p|720p|FHD)'
+    r'(?:[ ._-]+(?:HDR10\+?|HDR|DV|HEVC|H\.?265|X265|H\.?264|X264|WEB-DL|WEBDL))*\s*$'
+)
 
 
 def episode_of(filename: str) -> tuple[int | None, int | None]:
@@ -211,6 +216,11 @@ def episode_of(filename: str) -> tuple[int | None, int | None]:
     stem = strip_ext(name).strip()
     if stem.isdigit() and len(stem) <= 4:
         episode = int(stem)
+        if episode and episode not in _NOT_EPISODE and not 1900 <= episode <= 2099:
+            return season, episode
+    nq = _NUMBER_QUALITY_RE.match(stem)
+    if nq:
+        episode = int(nq.group(1))
         if episode and episode not in _NOT_EPISODE and not 1900 <= episode <= 2099:
             return season, episode
     return season, None

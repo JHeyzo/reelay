@@ -683,9 +683,47 @@ class Organizer(_MediaLibrary):
                     rec["episode"] = int(e)
             conflicts.append(rec)
 
+    @staticmethod
+    def _parse_series_folder_sig(name: str) -> tuple[str, int | None, int | None]:
+        """解析剧集根目录名 → (规范化片名, 年份, tmdbid)，如「吞噬星空 (2020) [tmdbid=101172]」。"""
+        raw = str(name or "").strip()
+        tmdb_m = re.search(r"\[tmdbid=(\d+)\]", raw, re.I)
+        tmdbid = int(tmdb_m.group(1)) if tmdb_m else None
+        cleaned = re.sub(r"\s*\[tmdbid=\d+\]\s*", " ", raw, flags=re.I).strip()
+        year_m = re.search(r"\((\d{4})\)\s*$", cleaned)
+        year = int(year_m.group(1)) if year_m else None
+        title_part = cleaned[:year_m.start()].strip() if year_m else cleaned
+        return tmdb.normalize(title_part), year, tmdbid
+
+    @classmethod
+    def match_existing_series_dir(cls, intended: str, entries: list[dict]) -> dict | None:
+        """在父目录中查找可安全复用的唯一既有同名剧目录（防跨年/换年份重复建夹）。
+
+        仅当存在**唯一**强匹配时复用：
+        1. 两边均有 TMDB ID 且相等；或
+        2. 无冲突 TMDB ID、规范化片名完全一致，且（年份相同 或 新批次年份晚于既有目录首播年份）。
+        """
+        t_name, t_year, t_id = cls._parse_series_folder_sig(intended)
+        if not t_id and not (t_name and t_year):
+            return None
+        strong: list[dict] = []
+        for entry in entries:
+            if not entry.get("is_dir") or not entry.get("name"):
+                continue
+            e_name, e_year, e_id = cls._parse_series_folder_sig(str(entry["name"]))
+            same_id = bool(t_id and e_id and t_id == e_id)
+            compatible_id = not (t_id and e_id and t_id != e_id)
+            exact_year = bool(t_year and e_year and t_year == e_year)
+            later_batch = bool(t_year and e_year and t_year > e_year)
+            if same_id or (compatible_id and t_name and e_name == t_name and (exact_year or later_batch)):
+                strong.append(entry)
+        return strong[0] if len(strong) == 1 else None
+
     def _apply_sync(self, ctx: PipelineContext, p, plan: list[dict], drive) -> None:
         base_cid = _drive_id(ctx.save_dir_cid if ctx.save_dir_cid not in (None, "") else 0)
         dir_cache: dict[str, int | str] = {}
+        resolved_dir_map: dict[str, str] = {}
+        is_episodic = bool(p and _episodic(p))
         # 缓存同一目标目录的现有条目，避免多集整理对同一季目录反复全量 iterdir；变更后增量同步，异常重试时清空。
         target_entries: dict[int | str, list[dict]] = {}
 
@@ -695,28 +733,40 @@ class Organizer(_MediaLibrary):
             return target_entries[cid]
 
         def ensure_dir(rel_dir: str) -> int | str:
-            """按相对路径逐级建目录（幂等：已存在则复用），返回末级目录 cid。"""
+            """按相对路径逐级建目录（幂等：已存在则复用；剧集根目录支持复用唯一同名既有目录），返回末级目录 cid。"""
             if rel_dir in dir_cache:
                 return dir_cache[rel_dir]
             pid = base_cid
-            acc = []
-            for seg in rel_dir.split("/"):
-                if not seg:
-                    continue
+            acc: list[str] = []
+            actual_acc: list[str] = []
+            segs = [s for s in rel_dir.split("/") if s]
+            for idx, seg in enumerate(segs):
                 acc.append(seg)
                 key = "/".join(acc)
                 if key in dir_cache:
                     pid = dir_cache[key]
+                    actual_acc.append(resolved_dir_map.get(key, seg).split("/")[-1])
                     continue
-                # 找同名子目录，没有则建
-                found = next((item["id"] for item in drive.iterdir(pid) if item["is_dir"] and item["name"] == seg),
-                             None)
-                if found is None:
-                    found = drive.mkdir(pid, seg)
-                found = _drive_id(found)
+                siblings = list(drive.iterdir(pid))
+                exact = next((item for item in siblings if item["is_dir"] and item["name"] == seg), None)
+                matched = exact
+                # 仅在剧集根目录层级（紧邻 Season 目录前一层或无季子目录时的末层）尝试安全复用唯一同名既有目录
+                if matched is None and is_episodic and not re.match(r"(?i)^Season\s+\d+$", seg):
+                    next_is_season = idx + 1 < len(segs) and bool(re.match(r"(?i)^Season\s+\d+$", segs[idx + 1]))
+                    if next_is_season or idx == len(segs) - 1:
+                        matched = self.match_existing_series_dir(seg, siblings)
+                if matched is not None:
+                    found = _drive_id(matched["id"])
+                    actual_name = str(matched["name"])
+                else:
+                    found = _drive_id(drive.mkdir(pid, seg))
+                    actual_name = seg
+                actual_acc.append(actual_name)
                 dir_cache[key] = found
+                resolved_dir_map[key] = "/".join(actual_acc)
                 pid = found
             dir_cache[rel_dir] = pid
+            resolved_dir_map[rel_dir] = "/".join(actual_acc)
             return pid
 
         organize = ctx.ns("organize")
@@ -779,7 +829,10 @@ class Organizer(_MediaLibrary):
                         return
                 else:
                     return
-            target_cid = ensure_dir(item["target_dir"])
+            orig_target_dir = item["target_dir"]
+            target_cid = ensure_dir(orig_target_dir)
+            if resolved_dir_map.get(orig_target_dir) and resolved_dir_map[orig_target_dir] != orig_target_dir:
+                item["target_dir"] = resolved_dir_map[orig_target_dir]
             current = drive.get_attr(source_id)
             if item.get("size") is not None and current.get("size") != item["size"]:
                 raise ValueError("落地文件大小已变化，停止整理")

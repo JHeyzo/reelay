@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { inboxApi, type ISaveDirs } from '@/api/inbox';
 import { subscriptionApi } from '@/api/subscriptions';
 import { taskApi } from '@/api/tasks';
+import { ActionMenu, type ActionMenuItem } from '@/components/app/ActionMenu';
 import { ErrorState } from '@/components/app/ErrorState';
 import { Field } from '@/components/app/Field';
 import { MediaCover } from '@/components/app/MediaCover';
@@ -58,6 +59,8 @@ interface TaskDetailSheetProps {
   onChanged?: () => void;
   /** 页面已经有的保存目录（收件箱接口顺带返回）；不传时打开需要选目录的任务再读取。 */
   saveDirs?: ISaveDirs;
+  /** 打开后若存在整理冲突，直接弹出冲突处理对话框，省去再点一次「处理冲突」。 */
+  autoOpenConflict?: boolean;
 }
 
 interface TaskMeta {
@@ -75,7 +78,7 @@ interface TaskMeta {
   };
 }
 
-export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDetailSheetProps) {
+export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpenConflict = false }: TaskDetailSheetProps) {
   const loaded = useAsync(() => (taskId ? taskApi.get(taskId) : Promise.resolve(null)), [taskId], '读取任务详情失败');
   const detail = loaded.stale ? null : loaded.data ?? null;
   const [shown, setShown] = useState<ITaskDetail | null>(null);
@@ -96,7 +99,8 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
     setEpisodesText((detail?.context.parsed?.episodes ?? []).join(', '));
     if (switchedTask) {
       setTargetDir('');
-      setChoosing(false);
+      const hasConflict = Boolean((detail?.context.meta as TaskMeta | undefined)?.organize?.pending_conflict);
+      setChoosing(Boolean(autoOpenConflict && hasConflict));
       setActionError('');
       setEditing(detail?.state === 'need_manual');
       setShowRaw(false);
@@ -305,7 +309,6 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
         : can('reconcile') ? 'reconcile'
           : can('retry') ? 'retry'
             : dirty && can('correct') ? 'correct' : null;
-  const dangerBtn = 'border-destructive/35 text-destructive-ink not-disabled:hover:bg-destructive/12 not-disabled:hover:text-destructive-ink';
 
   const epText = episodeLabel(parsed?.season, parsed?.episodes);
   const confScore = meta.confidence?.score;
@@ -339,6 +342,87 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
     });
   };
 
+  const secondaryMenu: ActionMenuItem[] = detail
+    ? [
+        ...(canSearchAlt
+          ? [{
+              key: 'search_alt',
+              label: '换源重搜',
+              hint: '按片名重搜其他种子或磁力',
+              icon: <Search />,
+              disabled: busy,
+              onSelect: searchAlternative,
+            } satisfies ActionMenuItem]
+          : []),
+        ...(can('reparse')
+          ? [{
+              key: 'reparse',
+              label: '重新识别',
+              hint: '清空识别结果重新解析',
+              icon: <RotateCcw />,
+              disabled: busy,
+              onSelect: () => void run('reparse'),
+            } satisfies ActionMenuItem]
+          : []),
+        ...(can('subscribe')
+          ? [{
+              key: 'subscribe',
+              label: '追剧',
+              hint: '加入追剧列表自动跟进新集',
+              icon: <BellPlus />,
+              disabled: busy,
+              onSelect: () => void subscribe(),
+            } satisfies ActionMenuItem]
+          : []),
+        ...(can('dismiss')
+          ? [{
+              key: 'dismiss',
+              label: '忽略',
+              icon: <X />,
+              destructive: true,
+              dividerBefore: true,
+              disabled: busy,
+              onSelect: () => void run('dismiss'),
+            } satisfies ActionMenuItem]
+          : []),
+        ...(can('reject')
+          ? [{
+              key: 'reject',
+              label: '忽略',
+              icon: <X />,
+              destructive: true,
+              dividerBefore: true,
+              disabled: busy,
+              onSelect: () => void run('reject'),
+            } satisfies ActionMenuItem]
+          : []),
+        ...(can('abandon')
+          ? [{
+              key: 'abandon',
+              label: '取消任务',
+              hint: '取消云下载并清理暂存目录',
+              icon: <Trash2 />,
+              destructive: true,
+              dividerBefore: !can('dismiss') && !can('reject'),
+              disabled: busy,
+              onSelect: () => void confirmAbandon(parsed?.title, partial).then((ok) => { if (ok) void run('abandon'); }),
+            } satisfies ActionMenuItem]
+          : []),
+        ...(can('ignore_work')
+          ? [{
+              key: 'ignore_work',
+              label: '不再接收',
+              hint: '屏蔽整部作品的后续消息',
+              icon: <Ban />,
+              destructive: true,
+              dividerBefore: !can('dismiss') && !can('reject') && !can('abandon'),
+              disabled: busy,
+              onSelect: () => void ignoreWork(),
+            } satisfies ActionMenuItem]
+          : []),
+      ]
+    : [];
+
   const footer = detail && (detail.actions.length > 0 || canSearchAlt) ? (
     <div className="space-y-2.5">
       {actionError ? (
@@ -347,33 +431,23 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
           <span className="min-w-0 break-words">{actionError}</span>
         </div>
       ) : null}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap gap-2">
-          {canSearchAlt ? (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={searchAlternative}
-              title="按片名在已启用资源站重新搜索其他种子或磁力，选好直通 115"
-            >
-              <Search />换源重搜
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {can('approve') ? (
+            <Button size="sm" disabled={busy} onClick={() => void run('approve')}>
+              {busy ? <Loader2 className="animate-spin" /> : <Check />}
+              {dirty
+                ? '保存并入库'
+                : meta.external_library?.upgrade_basis === 'mismatch_reconfirm'
+                  ? '确认入库'
+                  : meta.external_library?.unavailable
+                    ? '仍要入库'
+                    : '入库'}
             </Button>
           ) : null}
-          {can('correct') ? (
-            <Button variant={primaryAction === 'correct' ? 'default' : 'outline'} size="sm" disabled={busy || !dirty} onClick={() => void saveParsed()}>
-              {busy && primaryAction === 'correct' ? <Loader2 className="animate-spin" /> : null}
-              保存修改{dirty ? ' *' : ''}
-            </Button>
-          ) : null}
-          {can('reparse') ? (
-            <Button variant="outline" size="sm" disabled={busy} onClick={() => void run('reparse')} title="清空识别结果并重新解析原始消息">
-              <RotateCcw />重新识别
-            </Button>
-          ) : null}
-          {can('retry') ? (
-            <Button variant={primaryAction === 'retry' ? 'default' : 'outline'} size="sm" disabled={busy} onClick={() => void run('retry')} title="从上次失败的步骤继续执行">
-              <RefreshCw />重试
+          {can('reorganize') || conflict ? (
+            <Button variant={primaryAction === 'reorganize' ? 'default' : 'outline'} size="sm" disabled={busy} onClick={reorganize}>
+              <FolderTree />{conflict ? (dirty ? '保存并处理冲突' : '处理冲突') : dirty ? '保存并整理' : '重新整理'}
             </Button>
           ) : null}
           {can('reconcile') ? (
@@ -383,67 +457,30 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
           ) : null}
           {can('accept_partial') ? (
             <Button variant={primaryAction === 'accept_partial' ? 'default' : 'outline'} size="sm" disabled={busy} onClick={() => void run('accept_partial')}>
-              <Check />按已到的{partial ? ` ${partial.landed} 个` : '文件'}继续
+              <Check />按已到{partial ? ` ${partial.landed} 个` : ''}继续
             </Button>
           ) : null}
-          {can('abandon') ? (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              className={dangerBtn}
-              onClick={() => void confirmAbandon(parsed?.title, partial).then((ok) => { if (ok) void run('abandon'); })}
-            >
-              <Trash2 />取消任务
+          {can('retry') ? (
+            <Button variant={primaryAction === 'retry' ? 'default' : 'outline'} size="sm" disabled={busy} onClick={() => void run('retry')} title="从上次失败的步骤继续执行">
+              <RefreshCw />重试
             </Button>
           ) : null}
-          {can('reorganize') || conflict ? (
-            <Button variant={primaryAction === 'reorganize' ? 'default' : 'outline'} size="sm" disabled={busy} onClick={reorganize}>
-              <FolderTree />{conflict ? (dirty ? '保存并处理冲突' : '处理冲突') : dirty ? '保存并整理' : '重新整理'}
-            </Button>
-          ) : null}
-          {can('subscribe') ? (
-            <Button variant="outline" size="sm" disabled={busy} onClick={() => void subscribe()}>
-              <BellPlus />追这部剧
-            </Button>
-          ) : null}
-          {can('ignore_work') ? (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={() => void ignoreWork()}
-              className={dangerBtn}
-              title="忽略整部作品，之后收到该作品的消息直接过滤，且一并清理审片中的同作品任务"
-            >
-              <Ban />不再接收
+          {can('correct') && (dirty || primaryAction === 'correct') ? (
+            <Button variant={primaryAction === 'correct' ? 'default' : 'outline'} size="sm" disabled={busy || !dirty} onClick={() => void saveParsed()}>
+              {busy && primaryAction === 'correct' ? <Loader2 className="animate-spin" /> : null}
+              保存修改{dirty ? ' *' : ''}
             </Button>
           ) : null}
         </div>
-        <div className="flex gap-2">
-          {can('dismiss') ? (
-            <Button variant="outline" size="sm" disabled={busy} onClick={() => void run('dismiss')} className={dangerBtn}>
-              <X />忽略
-            </Button>
-          ) : null}
-          {can('reject') ? (
-            <Button variant="outline" size="sm" disabled={busy} onClick={() => void run('reject')} className={dangerBtn}>
-              <X />忽略
-            </Button>
-          ) : null}
-          {can('approve') ? (
-            <Button size="sm" disabled={busy} onClick={() => void run('approve')}>
-              {busy ? <Loader2 className="animate-spin" /> : <Check />}
-              {dirty
-                ? '保存并转存'
-                : meta.external_library?.upgrade_basis === 'mismatch_reconfirm'
-                  ? '确认仍要转存'
-                  : meta.external_library?.unavailable
-                    ? '忽略核对仍转存'
-                    : '确认转存'}
-            </Button>
-          ) : null}
-        </div>
+        {secondaryMenu.length ? (
+          <ActionMenu
+            side="top"
+            disabled={busy}
+            label="更多操作"
+            buttonClassName="size-9 rounded-lg border border-border/80 bg-secondary/50 hover:bg-accent"
+            items={secondaryMenu}
+          />
+        ) : null}
       </div>
     </div>
   ) : null;

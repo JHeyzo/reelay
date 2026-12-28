@@ -333,7 +333,7 @@ class TestOrganizeOnDrive(unittest.IsolatedAsyncioTestCase):
         self.drive = FakeDrive()
         self.drive.add(0, ".reelay-task", is_dir=True, file_id=self.STAGE)
 
-    async def organize(self, ctx, *, movie=FLAT, conflict="manual"):
+    async def organize(self, ctx, *, movie=FLAT, tv="{{title}}/{{season_episode}}{{fileExt}}", conflict="manual"):
         import types
         from reelay.core import runtime
         from reelay.core.registry import Registry
@@ -341,7 +341,7 @@ class TestOrganizeOnDrive(unittest.IsolatedAsyncioTestCase):
         registry = Registry()
         registry.add_provider("storage", types.SimpleNamespace(name="fake", library=lambda: self.drive))
         cfg = normalize_config({"save_dirs": {"默认": "0"}, "defaults": {"storage": "fake"}, "plugins": {"organizer": {
-            "conflict": conflict, "naming": {"movie": movie, "tv": "{{title}}/{{season_episode}}{{fileExt}}"}}}})
+            "conflict": conflict, "naming": {"movie": movie, "tv": tv}}}})
         with runtime.scope(cfg, runtime.Services(self.store, lambda: [], registry)):
             await Organizer().run(ctx)
         return ctx.ns("organize")
@@ -506,6 +506,62 @@ class TestOrganizeOnDrive(unittest.IsolatedAsyncioTestCase):
                              DEFAULT_NAMING["tv"]))
         self.assertFalse(same(show, "Show.S01E02.2160p.mkv", "剧 - S01E12 - 第 12 集 - 1080p H264.mkv",
                               DEFAULT_NAMING["tv"]))
+
+    def test_match_existing_series_dir_rules(self):
+        from reelay.plugins.organizer import Organizer
+        existing = [
+            {"id": 10, "name": "吞噬星空 (2020) [tmdbid=101172]", "is_dir": True},
+            {"id": 11, "name": "凡人修仙传 (2020)", "is_dir": True},
+            {"id": 12, "name": "吞噬星空 (2020).mkv", "is_dir": False},
+        ]
+        # 同 TMDB ID 命中
+        self.assertEqual(
+            Organizer.match_existing_series_dir("吞噬星空 (2026) [tmdbid=101172]", existing)["id"], 10
+        )
+        # 跨年续播（无 TMDB 冲突、片名完全一致、新批次年份晚于首播年份）复用
+        self.assertEqual(
+            Organizer.match_existing_series_dir("吞噬星空 (2026)", existing)["id"], 10
+        )
+        self.assertEqual(
+            Organizer.match_existing_series_dir("凡人修仙传 (2025) [tmdbid=200001]", existing)["id"], 11
+        )
+        # 不同 TMDB ID 拒绝复用
+        self.assertIsNone(
+            Organizer.match_existing_series_dir("吞噬星空 (2026) [tmdbid=999999]", existing)
+        )
+        # 更早年份（疑似老版同名翻拍）拒绝复用
+        self.assertIsNone(
+            Organizer.match_existing_series_dir("吞噬星空 (2019)", existing)
+        )
+        # 存在多个同名候选目录时拒绝歧义复用
+        ambiguous = existing + [{"id": 13, "name": "吞噬星空 (2021)", "is_dir": True}]
+        self.assertIsNone(
+            Organizer.match_existing_series_dir("吞噬星空 (2026)", ambiguous)
+        )
+
+    async def test_reuses_unique_existing_series_dir_and_syncs_plan_target_dir(self):
+        existing_show = self.drive.add(0, "吞噬星空 (2020) [tmdbid=101172]", is_dir=True)
+        existing_season = self.drive.add(existing_show, "Season 01", is_dir=True)
+        ctx = PipelineContext(raw=RawMessage(source="@b", msg_id="swallowed-214", text="x"))
+        ctx.parsed = ParsedResource(
+            is_media=True, media_type="tv", title="吞噬星空", year=2026, season=1, episodes=[214],
+        )
+        ctx.save_dir_cid, ctx.result = 0, {"verified": True}
+        fid = self.drive.add(self.STAGE, "214 4K.mp4", size=20)
+        ctx.ns("storage").update(
+            landed=[{"id": fid, "name": "214 4K.mp4", "size": 20}],
+            manifest={"staging_cid": self.STAGE},
+        )
+        self.store.save_task(ctx)
+        tv_tpl = "{{title}} ({{year}})/Season {{season|pad2}}/{{title}} - {{season_episode}}{{fileExt}}"
+        organize = await self.organize(ctx, tv=tv_tpl)
+        self.assertTrue(organize["applied"], organize.get("error"))
+        # 文件直接移入既有剧集的 Season 01，不新建「吞噬星空 (2026)」
+        self.assertEqual(self.drive.items[fid]["parent_id"], existing_season)
+        top_dirs = [it["name"] for it in self.drive.iterdir(0) if it["is_dir"]]
+        self.assertEqual(top_dirs, ["吞噬星空 (2020) [tmdbid=101172]"])
+        # plan.target_dir 同步回写为实际复用目录，保障下游按目录同步与核验一致
+        self.assertEqual(organize["plan"][0]["target_dir"], "吞噬星空 (2020) [tmdbid=101172]/Season 01")
 
 
 if __name__ == "__main__":

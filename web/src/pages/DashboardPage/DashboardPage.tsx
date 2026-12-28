@@ -161,6 +161,7 @@ export default function DashboardPage() {
   const [busy, setBusy] = useState<Set<string>>(new Set());
   const [enablingSource, setEnablingSource] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [openConflict, setOpenConflict] = useState(false);
   // 检片台手选保存目录提升到父层：键盘 Enter 与舞台按钮必须用同一份选择，避免 Enter 静默落自动目录。
   const [deskDir, setDeskDir] = useState('');
   const [dirTaskId, setDirTaskId] = useState<string | null>(null);
@@ -480,7 +481,8 @@ export default function DashboardPage() {
           dir={deskDir}
           onDirChange={setDeskDir}
           busy={currentItem ? busy.has(currentItem.task_id) : false}
-          onOpenDetail={(id) => setOpenId(id)}
+          onOpenDetail={(id) => { setOpenConflict(false); setOpenId(id); }}
+          onResolveConflict={(id) => { setOpenConflict(true); setOpenId(id); }}
           onAct={(target, action, opts) => void act(target, action, opts)}
           onIgnoreWork={(target) => void ignoreWork(target)}
         />
@@ -661,7 +663,8 @@ export default function DashboardPage() {
 
       <TaskDetailSheet
         taskId={openId}
-        onClose={() => setOpenId(null)}
+        autoOpenConflict={openConflict}
+        onClose={() => { setOpenId(null); setOpenConflict(false); }}
         onChanged={refresh}
         saveDirs={saveDirs ? { dirs: saveDirs.save_dirs, paths: saveDirs.save_dir_paths } : undefined}
       />

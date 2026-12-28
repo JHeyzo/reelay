@@ -316,12 +316,55 @@ export function SearchWorkspace({
       .join(' · ');
   }, [ownedEpisodes]);
 
-  const missingVisibleIds = useMemo(
-    () => visibleItems.filter((it) => !isOwnedEpisode(it)).map((it) => it.item_id),
+  const missingVisibleIds = useMemo(() => {
+    const resScore = (res: string | null | undefined): number => {
+      const r = (res || '').toLowerCase();
+      if (r.includes('2160') || r.includes('4k')) return 4;
+      if (r.includes('1080')) return 3;
+      if (r.includes('720')) return 2;
+      return r ? 1 : 0;
+    };
+    const rankItem = (it: IMediaResource['items'][number]): number => {
+      const p = probeMap[it.item_id];
+      const aliveScore = p
+        ? (p.status === 'cold'
+          ? -100000
+          : p.status === 'hot'
+            ? 20000 + Math.min(p.seeders, 9999)
+            : p.status === 'warm'
+              ? 10000 + Math.min(p.seeders, 9999)
+              : 0)
+        : 500;
+      const watermarkPenalty = it.has_watermark ? -500 : 0;
+      return aliveScore + resScore(it.resolution) * 100 + watermarkPenalty + (it.has_magnet ? 10 : 0);
+    };
+
+    const bestByEp = new Map<string, IMediaResource['items'][number]>();
+    const unkeyed: string[] = [];
+    for (const it of visibleItems) {
+      if (isOwnedEpisode(it)) continue;
+      if (it.episode != null) {
+        const key = `${it.season ?? 0}:${it.episode}`;
+        const prev = bestByEp.get(key);
+        if (!prev || rankItem(it) > rankItem(prev)) {
+          bestByEp.set(key, it);
+        }
+      } else {
+        unkeyed.push(it.item_id);
+      }
+    }
+    if (bestByEp.size > 0) {
+      // 存在明确单集条目时，每缺集只勾最优 1 条，不混入整季包避免重复提交
+      return [...bestByEp.values()].map((it) => it.item_id);
+    }
+    return unkeyed.slice(0, 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleItems, ownedEpisodes, probeMap]);
+  const ownedVisibleCount = useMemo(
+    () => visibleItems.filter((it) => isOwnedEpisode(it)).length,
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [visibleItems, ownedEpisodes],
   );
-  const ownedVisibleCount = visibleItems.length - missingVisibleIds.length;
   const allVisiblePicked = visibleItems.length > 0 && visibleItems.every((it) => picked.has(it.item_id));
 
   const togglePick = (id: string) => {
@@ -335,11 +378,12 @@ export function SearchWorkspace({
 
   const pickMissingVisible = () => {
     if (!missingVisibleIds.length) return;
+    const chosen = new Set(missingVisibleIds);
     setPicked((prev) => {
       const next = new Set(prev);
       for (const it of visibleItems) {
-        if (isOwnedEpisode(it)) next.delete(it.item_id);
-        else next.add(it.item_id);
+        if (chosen.has(it.item_id)) next.add(it.item_id);
+        else next.delete(it.item_id);
       }
       return next;
     });
@@ -620,9 +664,9 @@ export function SearchWorkspace({
                       : '磁力测活'}
                 </Button>
               ) : null}
-              {ownedVisibleCount > 0 && missingVisibleIds.length > 0 ? (
+              {missingVisibleIds.length > 0 && (ownedVisibleCount > 0 || missingVisibleIds.length < visibleItems.length) ? (
                 <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-[11.5px]" onClick={pickMissingVisible}>
-                  仅选缺集 ({missingVisibleIds.length})
+                  {ownedVisibleCount > 0 ? `仅选缺集 (${missingVisibleIds.length})` : `每集选最优 (${missingVisibleIds.length})`}
                 </Button>
               ) : null}
               <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-[11.5px]" onClick={togglePickAllVisible}>

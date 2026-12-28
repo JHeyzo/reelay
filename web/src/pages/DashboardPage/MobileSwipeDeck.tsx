@@ -31,6 +31,7 @@ export function MobileSwipeDeck({
   onDirChange,
   busy,
   onOpenDetail,
+  onResolveConflict,
   onAct,
   onIgnoreWork,
 }: {
@@ -46,6 +47,7 @@ export function MobileSwipeDeck({
   onDirChange: (next: string) => void;
   busy: boolean;
   onOpenDetail: (taskId: string) => void;
+  onResolveConflict?: (taskId: string) => void;
   onAct: (item: IInboxItem, action: PostedAction, opts?: { dir?: string }) => void;
   onIgnoreWork: (item: IInboxItem) => void;
 }) {
@@ -580,7 +582,7 @@ export function MobileSwipeDeck({
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => onOpenDetail(item.task_id)}
+                      onClick={() => (onResolveConflict ? onResolveConflict(item.task_id) : onOpenDetail(item.task_id))}
                       className="press flex h-10 items-center justify-center gap-1.5 rounded-xl bg-primary px-2 text-[13px] font-bold text-primary-foreground shadow-sm disabled:opacity-40"
                     >
                       <span className="truncate">处理冲突</span>

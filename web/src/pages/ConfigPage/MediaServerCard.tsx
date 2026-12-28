@@ -321,19 +321,19 @@ export function MediaServerCard({
 
       <Panel
         icon={Workflow}
-        title="入库后下游联动（MoviePilot STRM + Jellyfin 扫库）"
-        description="115 整理入库完成后自动防抖合并触发 MoviePilot 生成 STRM，并延迟触发 Jellyfin 扫库；推荐「按入库目录精准同步」，只扫本次变动文件夹，库再大也不刷爆 115。"
+        title="入库后下游联动（可选 · STRM / 媒体库扫库）"
+        description="完全可选：不接入也能正常整理进 115。开启后在整理完成时自动防抖合并通知下游（内置 MoviePilot P115StrmHelper 路径，也支持自定义接口）并延迟触发媒体服务器扫库；推荐按入库目录精准同步，库再大也不刷爆网盘。"
         actions={(
           <Switch
             checked={mpEnabled}
-            aria-label="开启 MoviePilot 入库联动"
+            aria-label="开启下游 STRM 入库联动"
             onCheckedChange={(v) => setField('downstream', 'moviepilot_enabled', v)}
           />
         )}
       >
         <div className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="MoviePilot 地址" hint="填写容器可访问的地址，如 http://192.168.1.10:3000">
+            <Field label="下游服务地址（如 MoviePilot）" hint="填写容器可访问的地址，如 http://192.168.1.10:3000">
               <MaskedInput
                 value={mpBaseUrl}
                 placeholder="http://192.168.1.10:3000"
@@ -354,7 +354,7 @@ export function MediaServerCard({
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="精准按目录接口路径" hint="P115StrmHelper 官方按路径生成 STRM 接口（同时拉取同目录字幕）">
+            <Field label="精准按目录接口路径" hint="默认对接 P115StrmHelper 按路径生成 STRM 接口（支持修改为其他兼容接口）">
               <Input
                 value={mpByPathEndpoint}
                 placeholder="/api/v1/plugin/P115StrmHelper/api_strm_sync_create_by_path"
@@ -390,7 +390,7 @@ export function MediaServerCard({
               secrets={secrets}
               onSaved={onSecrets}
               placeholder="MoviePilot 环境变量中的 API_TOKEN"
-              hint="存在独立密钥文件中（不写明文进配置、日志自动脱敏），请求时以 ?token=... 附带。"
+              hint="存在独立密钥文件中（不写明文进配置、日志自动脱敏）；精准按目录接口走 X-API-KEY 请求头，全量接口附带 ?token=。"
             />
           )}
 
