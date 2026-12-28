@@ -389,8 +389,34 @@ class TaskOpsMixin(ServiceBase):
         ctx.log("由管理端请求重新解析")
         self._update(ctx, expected=previous, reset_retries=True)
 
-    async def requeue_organize(self, task_id: str, *, save_dir_alias: str | None = None,
-                               conflict: str | None = None) -> None:
+    def _sibling_conflict_tasks(self, ctx: PipelineContext) -> list[PipelineContext]:
+        """找出同作品其他处于 need_manual 且存在待决整理冲突的任务（不含自身）。"""
+        if not ctx or not ctx.parsed or not (ctx.parsed.title or "").strip():
+            return []
+        from .. import works
+        target_work = works.of(ctx.parsed, ctx.meta.get("tmdb"))
+        if not target_work.get("title") and not target_work.get("tmdb"):
+            return []
+        out: list[PipelineContext] = []
+        for _, other in self.store.list_task_contexts([TaskState.NEED_MANUAL], limit=200):
+            if other.task_id == ctx.task_id or not other.parsed:
+                continue
+            org = other.meta.get("organize") or {}
+            if not org.get("pending_conflict") or not (other.meta.get("storage") or {}).get("landed"):
+                continue
+            if works.same(target_work, works.of(other.parsed, other.meta.get("tmdb"))):
+                out.append(other)
+        return out
+
+    async def requeue_organize(
+        self,
+        task_id: str,
+        *,
+        save_dir_alias: str | None = None,
+        conflict: str | None = None,
+        apply_all: bool = False,
+        include_same_work: bool = False,
+    ) -> dict[str, Any]:
         """conflict 是库里已有同一集 / 同一部时人工的选择：skip 删除本次转存的文件，replace 覆盖保存。"""
         ctx = self._require_context(task_id)
         if ctx.state != TaskState.NEED_MANUAL:
@@ -414,20 +440,28 @@ class TaskOpsMixin(ServiceBase):
         organize.pop("base_cid", None)
         if not ctx.ns("storage").get("landed"):
             raise ConflictError("任务没有已落地文件记录，不能只重新整理")
+        siblings = self._sibling_conflict_tasks(ctx) if (conflict and include_same_work) else []
         pending = organize.pop("pending_conflict", None)
         if conflict:
             organize["resolve"] = conflict
-            organize["resolve_target"] = {
-                "target": f"{pending.get('target_dir') or ''}/{pending.get('target_name') or ''}",
-                "existing_id": str((pending.get("existing") or {}).get("id") or ""),
-                "incoming_id": str((pending.get("incoming") or {}).get("id") or ""),
-            }
-            existing = (pending.get("existing") or {}).get("name")
-            ctx.log(f"管理端选择删除本次转存的文件，保留库里的「{existing}」" if conflict == "skip"
-                    else f"管理端选择覆盖保存，替换库里的「{existing}」")
+            if apply_all:
+                organize["resolve_all"] = True
+                organize.pop("resolve_target", None)
+                ctx.log("管理端选择整任务删除转存文件" if conflict == "skip" else "管理端选择整任务覆盖保存")
+            else:
+                organize.pop("resolve_all", None)
+                organize["resolve_target"] = {
+                    "target": f"{pending.get('target_dir') or ''}/{pending.get('target_name') or ''}",
+                    "existing_id": str((pending.get("existing") or {}).get("id") or ""),
+                    "incoming_id": str((pending.get("incoming") or {}).get("id") or ""),
+                }
+                existing = (pending.get("existing") or {}).get("name")
+                ctx.log(f"管理端选择删除本次转存的文件，保留库里的「{existing}」" if conflict == "skip"
+                        else f"管理端选择覆盖保存，替换库里的「{existing}」")
         else:
             organize.pop("resolve", None)
             organize.pop("resolve_target", None)
+            organize.pop("resolve_all", None)
         ctx.state = TaskState.QUEUED
         ctx.ns("task")["action"] = "organize_only"
         ctx.ns("task")["generation"] = ctx.ns("task").get("generation", 0) + 1
@@ -435,6 +469,20 @@ class TaskOpsMixin(ServiceBase):
         ctx.ns("task")["retry_from"] = TaskState.QUEUED.value
         ctx.log("由管理端请求按当前命名重新整理，不重复转存")
         self._update(ctx, expected=TaskState.NEED_MANUAL, reset_retries=True)
+
+        extra_ok = 0
+        for other in siblings:
+            try:
+                await self.requeue_organize(
+                    other.task_id,
+                    conflict=conflict,
+                    apply_all=True,
+                    include_same_work=False,
+                )
+                extra_ok += 1
+            except Exception as exc:  # noqa: BLE001 - 单条同剧任务异常不阻断主任务与其他同剧任务
+                log.warning("一并处理同剧冲突任务 %s 失败：%s", other.task_id, exc)
+        return {"applied_tasks": 1 + extra_ok, "extra_tasks": extra_ok}
 
     def _require_unknown_transfer(self, task_id: str) -> PipelineContext:
         ctx = self._require_context(task_id)

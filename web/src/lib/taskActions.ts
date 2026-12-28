@@ -22,6 +22,8 @@ export const ACTION_DONE: Record<PostedAction, string> = {
 export interface ActionOptions {
   dir?: string;
   conflict?: ConflictChoice;
+  applyAll?: boolean;
+  includeSameWork?: boolean;
   confirmMismatch?: boolean;
   confirmUnavailable?: boolean;
   approvalRound?: number;
@@ -29,7 +31,12 @@ export interface ActionOptions {
 
 /** 操作的请求体：确认与重新整理可指定保存目录（空 = 自动分类 / 保持当前目录），处理冲突要带上选择。 */
 export function actionBody(action: PostedAction, options: ActionOptions = {}): unknown {
-  if (action === 'resolve_conflict') return { conflict: options.conflict };
+  if (action === 'resolve_conflict') {
+    const body: Record<string, unknown> = { conflict: options.conflict };
+    if (options.applyAll) body.apply_all = true;
+    if (options.includeSameWork) body.include_same_work = true;
+    return body;
+  }
   if (action === 'approve') {
     const body: Record<string, unknown> = { save_dir_alias: options.dir || null };
     if (options.confirmMismatch) body.confirm_mismatch = true;

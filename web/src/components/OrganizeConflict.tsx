@@ -1,4 +1,5 @@
-import { FileVideo, FolderTree, Replace, Trash2 } from 'lucide-react';
+import { CheckSquare, FileVideo, FolderTree, Replace, Square, Trash2 } from 'lucide-react';
+import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { sizeText } from '@/lib/format';
@@ -49,19 +50,63 @@ export function ConflictButtons({ conflict, busy, onChoose, size = 'sm' }: {
   );
 }
 
+export interface ConflictApplyOptions {
+  applyAll?: boolean;
+  includeSameWork?: boolean;
+}
+
 /**
  * 有整理冲突时的「重新整理」：直接重新整理只会再撞上同一个冲突，所以先选怎么处理——
  * 删除本次转存的文件、覆盖保存，或者（改过命名、目录设置后）按当前设置重新规划位置。
  * 弹窗里已列出两份文件，选择即执行，不再二次确认。
  */
-export function ConflictDialog({ conflict, open, onOpenChange, onChoose, canReplan }: {
-  conflict: IOrganizeConflict; open: boolean; onOpenChange: (open: boolean) => void;
+export function ConflictDialog({
+  conflict,
+  open,
+  onOpenChange,
+  onChoose,
+  canReplan,
+  isMultiEpisode = false,
+  siblingConflictCount = 0,
+}: {
+  conflict: IOrganizeConflict;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   /** undefined 表示不处理冲突、按当前设置重新整理。 */
-  onChoose: (choice: ConflictChoice | undefined) => void;
+  onChoose: (choice: ConflictChoice | undefined, opts?: ConflictApplyOptions) => void;
   /** 服务端是否允许不带选择的重新整理。 */
   canReplan: boolean;
+  /** 本任务包含多集（用于展示默认勾选的「同时应用到本任务其余冲突集」）。 */
+  isMultiEpisode?: boolean;
+  /** 同作品还有多少条其他待处理冲突任务。 */
+  siblingConflictCount?: number;
 }) {
-  const pick = (choice: ConflictChoice | undefined) => { onOpenChange(false); onChoose(choice); };
+  const showBatch = isMultiEpisode || siblingConflictCount > 0;
+  const [prevOpen, setPrevOpen] = useState(open);
+  const [applyBatch, setApplyBatch] = useState(true);
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    if (open) setApplyBatch(true);
+  }
+
+  const pick = (choice: ConflictChoice | undefined) => {
+    onOpenChange(false);
+    if (!choice) {
+      onChoose(undefined);
+      return;
+    }
+    onChoose(choice, showBatch && applyBatch ? {
+      applyAll: true,
+      includeSameWork: siblingConflictCount > 0,
+    } : undefined);
+  };
+
+  const batchLabel = siblingConflictCount > 0
+    ? (isMultiEpisode
+      ? `同时应用到本任务其余集及另 ${siblingConflictCount} 条同剧冲突`
+      : `一并应用到本剧全部 ${siblingConflictCount + 1} 处冲突`)
+    : '同时应用到本任务其余冲突集';
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="gap-4 p-5 sm:max-w-lg">
@@ -72,6 +117,18 @@ export function ConflictDialog({ conflict, open, onOpenChange, onChoose, canRepl
           </DialogDescription>
         </DialogHeader>
         <OrganizeConflict conflict={conflict} />
+        {showBatch ? (
+          <button
+            type="button"
+            onClick={() => setApplyBatch((v) => !v)}
+            className="press flex w-full items-center gap-2 rounded-lg border border-primary/35 bg-primary/8 px-3 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-primary/12"
+          >
+            {applyBatch
+              ? <CheckSquare className="size-4 shrink-0 text-primary-ink" />
+              : <Square className="size-4 shrink-0 text-faint" />}
+            <span>{batchLabel}</span>
+          </button>
+        ) : null}
         {canReplan ? (
           <p className="text-xs leading-5 text-muted-foreground">
             改过命名模板或目录设置的话，也可以按当前设置重新规划位置；新位置仍然冲突时会再请你选择。

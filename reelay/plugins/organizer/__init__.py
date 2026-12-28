@@ -426,7 +426,7 @@ class Organizer(_MediaLibrary):
             await run_blocking(self._apply_sync, ctx, ctx.parsed, plan, drive)
             await run_blocking(self._cleanup, ctx, drive)
             ctx.ns("organize")["applied"] = True
-            for key in ("error", "pending_conflict", "resolve", "resolve_target", "skipped", "pending_removals", "dir_changed"):
+            for key in ("error", "pending_conflict", "resolve", "resolve_target", "resolve_all", "skipped", "pending_removals", "dir_changed"):
                 ctx.ns("organize").pop(key, None)
             ctx.log("整理文件 ID、目录和名称全部读回核验通过")
         except StorageBusy:
@@ -853,11 +853,15 @@ class Organizer(_MediaLibrary):
                 # 同名的先处理（覆盖后目标名要空出来），其余按名称排定，重放时顺序不变
                 others.sort(key=lambda x: (x.get("name") != target_name, x.get("name") or ""))
                 manual_choice = organize.get("resolve")
+                resolve_all = bool(organize.get("resolve_all"))
                 rt = organize.get("resolve_target")
                 item_strategy = base_strategy
                 used_manual_resolve = False
                 if manual_choice:
-                    if isinstance(rt, dict):
+                    if resolve_all:
+                        item_strategy = manual_choice
+                        used_manual_resolve = True
+                    elif isinstance(rt, dict):
                         bound_target = str(rt.get("target") or "")
                         bound_existing = str(rt.get("existing_id") or "")
                         bound_incoming = str(rt.get("incoming_id") or "")
@@ -887,8 +891,8 @@ class Organizer(_MediaLibrary):
                 action, target_name, removed = self._resolve_conflict(
                     ctx, item_strategy, drive, target_cid, item, source_id, current["parent_id"], others, candidate,
                     target_items=current_entries)
-                if used_manual_resolve:
-                    # 一次性消费该处人工冲突裁决，绝不复用到下一处未展示的冲突文件
+                if used_manual_resolve and not resolve_all:
+                    # 默认一次性消费该处人工冲突裁决；仅当用户显式开启 resolve_all 时才沿用到本任务其余冲突集
                     organize.pop("resolve", None)
                     organize.pop("resolve_target", None)
                 if removed:

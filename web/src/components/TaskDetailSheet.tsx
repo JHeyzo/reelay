@@ -175,7 +175,11 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
     }).then((ok) => { if (ok) onClose(); });
   };
 
-  const run = async (action: PostedAction, conflictChoice?: ConflictChoice) => {
+  const run = async (
+    action: PostedAction,
+    conflictChoice?: ConflictChoice,
+    conflictOpts?: { applyAll?: boolean; includeSameWork?: boolean },
+  ) => {
     if (!detail) return;
     setBusy(true);
     setActionError('');
@@ -194,12 +198,14 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
       const taskMeta = (current.context.meta?.task ?? {}) as NonNullable<TaskMeta['task']>;
       const isMismatchReconfirm = Boolean(extMeta.movie_in_library && extMeta.upgrade_basis === 'mismatch_reconfirm');
       const isUnavailableReconfirm = Boolean(extMeta.unavailable);
-      await taskApi.act(
+      const resp = await taskApi.act(
         detail.task_id,
         ACTION_ENDPOINT[action],
         actionBody(action, {
           dir: targetDir,
           conflict: conflictChoice,
+          applyAll: conflictOpts?.applyAll,
+          includeSameWork: conflictOpts?.includeSameWork,
           ...(action === 'approve' && isMismatchReconfirm
             ? { confirmMismatch: true, approvalRound: taskMeta.approval_round ?? 0 }
             : action === 'approve' && isUnavailableReconfirm
@@ -208,13 +214,20 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
                 ? { approvalRound: taskMeta.approval_round }
                 : {}),
         }),
-      );
+      ) as { applied_tasks?: number } | undefined;
+      const appliedCount = typeof resp?.applied_tasks === 'number' ? resp.applied_tasks : 1;
+      const conflictToast = conflictChoice
+        ? (appliedCount > 1
+          ? `${CONFLICT_DONE[conflictChoice]}（已一并处理本剧 ${appliedCount} 条冲突任务）`
+          : conflictOpts?.applyAll
+            ? `${CONFLICT_DONE[conflictChoice]}（已应用到本任务全部集）`
+            : CONFLICT_DONE[conflictChoice])
+        : null;
       finish(
-        conflictChoice
-          ? CONFLICT_DONE[conflictChoice]
-          : action === 'approve'
+        conflictToast
+          ?? (action === 'approve'
             ? `已加入转存队列「${parsed?.title ?? '资源'}」`
-            : ACTION_DONE[action],
+            : ACTION_DONE[action]),
       );
     } catch (err) {
       const base = errorMessage(err, '操作失败');
@@ -869,7 +882,13 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
                 open={choosing}
                 onOpenChange={setChoosing}
                 canReplan={can('reorganize')}
-                onChoose={(choice) => void (choice ? run('resolve_conflict', choice) : run('reorganize'))}
+                isMultiEpisode={
+                  (Array.isArray((meta.storage as { landed?: unknown[] } | undefined)?.landed)
+                    && ((meta.storage as { landed?: unknown[] }).landed?.length ?? 0) > 1)
+                  || (parsed?.episodes?.length ?? 0) > 1
+                }
+                siblingConflictCount={detail.sibling_conflict_count ?? 0}
+                onChoose={(choice, opts) => void (choice ? run('resolve_conflict', choice, opts) : run('reorganize'))}
               />
             </Section>
           ) : null}

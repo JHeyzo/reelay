@@ -563,6 +563,35 @@ class TestOrganizeOnDrive(unittest.IsolatedAsyncioTestCase):
         # plan.target_dir 同步回写为实际复用目录，保障下游按目录同步与核验一致
         self.assertEqual(organize["plan"][0]["target_dir"], "吞噬星空 (2020) [tmdbid=101172]/Season 01")
 
+    async def test_resolve_all_applies_to_every_conflicting_episode_in_task(self):
+        show_dir = self.drive.add(0, "听见你的爱", is_dir=True)
+        old_e1 = self.drive.add(show_dir, "S01E01.mkv", size=100)
+        old_e2 = self.drive.add(show_dir, "S01E02.mkv", size=100)
+        new_e1 = self.drive.add(self.STAGE, "Show.S01E01.1080p.mkv", size=60)
+        new_e2 = self.drive.add(self.STAGE, "Show.S01E02.1080p.mkv", size=60)
+        ctx = PipelineContext(raw=RawMessage(source="@b", msg_id="batch-conflict", text="x"))
+        ctx.parsed = ParsedResource(
+            is_media=True, media_type="tv", title="听见你的爱", season=1, episodes=[1, 2],
+        )
+        ctx.save_dir_cid, ctx.result = 0, {"verified": True}
+        ctx.ns("storage").update(
+            landed=[
+                {"id": new_e1, "name": "Show.S01E01.1080p.mkv", "size": 60},
+                {"id": new_e2, "name": "Show.S01E02.1080p.mkv", "size": 60},
+            ],
+            manifest={"staging_cid": self.STAGE},
+        )
+        # 开启 resolve_all 后，两集冲突一次性全部覆盖完成且清理标记
+        ctx.ns("organize").update(resolve="replace", resolve_all=True)
+        self.store.save_task(ctx)
+        organize = await self.organize(ctx, conflict="manual")
+        self.assertTrue(organize["applied"], organize.get("error"))
+        self.assertEqual(sorted(self.deleted_files()), sorted([old_e1, old_e2]))
+        self.assertNotIn("resolve", organize)
+        self.assertNotIn("resolve_all", organize)
+        self.assertEqual(self.drive.items[new_e1]["parent_id"], show_dir)
+        self.assertEqual(self.drive.items[new_e2]["parent_id"], show_dir)
+
 
 if __name__ == "__main__":
     unittest.main()

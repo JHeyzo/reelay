@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field
 class ActionPayload(BaseModel):
     save_dir_alias: str | None = None
     conflict: Literal["skip", "replace"] | None = None  # 重新整理时处理文件冲突
+    apply_all: bool = False  # 同一任务内其余冲突集沿用本次冲突裁决
+    include_same_work: bool = False  # 一并按同一裁决处理同作品其他待处理冲突任务
     confirm_mismatch: bool = False  # 电影实测画质未高于库中版本或正片变更时的独立二次确认
     confirm_unavailable: bool = False  # 本地影视库索引不可用时忽略核对仍要转存的独立确认
     approval_round: int | None = None  # 绑定当前审批轮次，拒绝过时重试/旧卡片回调
@@ -116,8 +118,14 @@ def router(service) -> APIRouter:
 
     @api.post("/api/tasks/{task_id}/reorganize")
     async def reorganize(task_id: str, payload: ActionPayload):
-        await service.requeue_organize(task_id, save_dir_alias=payload.save_dir_alias, conflict=payload.conflict)
-        return {"ok": True}
+        result = await service.requeue_organize(
+            task_id,
+            save_dir_alias=payload.save_dir_alias,
+            conflict=payload.conflict,
+            apply_all=bool(payload.apply_all),
+            include_same_work=bool(payload.include_same_work),
+        )
+        return {"ok": True, **(result if isinstance(result, dict) else {})}
 
     @api.post("/api/tasks/{task_id}/accept-partial")
     async def accept_partial(task_id: str):

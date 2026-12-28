@@ -443,7 +443,7 @@ class _TransferMixin(_DeliveryMixin):
                 identity_cid not in (None, "") and str(identity_cid) != str(ctx.save_dir_cid or "")
             )
             needs_conflict_resolution = bool(
-                org.get("pending_conflict") or org.get("resolve") or org.get("resolve_target")
+                org.get("pending_conflict") or org.get("resolve") or org.get("resolve_target") or org.get("resolve_all")
             )
             if verified and (needs_dir_migration or needs_conflict_resolution):
                 if org.get("applied") is not True or str(org.get("base_cid") or "") != str(ctx.save_dir_cid or ""):

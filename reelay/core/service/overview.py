@@ -301,6 +301,8 @@ class OverviewMixin(ServiceBase):
         record["actions"] = self.task_actions(ctx)
         record["cloud_recheck"] = self._cloud_recheck_info(ctx)
         record["manual_candidates"] = list(((ctx.meta.get("storage") or {}).get("manual_candidates") or [])) if ctx else []
+        has_conflict = bool(ctx and ((ctx.meta.get("organize") or {}).get("pending_conflict")))
+        record["sibling_conflict_count"] = len(self._sibling_conflict_tasks(ctx)) if has_conflict else 0
         record.update(self._auto_target(ctx if record["state"] == TaskState.PENDING_APPROVAL.value else None))
         if record["state"] in (TaskState.FAILED.value, TaskState.NEED_MANUAL.value):
             record["explanation"] = self.explanation(task_id, record["state"])

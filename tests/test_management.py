@@ -142,6 +142,47 @@ class TestManagementService(unittest.TestCase):
         self.assertEqual(mapping["S01E02.mkv"], "测试剧 - S01E02 - 第 2 集.mkv")
         self.assertEqual(mapping["S01E01.mp4"], "测试剧 - S01E01 - 第 1 集.mp4")
 
+    def test_reorganize_conflict_applies_to_same_work_siblings(self):
+        def make_conflict(msg_id: str, title: str, ep: int):
+            ctx = self._task(
+                TaskState.NEED_MANUAL,
+                landed=[{"id": f"f{ep}", "name": f"S01E0{ep}.mkv"}],
+            )
+            ctx.parsed.title = title
+            ctx.parsed.episodes = [ep]
+            ctx.ns("organize")["pending_conflict"] = {
+                "target_dir": f"{title}/Season 01",
+                "target_name": f"{title} - S01E0{ep}.mkv",
+                "existing": {"id": f"old{ep}", "name": f"old{ep}.mkv", "size": 100},
+                "incoming": {"id": f"f{ep}", "name": f"S01E0{ep}.mkv", "size": 50},
+            }
+            self.store.save_task(ctx)
+            return ctx
+
+        t1 = make_conflict("m1", "听见你的爱", 8)
+        t2 = make_conflict("m2", "听见你的爱", 9)
+        other = make_conflict("m3", "另一部剧", 1)
+
+        # 详情里能正确算出同作品另有 1 条待处理冲突
+        detail = self.service.get_task(t1.task_id)
+        self.assertEqual(detail["sibling_conflict_count"], 1)
+
+        res = asyncio.run(
+            self.service.requeue_organize(
+                t1.task_id,
+                conflict="replace",
+                apply_all=True,
+                include_same_work=True,
+            )
+        )
+        self.assertEqual(res["applied_tasks"], 2)
+        self.assertEqual(self.store.get_task(t1.task_id).state, TaskState.QUEUED)
+        self.assertTrue(self.store.get_task(t1.task_id).ns("organize").get("resolve_all"))
+        self.assertEqual(self.store.get_task(t2.task_id).state, TaskState.QUEUED)
+        self.assertEqual(self.store.get_task(t2.task_id).ns("organize").get("resolve"), "replace")
+        # 不同作品的冲突任务不受影响
+        self.assertEqual(self.store.get_task(other.task_id).state, TaskState.NEED_MANUAL)
+
 
 if __name__ == "__main__":
     unittest.main()

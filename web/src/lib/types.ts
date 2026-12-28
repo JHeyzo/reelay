@@ -396,6 +396,8 @@ export interface ITaskDetail extends ITaskSummary {
   cloud_recheck?: ICloudRecheck | null;
   /** 电影多正片候选等待人工选择时的候选文件列表。 */
   manual_candidates?: Array<{ id?: string; name: string; size?: number | null }>;
+  /** 同作品其他处于待处理整理冲突状态的任务数量（不含自身）。 */
+  sibling_conflict_count?: number;
   /** 失败或待人工任务的原因与建议操作。 */
   explanation?: IExplanation | null;
   actions: TaskActionName[];
