@@ -380,7 +380,12 @@ export default function SettingsPage() {
             {tgSub === 'rules' ? (
               <SourcesTab config={config} catalog={catalog} update={update} />
             ) : (
-              <TelegramTab config={config} setField={setField} {...secretProps} />
+              <TelegramTab
+                config={config}
+                setField={setField}
+                {...secretProps}
+                onOwnerFilled={() => void draft.syncServerField('telegram.owner_id')}
+              />
             )}
           </div>
         );
