@@ -19,6 +19,7 @@ import { ErrorFallback } from '@/components/ErrorFallback';
 import { PipelineAlertStrip } from '@/components/PipelineAlertStrip';
 import { SubmitLinkDialog } from '@/components/SubmitLinkDialog';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Toaster } from '@/components/ui/sonner';
 import { isMac, useCommandShortcut } from '@/hooks/useCommandShortcut';
 import { refreshDashboard, useDashboard } from '@/hooks/useDashboard';
@@ -26,10 +27,31 @@ import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { usePullToRefresh } from '@/hooks/usePullToRefresh';
 import { UPDATE_PATH, useUpdateStatus } from '@/hooks/useUpdateStatus';
 import { fullTime } from '@/lib/format';
+import { preloadOnce } from '@/lib/lazyRoute';
 import { connectionMeta, REALTIME_LABELS, workerStatus as workerStatusOf } from '@/lib/status';
 import { openSubmitDialog, subscribeSubmitDialog, type SubmitDialogRequest } from '@/lib/submitDialog';
 import type { IDashboard } from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
+
+function preloadNavRoute(path: string): void {
+  if (path === '/config') {
+    preloadOnce('route:config', () => import('@/pages/ConfigPage/SettingsPage'));
+  } else if (path === '/library') {
+    preloadOnce('route:library', () => import('@/pages/LibraryPage/LibraryPage'));
+  } else if (path === '/dashboard') {
+    preloadOnce('route:dashboard', () => import('@/pages/DashboardPage/DashboardPage'));
+  }
+}
+
+function RouteFallback() {
+  return (
+    <div className="mx-auto w-full max-w-[1440px] space-y-4 px-4 py-5 sm:px-6 lg:px-8" role="status" aria-label="正在切换页面">
+      <Skeleton className="h-8 w-36 rounded-lg" />
+      <Skeleton className="h-28 w-full rounded-2xl" />
+      <Skeleton className="h-44 w-full rounded-2xl" />
+    </div>
+  );
+}
 
 type BadgeKey = 'pending' | 'failed';
 
@@ -355,6 +377,15 @@ export const Layout = () => {
   }), []);
 
   useEffect(() => {
+    // 空闲时提前把设置与影库路由 chunk 拉进内存，点击底部「设置」时直接秒开不卡顿
+    const timer = window.setTimeout(() => {
+      preloadNavRoute('/config');
+      preloadNavRoute('/library');
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
     if (!submitOpen || saveDirs.length > 0) return;
     configApi.get()
       .then((res) => setSaveDirs(Object.keys((res.config.save_dirs as Record<string, unknown>) ?? {})))
@@ -406,8 +437,10 @@ export const Layout = () => {
               <NavLink
                 key={item.path}
                 to={item.path}
+                onPointerEnter={() => preloadNavRoute(item.path)}
+                onFocus={() => preloadNavRoute(item.path)}
                 className={cn(
-                  'press relative inline-flex h-8 items-center gap-1.5 rounded-md px-4 text-[13.5px] transition-colors',
+                  'press touch-manipulation relative inline-flex h-8 items-center gap-1.5 rounded-md px-4 text-[13.5px] transition-colors',
                   active
                     ? 'bg-accent font-semibold text-foreground after:absolute after:inset-x-4 after:-bottom-[13px] after:h-[2px] after:bg-primary'
                     : 'text-muted-foreground hover:bg-accent/65 hover:text-foreground',
@@ -490,7 +523,7 @@ export const Layout = () => {
       <main className={cn('min-w-0 flex-1', isDashboard && 'flex min-h-0 flex-col')}>
         <PipelineAlertStrip dashboard={status.dashboard} compact={isDashboard} />
         <ErrorBoundary FallbackComponent={ErrorFallback} resetKeys={[pathname]}>
-          <Suspense fallback={null}><Outlet context={update} /></Suspense>
+          <Suspense fallback={<RouteFallback />}><Outlet context={update} /></Suspense>
         </ErrorBoundary>
       </main>
 
@@ -515,11 +548,11 @@ export const Layout = () => {
       ) : null}
 
       {/* 移动端底部浮动 Dock：对称 3 主入口（审片 / 影库 / 设置），轻盈无硬框与上方卡片区分层次 */}
-      <nav aria-label="主导航" className="glass-overlay glass-blur fixed inset-x-5 bottom-[calc(0.5rem+env(safe-area-inset-bottom))] z-30 grid grid-cols-3 rounded-2xl p-1 shadow-[0_8px_28px_rgba(0,0,0,0.38)] ring-1 ring-white/8 lg:hidden">
+      <nav aria-label="主导航" data-no-pull className="glass-overlay glass-blur fixed inset-x-5 bottom-[calc(0.5rem+env(safe-area-inset-bottom))] z-30 grid grid-cols-3 rounded-2xl p-1 shadow-[0_8px_28px_rgba(0,0,0,0.38)] ring-1 ring-white/8 lg:hidden">
         {tabIndex >= 0 ? (
           <span
             aria-hidden
-            className="absolute inset-y-1 left-1 w-[calc((100%-0.5rem)/3)] rounded-xl bg-primary/14 transition-transform duration-300 ease-(--ease-out-strong)"
+            className="pointer-events-none absolute inset-y-1 left-1 w-[calc((100%-0.5rem)/3)] rounded-xl bg-primary/14 transition-transform duration-300 ease-(--ease-out-strong)"
             style={{ transform: `translateX(${tabIndex * 100}%)` }}
           />
         ) : null}
@@ -531,8 +564,10 @@ export const Layout = () => {
             <NavLink
               key={item.path}
               to={item.path}
+              onTouchStart={() => preloadNavRoute(item.path)}
+              onPointerEnter={() => preloadNavRoute(item.path)}
               className={cn(
-                'press relative flex flex-col items-center gap-0.5 rounded-xl py-1.5 text-[11px] font-medium transition-colors',
+                'press touch-manipulation relative flex flex-col items-center gap-0.5 rounded-xl py-1.5 text-[11px] font-medium transition-colors',
                 active ? 'text-primary-ink' : 'text-muted-foreground',
               )}
             >
@@ -540,7 +575,7 @@ export const Layout = () => {
               <span>{item.label}</span>
               {count ? (
                 <span className={cn(
-                  'absolute left-1/2 top-0.5 ml-2 min-w-4 rounded-full px-1 text-center font-mono text-[10px] font-semibold leading-4',
+                  'pointer-events-none absolute left-1/2 top-0.5 ml-2 min-w-4 rounded-full px-1 text-center font-mono text-[10px] font-semibold leading-4',
                   item.badge === 'failed'
                     ? 'bg-destructive text-destructive-foreground'
                     : 'bg-primary text-primary-foreground',

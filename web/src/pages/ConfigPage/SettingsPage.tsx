@@ -3,28 +3,19 @@ import {
   ArrowLeft, ChartColumn, ChevronDown, ChevronRight, Clapperboard, FolderCog, Globe, HardDrive,
   Loader2, LogOut, Plus, Radio, Save, ScrollText, SlidersHorizontal, Sparkles, Tv,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { authApi } from '@/api/auth';
-import Auth115Card from '@/components/Auth115Card';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { refreshDashboard, useDashboard } from '@/hooks/useDashboard';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
+import { lazyWithRetry } from '@/lib/lazyRoute';
 import { cn, errorMessage } from '@/lib/utils';
 import { obj, type Obj } from '@/lib/values';
-import { AppearanceTab } from './AppearanceTab';
-import { BasicTab } from './BasicTab';
-import { ChannelQuickRuleCard } from './ChannelQuickRuleCard';
 import { ConfigFrame } from './ConfigFrame';
-import { MediaServerCard } from './MediaServerCard';
-import {
-  BtbtlaSettingsSection,
-  LocalLibrarySettingsSection,
-  MorePluginsSection,
-  OrganizerSettingsSection,
-} from './PluginSectionPanel';
 import {
   buildPresetSections,
   countTelegramChannels,
@@ -33,9 +24,6 @@ import {
   STRATEGY_PRESETS,
   type StrategyPresetId,
 } from './presets';
-import { ProxyTab } from './ProxyTab';
-import { RecognitionTab } from './RecognitionTab';
-import { P115LimitsPanel, ServicesTab, SystemTab, TelegramTab } from './ServiceTabs';
 import {
   ALL_SETTINGS_ITEMS,
   DEFAULT_DESKTOP_SECTION,
@@ -46,11 +34,37 @@ import {
   type SettingsSectionId,
 } from './settingsNav';
 import { CONFIG_SECTIONS, SYSTEM_KEYS } from './shared';
-import { SourcesTab } from './SourcesTab';
 import { useConfigDraft } from './useConfigDraft';
-import { YysubTab } from './YysubTab';
+
+// 将设置各子页拆为独立按需 chunk：移动端打开设置首页只加载轻量总控与入口菜单，进具体子页再拉对应编辑器。
+const Auth115Card = lazyWithRetry(() => import('@/components/Auth115Card'));
+const AppearanceTab = lazyWithRetry(() => import('./AppearanceTab').then((m) => ({ default: m.AppearanceTab })));
+const BasicTab = lazyWithRetry(() => import('./BasicTab').then((m) => ({ default: m.BasicTab })));
+const ChannelQuickRuleCard = lazyWithRetry(() => import('./ChannelQuickRuleCard').then((m) => ({ default: m.ChannelQuickRuleCard })));
+const MediaServerCard = lazyWithRetry(() => import('./MediaServerCard').then((m) => ({ default: m.MediaServerCard })));
+const BtbtlaSettingsSection = lazyWithRetry(() => import('./PluginSectionPanel').then((m) => ({ default: m.BtbtlaSettingsSection })));
+const LocalLibrarySettingsSection = lazyWithRetry(() => import('./PluginSectionPanel').then((m) => ({ default: m.LocalLibrarySettingsSection })));
+const MorePluginsSection = lazyWithRetry(() => import('./PluginSectionPanel').then((m) => ({ default: m.MorePluginsSection })));
+const OrganizerSettingsSection = lazyWithRetry(() => import('./PluginSectionPanel').then((m) => ({ default: m.OrganizerSettingsSection })));
+const ProxyTab = lazyWithRetry(() => import('./ProxyTab').then((m) => ({ default: m.ProxyTab })));
+const RecognitionTab = lazyWithRetry(() => import('./RecognitionTab').then((m) => ({ default: m.RecognitionTab })));
+const P115LimitsPanel = lazyWithRetry(() => import('./ServiceTabs').then((m) => ({ default: m.P115LimitsPanel })));
+const ServicesTab = lazyWithRetry(() => import('./ServiceTabs').then((m) => ({ default: m.ServicesTab })));
+const SystemTab = lazyWithRetry(() => import('./ServiceTabs').then((m) => ({ default: m.SystemTab })));
+const TelegramTab = lazyWithRetry(() => import('./ServiceTabs').then((m) => ({ default: m.TelegramTab })));
+const SourcesTab = lazyWithRetry(() => import('./SourcesTab').then((m) => ({ default: m.SourcesTab })));
+const YysubTab = lazyWithRetry(() => import('./YysubTab').then((m) => ({ default: m.YysubTab })));
 
 const SETTINGS_KEYS = [...SYSTEM_KEYS, 'plugins'];
+
+function SectionLoading() {
+  return (
+    <div className="space-y-4" role="status" aria-label="正在加载设置项">
+      <Skeleton className="h-44 w-full rounded-2xl" />
+      <Skeleton className="h-32 w-full rounded-2xl" />
+    </div>
+  );
+}
 
 function StatusDot({ tone }: { tone: 'ok' | 'warn' | 'off' }) {
   return (
@@ -238,14 +252,15 @@ export default function SettingsPage() {
   const [openAddWebSite, setOpenAddWebSite] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
 
+  const requestedSection = resolveRequestedSection(searchParams);
+  const activeSection: SettingsSectionId | null = requestedSection ?? (isDesktop ? DEFAULT_DESKTOP_SECTION : null);
+
   useEffect(() => {
+    if (activeSection !== 'appearance_system') return;
     authApi.status()
       .then((s) => setAuthRequired(Boolean(s.auth_required)))
       .catch(() => undefined);
-  }, []);
-
-  const requestedSection = resolveRequestedSection(searchParams);
-  const activeSection: SettingsSectionId | null = requestedSection ?? (isDesktop ? DEFAULT_DESKTOP_SECTION : null);
+  }, [activeSection]);
 
   const selectSection = (id: SettingsSectionId | null) => {
     if (id !== 'channel_bt') setOpenAddWebSite(false);
@@ -586,7 +601,9 @@ export default function SettingsPage() {
                   )}
                 </div>
 
-                {renderActiveSection(activeSection)}
+                <Suspense fallback={<SectionLoading />}>
+                  {renderActiveSection(activeSection)}
+                </Suspense>
               </div>
             ) : (
               <div className="space-y-3.5 pb-4">
@@ -870,7 +887,9 @@ export default function SettingsPage() {
                 </aside>
 
                 <div className="min-w-0">
-                  {activeSection ? renderActiveSection(activeSection) : null}
+                  <Suspense fallback={<SectionLoading />}>
+                    {activeSection ? renderActiveSection(activeSection) : null}
+                  </Suspense>
                 </div>
               </div>
             </div>

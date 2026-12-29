@@ -1,8 +1,8 @@
 import {
   AlertTriangle, CheckCircle2, ChevronDown, Clock3, Copy, ExternalLink, FileCode2,
-  Globe, Pencil, Plus, RefreshCw, RotateCcw, Save, Trash2,
+  Globe, Pencil, Plus, RefreshCw, RotateCcw, Save, Trash2, Upload,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { toast } from 'sonner';
 import { configApi } from '@/api/config';
 import { Select } from '@/components/app/Select';
@@ -108,11 +108,13 @@ detail:
   title_pattern: '<h1[^>]*>(.*?)</h1>'
 `;
 
-const AI_CONFIG_PROMPT = `请参考下面这份 Reelay 通用资源站 YAML 模板，结合我随后发给你的网站列表页与详情页 HTML（或 RSS 片段），生成一份可以直接粘贴到 Reelay 的纯 YAML 配置：
+const AI_CONFIG_PROMPT = `请参考下面这份 Reelay 通用资源站 YAML 模板，结合我随后发给你的网站列表页与详情页 HTML（或 RSS 片段），生成一份可以直接上传或粘贴到 Reelay 的纯 YAML 配置：
 1. 保留所有必填字段（id / label / base_url / mode / listing.path），输出合法 YAML；
-2. 如果目标站点提供 RSS / Atom / Torznab，优先生成 mode: rss 版本；
-3. HTML 模式中 listing.link_pattern 必须包含命名捕获组 (?P<url>...) 和 (?P<title>...)，尽量包含 (?P<id>...)；
-4. 详情页默认会自动匹配标准 magnet:?xt=urn:btih:... 与 ed2k:// 链接，只有页面仅给 40 位 infohash 或格式特殊时才填写 detail.infohash_pattern / detail.magnet_pattern。`;
+2. 重要语法：所有包含 \\d / \\s / \\. 等反斜杠的正则表达式必须用单引号 '...' 包裹（内部单引号写 ''），严禁用双引号 "..."，否则 YAML 解析会报转义错误；
+3. 如果目标站点提供 RSS / Atom / Torznab，优先生成 mode: rss 版本；
+4. HTML 模式中 listing.item_split 是纯字符串字面量分隔符（不是正则），不把握时可省略；listing.link_pattern 必须包含命名捕获组 (?P<url>...) 和 (?P<title>...)，尽量包含 (?P<id>...)；
+5. 如果站点支持 GET 搜索，请顺带填写 search.path（用 {query} 代表关键词），这样该站点会自动接入「聚合搜片 / 换源重搜」；
+6. 能力边界：支持静态 HTML（GET）与 RSS/Atom/Torznab，自动提取 magnet:?xt=urn:btih:...、ed2k:// 链接或 40 位 infohash；暂不支持 JS 动态渲染（SPA）、POST 搜索表单、Cloudflare 盾验证或 115 分享链接。`;
 
 interface FetchResp {
   ok: boolean;
@@ -126,6 +128,8 @@ interface FetchResp {
   pending_count: number;
   errors: Record<string, string>;
 }
+
+const MAX_YAML_BYTES = 64_000;
 
 /** 网页资源源（web_sources）专用配置编辑器。 */
 export function WebSourcesEditor({
@@ -158,8 +162,12 @@ export function WebSourcesEditor({
   const [yamlOpen, setYamlOpen] = useState(initialAddOpen);
   const [yamlDraft, setYamlDraft] = useState(() => (initialAddOpen ? FALLBACK_RSS_YAML : ''));
   const [yamlEditingId, setYamlEditingId] = useState<string | null>(null);
+  const [yamlUploadedName, setYamlUploadedName] = useState<string | null>(null);
   const [yamlSaving, setYamlSaving] = useState(false);
+  const [yamlUploading, setYamlUploading] = useState(false);
+  const [yamlDragging, setYamlDragging] = useState(false);
   const [yamlDeletingId, setYamlDeletingId] = useState<string | null>(null);
+  const yamlFileInputRef = useRef<HTMLInputElement>(null);
 
   const statusQuery = useAsync(
     () => configApi.extensionAction<StatusResp>('web_sources', 'status', {}),
@@ -179,6 +187,7 @@ export function WebSourcesEditor({
       ? (yamlData?.examples?.html || FALLBACK_HTML_YAML)
       : (yamlData?.examples?.rss || FALLBACK_RSS_YAML);
     setYamlEditingId(null);
+    setYamlUploadedName(null);
     setYamlDraft(sample);
     setYamlOpen(true);
   };
@@ -186,8 +195,92 @@ export function WebSourcesEditor({
   const openEditYaml = (siteId: string) => {
     const found = yamlData?.templates?.find((t) => t.site_id === siteId);
     setYamlEditingId(siteId);
+    setYamlUploadedName(null);
     setYamlDraft(found?.content || FALLBACK_HTML_YAML);
     setYamlOpen(true);
+  };
+
+  const triggerYamlUpload = () => {
+    yamlFileInputRef.current?.click();
+  };
+
+  const importYamlFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (!files.length) return;
+    if (files.length === 1) {
+      const file = files[0];
+      if (file.size > MAX_YAML_BYTES) {
+        toast.error(`文件「${file.name}」超过 64 KB 限制，请确认是否为正确的站点 YAML`);
+        return;
+      }
+      try {
+        const content = (await file.text()).replace(/^\uFEFF/, '');
+        if (!content.trim()) {
+          toast.error(`文件「${file.name}」内容为空`);
+          return;
+        }
+        setYamlEditingId(null);
+        setYamlUploadedName(file.name);
+        setYamlDraft(content);
+        setYamlOpen(true);
+        toast.success(`已读取「${file.name}」，核对后点「校验并保存」即可生效`);
+      } catch (err) {
+        toast.error(errorMessage(err, `读取文件「${file.name}」失败`));
+      }
+      return;
+    }
+
+    // 多文件上传：逐个校验并直接保存至 data/sites/
+    setYamlUploading(true);
+    let okCount = 0;
+    const failed: string[] = [];
+    try {
+      for (const file of files) {
+        if (file.size > MAX_YAML_BYTES) {
+          failed.push(`${file.name}（超过 64 KB）`);
+          continue;
+        }
+        try {
+          const content = (await file.text()).replace(/^\uFEFF/, '');
+          await configApi.extensionAction<{ ok: boolean; site_id: string; label: string; file: string }>(
+            'web_sources',
+            'save_yaml_template',
+            { content },
+          );
+          okCount += 1;
+        } catch (err) {
+          failed.push(`${file.name}：${errorMessage(err, '校验失败')}`);
+        }
+      }
+      if (okCount > 0) {
+        await Promise.all([statusQuery.reload(), yamlQuery.reload()]);
+      }
+      if (failed.length === 0) {
+        toast.success(`已批量导入 ${okCount} 个资源站配置，即刻生效`);
+      } else if (okCount > 0) {
+        toast.warning(`已导入 ${okCount} 个资源站，${failed.length} 个失败：${failed[0]}`);
+      } else {
+        toast.error(`导入失败：${failed[0]}`);
+      }
+    } finally {
+      setYamlUploading(false);
+    }
+  };
+
+  const handleYamlFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const selected = e.target.files;
+    if (selected && selected.length > 0) {
+      void importYamlFiles(selected);
+    }
+    e.target.value = '';
+  };
+
+  const handleYamlDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setYamlDragging(false);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      void importYamlFiles(e.dataTransfer.files);
+    }
   };
 
   const handleCopyAiPrompt = async () => {
@@ -213,6 +306,7 @@ export function WebSourcesEditor({
       toast.success(`已保存资源站「${res.label}」（${res.file}），即刻生效`);
       setYamlOpen(false);
       setYamlEditingId(null);
+      setYamlUploadedName(null);
       await Promise.all([statusQuery.reload(), yamlQuery.reload()]);
     } catch (err) {
       toast.error(errorMessage(err, '保存自定义资源站失败'));
@@ -302,14 +396,33 @@ export function WebSourcesEditor({
     <div className="space-y-5">
       {/* 1. 站点列表与添加资源站（最高频，直接首屏可见） */}
       <div className="space-y-3">
+        <input
+          ref={yamlFileInputRef}
+          type="file"
+          accept=".yaml,.yml,.txt,text/yaml,application/x-yaml,text/plain"
+          multiple
+          className="hidden"
+          onChange={handleYamlFileChange}
+        />
         <EditorHeading
           title="已接入的网页资源站"
-          description="可添加任意 RSS 或静态网页影视站（保存在 data/sites/，升级镜像不覆盖）。不懂规则？点「复制 AI 提示词」把网页发给 AI 生成配置，粘贴进来保存即可。"
+          description="可上传或粘贴任意 RSS / 静态网页影视站 YAML（保存在 data/sites/，升级镜像不覆盖）。不懂规则？点「复制 AI 提示词」发给 AI 生成后再上传即可。"
           action={(
             <div className="flex flex-wrap items-center gap-2">
               <Button type="button" size="sm" variant="outline" onClick={() => void handleCopyAiPrompt()}>
                 <Copy className="size-3.5" />
                 复制 AI 提示词
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={yamlUploading}
+                onClick={triggerYamlUpload}
+                title="支持单文件读入核对或多文件批量导入 .yaml / .yml"
+              >
+                <Upload className="size-3.5" />
+                {yamlUploading ? '导入中…' : '上传 YAML'}
               </Button>
               <Button type="button" size="sm" onClick={() => openNewYaml('rss')}>
                 <Plus className="size-3.5" />
@@ -320,34 +433,53 @@ export function WebSourcesEditor({
         />
 
         {yamlOpen ? (
-          <div className="rounded-xl border border-primary/40 bg-card p-3.5 space-y-3 shadow-sm">
+          <div
+            onDragOver={(e) => { e.preventDefault(); if (!yamlDragging) setYamlDragging(true); }}
+            onDragLeave={() => setYamlDragging(false)}
+            onDrop={handleYamlDrop}
+            className={cn(
+              'rounded-xl border bg-card p-3.5 space-y-3 shadow-sm transition-colors',
+              yamlDragging ? 'border-primary bg-primary/[0.04]' : 'border-primary/40',
+            )}
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-foreground">
                 <FileCode2 className="size-4 text-primary-ink" />
                 <span>{yamlEditingId ? `编辑自定义资源站：${yamlEditingId}` : '新增自定义网页资源站'}</span>
+                {yamlUploadedName ? (
+                  <span className="rounded bg-primary/12 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-primary-ink">
+                    {yamlUploadedName}
+                  </span>
+                ) : null}
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-[11px]" onClick={() => setYamlDraft(yamlData?.examples?.rss || FALLBACK_RSS_YAML)}>
-                  填入 RSS 示例
+                <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-[11px]" onClick={triggerYamlUpload}>
+                  <Upload className="size-3" />
+                  从文件导入
                 </Button>
-                <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-[11px]" onClick={() => setYamlDraft(yamlData?.examples?.html || FALLBACK_HTML_YAML)}>
-                  填入 HTML 示例
+                <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-[11px]" onClick={() => { setYamlUploadedName(null); setYamlDraft(yamlData?.examples?.rss || FALLBACK_RSS_YAML); }}>
+                  RSS 示例
+                </Button>
+                <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-[11px]" onClick={() => { setYamlUploadedName(null); setYamlDraft(yamlData?.examples?.html || FALLBACK_HTML_YAML); }}>
+                  HTML 示例
                 </Button>
               </div>
             </div>
             <Textarea
               value={yamlDraft}
               onChange={(e) => setYamlDraft(e.target.value)}
-              placeholder="在此粘贴站点配置（不懂手写可点上方「复制 AI 提示词」让 AI 帮你生成，或先点右侧示例参考）..."
+              placeholder="在此粘贴站点配置，或直接把 .yaml / .yml 文件拖到这里（不懂手写可点上方「复制 AI 提示词」）..."
               className="min-h-56 bg-background font-mono text-xs leading-5"
               spellCheck={false}
             />
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] text-muted-foreground">
-                保存后自动校验并写入 {yamlData?.sites_dir || 'data/sites'}/&lt;id&gt;.yaml（升级镜像不会丢失）
+                {yamlDragging
+                  ? '松手即可读取 YAML 文件内容'
+                  : `保存后自动校验并写入 ${yamlData?.sites_dir || 'data/sites'}/<id>.yaml（支持直接拖入 .yaml，升级镜像不丢失）`}
               </span>
               <div className="flex items-center gap-2">
-                <Button type="button" size="sm" variant="ghost" onClick={() => { setYamlOpen(false); setYamlEditingId(null); }}>
+                <Button type="button" size="sm" variant="ghost" onClick={() => { setYamlOpen(false); setYamlEditingId(null); setYamlUploadedName(null); }}>
                   取消
                 </Button>
                 <Button type="button" size="sm" disabled={yamlSaving || !yamlDraft.trim()} onClick={() => void handleSaveYaml()}>

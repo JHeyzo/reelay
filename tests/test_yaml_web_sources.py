@@ -810,6 +810,59 @@ detail:
 
         asyncio.run(_run())
 
+    def test_save_yaml_template_strips_bom_and_fences_and_validates_examples(self):
+        from unittest.mock import patch
+        import yaml
+        from reelay.core import paths
+        from reelay.plugins.web_sources import WebSourcesPlugin
+        from reelay.plugins.web_sources.adapters import YamlSiteAdapter
+
+        # 1) 仓库内置两份示例 YAML 必须可直接解析且通过 YamlSiteAdapter 校验
+        for fname in ("custom_site.yaml.example", "rss_site.yaml.example"):
+            fpath = paths.PROJECT_ROOT / "sites" / fname
+            self.assertTrue(fpath.is_file(), f"缺少示例文件 {fname}")
+            raw = yaml.safe_load(fpath.read_text(encoding="utf-8"))
+            adapter = YamlSiteAdapter(raw)
+            self.assertTrue(adapter.site_id)
+
+        # 2) save_yaml_template 自动剥离 UTF-8 BOM 和 AI 常见的 ```yaml 代码块围栏，并对双引号转义错误给出单引号提示
+        plugin = WebSourcesPlugin()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            fenced = (
+                "\ufeff```yaml\n"
+                "id: demo_upload\n"
+                "label: 上传测试站\n"
+                "base_url: https://example.com\n"
+                "mode: rss\n"
+                "listing:\n"
+                "  path: /rss.xml\n"
+                "```\n"
+            )
+            with (
+                patch("reelay.plugins.web_sources.sites_dir", return_value=tmp_dir),
+                patch("reelay.plugins.web_sources.reload_yaml_adapters"),
+            ):
+                res = plugin.save_yaml_template({"content": fenced})
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["site_id"], "demo_upload")
+                saved_text = (tmp_dir / "demo_upload.yaml").read_text(encoding="utf-8")
+                self.assertFalse(saved_text.startswith("\ufeff"))
+                self.assertFalse(saved_text.startswith("```"))
+
+                bad_quotes = (
+                    "id: bad_quote\n"
+                    "label: 错误双引号\n"
+                    "base_url: https://example.com\n"
+                    "mode: html\n"
+                    "listing:\n"
+                    "  path: /list\n"
+                    '  link_pattern: "<a href=\\"(?P<url>/\\d+)\\">(?P<title>.*)</a>"\n'
+                )
+                with self.assertRaises(ValueError) as ctx:
+                    plugin.save_yaml_template({"content": bad_quotes})
+                self.assertIn("单引号", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

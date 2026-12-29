@@ -1010,17 +1010,31 @@ class WebSourcesPlugin:
 
     def save_yaml_template(self, payload: dict[str, Any]) -> dict[str, Any]:
         """校验并保存用户自定义 YAML 资源站模板到 data/sites/<id>.yaml（立即生效）。"""
+        import re
         import yaml
 
         content = payload.get("content")
         if not isinstance(content, str) or not content.strip():
-            raise ValueError("请粘贴有效的 YAML 配置内容")
-        if len(content) > 64_000:
+            raise ValueError("请粘贴或上传有效的 YAML 配置内容")
+        # 兼容 Windows UTF-8 BOM 与 AI 输出自带的 ```yaml ... ``` 代码块围栏
+        cleaned = content.lstrip("\ufeff").strip()
+        fence_match = re.match(r"^```(?:ya?ml)?\s*\r?\n(.*?)\r?\n```\s*$", cleaned, re.S | re.I)
+        if fence_match:
+            cleaned = fence_match.group(1).strip()
+        if not cleaned:
+            raise ValueError("请粘贴或上传有效的 YAML 配置内容")
+        if len(cleaned.encode("utf-8")) > 64_000:
             raise ValueError("YAML 内容过长（最多 64 KB）")
         try:
-            raw = yaml.safe_load(content)
+            raw = yaml.safe_load(cleaned)
         except Exception as exc:  # noqa: BLE001
-            raise ValueError(f"YAML 语法解析失败：{exc}") from None
+            msg = str(exc)
+            hint = (
+                "（提示：包含 \\d、\\s、\\. 等正则反斜杠时，请用单引号 '...' 包裹，不要用双引号 \"...\"）"
+                if "unknown escape character" in msg.lower()
+                else ""
+            )
+            raise ValueError(f"YAML 语法解析失败：{msg}{hint}") from None
         if not isinstance(raw, dict):
             raise ValueError("YAML 顶层必须是键值对对象")
 
@@ -1032,7 +1046,7 @@ class WebSourcesPlugin:
         directory.mkdir(parents=True, exist_ok=True)
         prev_id = str(payload.get("previous_id") or "").strip().lower()
         target = directory / f"{adapter.site_id}.yaml"
-        target.write_text(content.rstrip() + "\n", encoding="utf-8")
+        target.write_text(cleaned.rstrip() + "\n", encoding="utf-8")
 
         if prev_id and prev_id != adapter.site_id:
             for ext in (".yaml", ".yml"):

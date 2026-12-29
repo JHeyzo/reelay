@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useBlocker } from 'react-router-dom';
 import { toast } from 'sonner';
 import { configApi, type ISaveSectionsResp } from '@/api/config';
@@ -8,35 +8,49 @@ import { errorMessage } from '@/lib/utils';
 import { equal, getPath, obj, setPath, type Obj } from '@/lib/values';
 import { URL_SECRETS, clearSecrets, describeConfigError, dirNamesFrom, normalizeUrl } from './shared';
 
+/** 模块级 SWR 缓存：再次切进设置页时 0ms 秒出内容，同时后台静默拉最新配置。 */
+let cachedConfigResp: IConfigResponse | null = null;
+
 /**
  * 设置页与插件页共用的配置草稿：读取配置、在本地改、只提交改动的配置块（带版本号，避免覆盖别处的修改）。
  * keys 是本页负责的顶层配置块；有未保存的修改时，离开页面（含站内跳转）要先确认。
  */
 export function useConfigDraft(keys: string[]) {
-  const [data, setData] = useState<IConfigResponse | null>(null);
-  const [config, setConfig] = useState<Obj>({});
+  const [data, setData] = useState<IConfigResponse | null>(() => cachedConfigResp);
+  const [config, setConfig] = useState<Obj>(() => (cachedConfigResp ? cachedConfigResp.config : {}));
   const [busy, setBusy] = useState(false);
   const [reloading, setReloading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [errors, setErrors] = useState<string[]>([]);
   /** 目录编号 → 显示名（网盘路径或刚在弹窗里选的目录）。 */
-  const [dirNames, setDirNames] = useState<Record<string, string>>({ '0': '根目录' });
+  const [dirNames, setDirNames] = useState<Record<string, string>>(() => ({
+    '0': '根目录',
+    ...(cachedConfigResp ? dirNamesFrom(cachedConfigResp.config, cachedConfigResp.save_dir_paths ?? {}) : {}),
+  }));
   /** 改了接口地址时填的新密钥（name → 值），保存配置后再写入：后端会先清除旧地址的密钥。 */
   const [pendingSecrets, setPendingSecrets] = useState<Record<string, string>>({});
+  const dirtyRef = useRef(false);
 
-  const apply = useCallback((r: IConfigResponse) => {
+  const apply = useCallback((r: IConfigResponse, opts?: { preserveDraft?: boolean }) => {
+    cachedConfigResp = r;
     setData(r);
-    setConfig(r.config);
+    if (!opts?.preserveDraft) {
+      setConfig(r.config);
+      setPendingSecrets({});
+    }
     setErrors([]);
     setLoadError('');
-    setPendingSecrets({});
     setDirNames((prev) => ({ ...prev, ...dirNamesFrom(r.config, r.save_dir_paths ?? {}) }));
   }, []);
   useEffect(() => {
     let active = true;
     configApi.get()
-      .then((r) => { if (active) apply(r); })
-      .catch((e: unknown) => { if (active) setLoadError(errorMessage(e, '配置加载失败')); });
+      .then((r) => {
+        if (active) apply(r, { preserveDraft: dirtyRef.current });
+      })
+      .catch((e: unknown) => {
+        if (active && !cachedConfigResp) setLoadError(errorMessage(e, '配置加载失败'));
+      });
     return () => { active = false; };
   }, [apply]);
   const reload = async (opts?: { silent?: boolean; after?: () => Promise<unknown> | void }) => {
@@ -59,6 +73,7 @@ export function useConfigDraft(keys: string[]) {
   const syncServerField = async (path: string) => {
     try {
       const fresh = await configApi.get();
+      cachedConfigResp = fresh;
       setData((prev) => (prev ? { ...prev, config: fresh.config, revision: fresh.revision, connections: fresh.connections } : fresh));
       setConfig((prev) => (getPath(prev, path) ? prev : setPath(prev, path, getPath(fresh.config, path))));
     } catch {
@@ -69,6 +84,9 @@ export function useConfigDraft(keys: string[]) {
   const changed = (path: string) => data !== null && !equal(getPath(config, path), getPath(data.config, path));
   const dirtyKeys = data ? keys.filter((k) => !equal(config[k], data.config[k])) : [];
   const dirty = dirtyKeys.length > 0;
+  useEffect(() => {
+    dirtyRef.current = dirty;
+  }, [dirty]);
   useLeaveGuard(dirty);
 
   const update = (key: string, value: unknown) => setConfig((c) => ({ ...c, [key]: value }));
@@ -80,12 +98,20 @@ export function useConfigDraft(keys: string[]) {
     setConfig((c) => paths.reduce((acc, path) => setPath(acc, path, structuredClone(getPath(data.config, path))), c));
     setErrors([]);
   };
-  const setSecrets = (secrets: ISecretStatus) => setData((d) => (d ? { ...d, secrets } : d));
+  const setSecrets = (secrets: ISecretStatus) => setData((d) => {
+    const next = d ? { ...d, secrets } : d;
+    if (next) cachedConfigResp = next;
+    return next;
+  });
   const setPendingSecret = (name: string, value: string) => setPendingSecrets((prev) => ({ ...prev, [name]: value }));
 
   /** 保存成功后：已保存的配置与版本号换成新的，后端因地址变更清除的密钥标为未设置。 */
   const commit = (r: ISaveSectionsResp) => {
-    setData((d) => (d ? { ...d, config: r.config, revision: r.revision, secrets: clearSecrets(d.secrets, r.cleared_secrets ?? []) } : d));
+    setData((d) => {
+      const next = d ? { ...d, config: r.config, revision: r.revision, secrets: clearSecrets(d.secrets, r.cleared_secrets ?? []) } : d;
+      if (next) cachedConfigResp = next;
+      return next;
+    });
   };
 
   /** 保存本页所有改动；successText 是成功提示。 */
