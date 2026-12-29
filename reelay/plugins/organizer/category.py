@@ -19,8 +19,8 @@ from ...core.rules import COUNTRIES, GENRES, csv_set
 CATEGORY_FILE = Path(__file__).with_name("category.yaml")
 
 LAYOUTS = ("category", "media_type", "none")
-# 按媒体类型分目录时的文件夹名；anime 留空表示动漫不单独分，按电影 / 剧集归入
-DEFAULT_TYPE_DIRS = {"movie": "电影", "tv": "剧集", "anime": "动漫"}
+# 按媒体类型分目录时的文件夹名；anime_tv / anime_movie 留空表示不单独分，按剧集 / 电影归入
+DEFAULT_TYPE_DIRS = {"movie": "电影", "tv": "剧集", "anime_tv": "动漫剧集", "anime_movie": "动漫电影"}
 ANIMATION_GENRE = "16"
 
 ALLOWED_MEDIA = {"movie", "tv"}
@@ -78,15 +78,31 @@ def load_strategy(path: str | Path) -> dict[str, dict[str, dict[str, str]]]:
             for media, items in strategy.items()}
 
 
-def classify(strategy: Mapping[str, Any], media_type: str, genre_ids: list[int],
-             origin_country: list[str], year: int | None = None) -> str | None:
+def classify(
+    strategy: Mapping[str, Any],
+    media_type: str,
+    genre_ids: list[int],
+    origin_country: list[str],
+    year: int | None = None,
+    *,
+    is_episodic: bool | None = None,
+) -> str | None:
     """与 MoviePilot 相同：按顺序取第一个满足全部条件的分类，没有条件的分类遇到即命中；都不满足返回 None。
 
-    动漫按 tv 匹配（TMDB 只有电影与剧集两种类型，动漫、纪录片、综艺都靠题材区分）。
+    动漫按有无季集（is_episodic）分别走 tv / movie 策略：带季集的动漫剧集归入动漫剧集，无季集的动画电影归入动漫电影；
+    未显式传 is_episodic 时保持兼容（anime 默认按 tv 匹配）。
     作品缺少某个条件要用的信息（如没有地区）时，该分类不命中。
     """
-    media = "tv" if media_type in ("tv", "anime") else media_type
-    info = {"genre_ids": {str(item) for item in genre_ids or []},
+    if media_type == "anime":
+        media = "tv" if (is_episodic is None or is_episodic) else "movie"
+    elif is_episodic is True and media_type == "movie":
+        media = "tv"
+    else:
+        media = media_type
+    genres = {str(item) for item in genre_ids or []}
+    if media_type == "anime":
+        genres.add(ANIMATION_GENRE)
+    info = {"genre_ids": genres,
             "origin_country": {str(item).upper() for item in origin_country or []},
             "release_year": {str(year)} if year else set()}
     for path, conditions in (strategy.get(media) or {}).items():
@@ -116,22 +132,59 @@ def describe(strategy: Mapping[str, Any]) -> list[dict[str, Any]]:
         for media in ("movie", "tv") if media in strategy]
 
 
+def normalize_type_dirs(dirs: Any) -> dict[str, str]:
+    """兼容旧版单一 ``anime`` 键，自动迁移为 ``anime_tv`` / ``anime_movie``。"""
+    if not isinstance(dirs, Mapping):
+        raise ValueError("plugins.organizer.type_dirs 必须是对象")
+    out = dict(dirs)
+    if "anime" in out:
+        legacy = out.pop("anime")
+        if type(legacy) is not str:
+            raise ValueError("plugins.organizer.type_dirs.anime 必须是字符串")
+        if legacy == "":
+            # 旧版明确把 anime 留空（不单独分动漫）：沿用语义，剧集和电影均不单独建动漫目录
+            out["anime_tv"] = ""
+            out["anime_movie"] = ""
+        else:
+            if legacy == "动漫":
+                out.setdefault("anime_tv", DEFAULT_TYPE_DIRS["anime_tv"])
+                out.setdefault("anime_movie", DEFAULT_TYPE_DIRS["anime_movie"])
+            else:
+                out.setdefault("anime_tv", f"{legacy}剧集")
+                out.setdefault("anime_movie", f"{legacy}电影")
+    for k, default in DEFAULT_TYPE_DIRS.items():
+        out.setdefault(k, default)
+    return out
+
+
 def validate_type_dirs(dirs: Any) -> None:
     if not isinstance(dirs, Mapping) or set(dirs) != set(DEFAULT_TYPE_DIRS):
-        raise ValueError("plugins.organizer.type_dirs 必须包含 movie、tv、anime 三项")
+        raise ValueError("plugins.organizer.type_dirs 必须包含 movie、tv、anime_tv、anime_movie 四项")
+    optional = {"anime_tv", "anime_movie"}
     for kind, name in dirs.items():
-        if type(name) is not str or (not name and kind != "anime"):
+        if type(name) is not str or (not name and kind not in optional):
             raise ValueError(f"plugins.organizer.type_dirs.{kind} 必须是非空的文件夹名")
         if name and (name != name.strip() or name in (".", "..") or re.search(r'[\\/:*?"<>|]', name)):
             raise ValueError(f"plugins.organizer.type_dirs.{kind} 必须是单层文件夹名，不能含 / \\ : * ? \" < > |")
 
 
-def type_dir(dirs: Mapping[str, str], media_type: str, genre_ids: list[int]) -> str | None:
-    """按媒体类型选文件夹：动画（类型为 anime 或题材含动画）优先归入动漫，未设动漫文件夹时按电影 / 剧集。"""
-    if dirs.get("anime") and (media_type == "anime" or ANIMATION_GENRE in {str(g) for g in genre_ids or []}):
-        return dirs["anime"]
-    if media_type == "movie":
-        return dirs.get("movie")
-    if media_type in ("tv", "anime"):
-        return dirs.get("tv")
+def type_dir(
+    dirs: Mapping[str, str],
+    media_type: str,
+    genre_ids: list[int],
+    *,
+    is_episodic: bool | None = None,
+) -> str | None:
+    """按媒体类型选文件夹：动画（类型为 anime 或题材含动画）按有无季集分别归入动漫剧集 / 动漫电影，留空时回退剧集 / 电影。"""
+    norm = normalize_type_dirs(dirs) if "anime" in dirs else dirs
+    episodic = bool(is_episodic) if is_episodic is not None else (media_type == "tv")
+    is_anime = media_type == "anime" or ANIMATION_GENRE in {str(g) for g in genre_ids or []}
+    if is_anime:
+        if episodic:
+            return norm.get("anime_tv") or norm.get("tv")
+        return norm.get("anime_movie") or norm.get("movie")
+    if media_type == "movie" and not episodic:
+        return norm.get("movie")
+    if media_type == "tv" or episodic:
+        return norm.get("tv")
     return None

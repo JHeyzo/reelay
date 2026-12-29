@@ -3,6 +3,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
+import { ApiError } from '@/api/request';
 import { taskApi } from '@/api/tasks';
 import { ErrorState } from '@/components/app/ErrorState';
 import { MediaCover } from '@/components/app/MediaCover';
@@ -11,7 +12,12 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { refreshDashboard } from '@/hooks/useDashboard';
-import type { ISplitCollectionItemInput, ISplitPreviewItem } from '@/lib/types';
+import type {
+  ISplitCollectionItemInput,
+  ISplitPreviewItem,
+  ISplitPreviewJobResponse,
+  SplitPreviewJobPhase,
+} from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
 
 interface CollectionSplitSheetProps {
@@ -30,7 +36,9 @@ interface EditableSplitRow extends ISplitPreviewItem {
   rematching?: boolean;
 }
 
-const TMDB_BATCH_SIZE = 8;
+const POLL_INTERVAL_MS = 1500;
+const RETRY_INTERVAL_MS = 2000;
+const MAX_VISIBLE_NETWORK_FAILS = 5;
 
 function toRow(
   item: ISplitPreviewItem,
@@ -69,86 +77,194 @@ export function CollectionSplitSheet({
   const [submitError, setSubmitError] = useState('');
   const [loadedTaskKey, setLoadedTaskKey] = useState<string | null>(null);
   const [reloadSeq, setReloadSeq] = useState(0);
+  const [jobPhase, setJobPhase] = useState<SplitPreviewJobPhase | null>(null);
+  const [scanProgress, setScanProgress] = useState<{ dirs: number; videos: number } | null>(null);
   const [enrichProgress, setEnrichProgress] = useState<{ done: number; total: number } | null>(null);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [forceRefreshNext, setForceRefreshNext] = useState(false);
 
   const reloadPreview = () => {
+    setRows([]);
+    setLoadError('');
+    setReconnecting(false);
+    setScanProgress(null);
+    setEnrichProgress(null);
+    setJobPhase(null);
+    setForceRefreshNext(true);
+    setReloadSeq((n) => n + 1);
+  };
+
+  const reconnectPreview = () => {
+    setLoadError('');
+    setReconnecting(false);
+    setForceRefreshNext(false);
     setReloadSeq((n) => n + 1);
   };
 
   useEffect(() => {
     if (!open || !taskId) return;
-    let cancelled = false;
+    let active = true;
+    let timerId: number | null = null;
+    let started = false;
+    let finished = false;
+    let inFlight = false;
+    let failStreak = 0;
     const key = `${taskId}:${reloadSeq}`;
 
-    const runTwoStage = async () => {
-      setEnrichProgress(null);
-      try {
-        // 第一阶段：只扫 115 视频清单 + 本地极速解析（免等全部 TMDB 请求，彻底防 60 秒超时）
-        const scanRes = await taskApi.splitPreview(taskId, {
-          scan_only: true,
-          force_refresh: reloadSeq > 0,
-        });
-        if (cancelled) return;
-        setLoadError('');
-        setSubmitError('');
-        setSplitMode(scanRes.mode ?? (isShare ? 'share' : 'staged'));
-        const scanned = scanRes.items ?? [];
-        const needTmdbNames = scanned.filter((it) => !it.is_extra).map((it) => it.file_name);
-        setRows(scanned.map((item) => toRow(item, undefined, { keepCollapsed: needTmdbNames.length > 0 })));
-        setLoadedTaskKey(key);
-
-        if (needTmdbNames.length === 0) return;
-
-        // 第二阶段：每批 8 部渐进式补全 TMDB，每批完成立即合并渲染，单批异常不阻断其余批次
-        setEnrichProgress({ done: 0, total: needTmdbNames.length });
-        let finished = 0;
-        for (let i = 0; i < needTmdbNames.length; i += TMDB_BATCH_SIZE) {
-          if (cancelled) return;
-          const batch = needTmdbNames.slice(i, i + TMDB_BATCH_SIZE);
-          const batchSet = new Set(batch);
-          setRows((prev) => prev.map((r) => (batchSet.has(r.file_name) ? { ...r, rematching: true } : r)));
-          try {
-            const batchRes = await taskApi.splitPreview(taskId, { only_files: batch });
-            if (cancelled) return;
-            const byName = new Map((batchRes.items ?? []).map((it) => [it.file_name, it]));
-            setRows((prev) =>
-              prev.map((r) => {
-                const updated = byName.get(r.file_name);
-                if (!updated) return batchSet.has(r.file_name) ? { ...r, rematching: false } : r;
-                // 若用户在识别期间已经手改过片名，保留其草稿不被覆盖
-                const userEdited = r.draftTitle.trim() !== (r.title || r.guessed_title || '').trim();
-                const merged = toRow(updated, r.selected);
-                return {
-                  ...merged,
-                  draftTitle: userEdited ? r.draftTitle : merged.draftTitle,
-                  draftYear: userEdited ? r.draftYear : merged.draftYear,
-                  editing: userEdited ? r.editing : (!updated.matched && !updated.is_extra),
-                  rematching: false,
-                };
-              }),
-            );
-          } catch {
-            if (cancelled) return;
-            setRows((prev) => prev.map((r) => (batchSet.has(r.file_name) ? { ...r, rematching: false } : r)));
-          }
-          finished = Math.min(needTmdbNames.length, i + batch.length);
-          if (!cancelled) setEnrichProgress({ done: finished, total: needTmdbNames.length });
-        }
-        if (!cancelled) setEnrichProgress(null);
-      } catch (err) {
-        if (cancelled) return;
-        setLoadError(errorMessage(err, isShare ? '读取 115 分享视频清单并识别合集失败' : '扫描暂存目录并识别合集失败'));
-        setRows([]);
-        setEnrichProgress(null);
-        setLoadedTaskKey(key);
+    const clearTimer = () => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
       }
     };
 
-    void runTwoStage();
-    return () => { cancelled = true; };
-  }, [open, taskId, reloadSeq, isShare]);
+    const mergeSnapshotItems = (incoming: ISplitPreviewItem[], keepCollapsed: boolean) => {
+      setRows((prev) => {
+        const prevMap = new Map(prev.map((r) => [r.file_name, r]));
+        return incoming.map((item) => {
+          const existing = prevMap.get(item.file_name);
+          if (!existing) {
+            return toRow(item, undefined, { keepCollapsed });
+          }
+          if (existing.rematching) {
+            return existing;
+          }
+          const baseTitle = (existing.title || existing.guessed_title || '').trim();
+          const userEdited = existing.draftTitle.trim() !== baseTitle;
+          const merged = toRow(item, existing.selected, { keepCollapsed });
+          return {
+            ...merged,
+            draftTitle: userEdited ? existing.draftTitle : merged.draftTitle,
+            draftYear: userEdited ? existing.draftYear : merged.draftYear,
+            editing: userEdited ? existing.editing : (keepCollapsed ? existing.editing : (!item.matched && !item.is_extra)),
+            rematching: false,
+          };
+        });
+      });
+    };
+
+    const applySnapshot = (snap: ISplitPreviewJobResponse) => {
+      setSplitMode(snap.mode ?? (isShare ? 'share' : 'staged'));
+      setJobPhase(snap.phase);
+      setReconnecting(false);
+      setLoadError('');
+      setSubmitError('');
+
+      if (snap.phase === 'scanning') {
+        setScanProgress({ dirs: snap.scanned_dirs ?? 0, videos: snap.found_videos ?? 0 });
+        setEnrichProgress(null);
+      } else if (snap.phase === 'matching') {
+        setScanProgress(null);
+        setEnrichProgress({ done: snap.matched_done ?? 0, total: snap.matched_total ?? 0 });
+      } else {
+        setScanProgress(null);
+        setEnrichProgress(null);
+      }
+
+      if (snap.items && snap.items.length > 0) {
+        mergeSnapshotItems(snap.items, snap.phase !== 'done');
+        setLoadedTaskKey(key);
+      }
+
+      if (snap.phase === 'done') {
+        if (!snap.items || snap.items.length === 0) setRows([]);
+        setLoadedTaskKey(key);
+        finished = true;
+      } else if (snap.phase === 'error') {
+        setLoadError(
+          snap.error || (isShare ? '读取 115 分享视频清单并识别合集失败' : '扫描暂存目录并识别合集失败'),
+        );
+        if (!snap.items || snap.items.length === 0) setRows([]);
+        setLoadedTaskKey(key);
+        finished = true;
+      }
+    };
+
+    const scheduleNext = (delayMs: number) => {
+      clearTimer();
+      if (!active || finished) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      timerId = window.setTimeout(() => {
+        void tick();
+      }, delayMs);
+    };
+
+    const tick = async () => {
+      if (!active || finished || inFlight) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      inFlight = true;
+      try {
+        const snap = !started
+          ? await taskApi.startSplitPreviewJob(taskId, { force_refresh: forceRefreshNext })
+          : await taskApi.getSplitPreviewJob(taskId);
+        if (!active) return;
+        started = true;
+        failStreak = 0;
+        applySnapshot(snap);
+        if (!finished) {
+          scheduleNext(POLL_INTERVAL_MS);
+        }
+      } catch (err) {
+        if (!active) return;
+        // 后台任务因服务重启不存在时，自动重新触发启动/挂载
+        if (err instanceof ApiError && err.status === 404) {
+          started = false;
+          scheduleNext(300);
+          return;
+        }
+        const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+        const isNetworkBlip = (err instanceof ApiError && err.status === 0) || isHidden;
+        if (isNetworkBlip) {
+          // 手机切后台/锁屏掐断连接时不报错，切回前台自动续连
+          if (isHidden) {
+            setReconnecting(true);
+            return;
+          }
+          failStreak += 1;
+          if (failStreak < MAX_VISIBLE_NETWORK_FAILS) {
+            setReconnecting(true);
+            scheduleNext(RETRY_INTERVAL_MS);
+            return;
+          }
+          finished = true;
+          setReconnecting(false);
+          setLoadError('网络连接中断，后台扫描可能仍在进行中，点击「重试」即可自动续连');
+          setLoadedTaskKey(key);
+          return;
+        }
+        finished = true;
+        setReconnecting(false);
+        setLoadError(errorMessage(err, isShare ? '读取 115 分享视频清单并识别合集失败' : '扫描暂存目录并识别合集失败'));
+        setLoadedTaskKey(key);
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const handleResume = () => {
+      if (!active || finished) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      clearTimer();
+      failStreak = 0;
+      void tick();
+    };
+
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('focus', handleResume);
+    window.addEventListener('online', handleResume);
+    void tick();
+
+    return () => {
+      active = false;
+      clearTimer();
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('focus', handleResume);
+      window.removeEventListener('online', handleResume);
+    };
+  }, [open, taskId, reloadSeq, forceRefreshNext, isShare]);
 
   const loading = Boolean(open && taskId && loadedTaskKey !== `${taskId}:${reloadSeq}`);
+  const jobBusy = jobPhase === 'scanning' || jobPhase === 'matching';
 
   const selectedRows = useMemo(() => rows.filter((r) => r.selected), [rows]);
   const matchedCount = useMemo(() => rows.filter((r) => r.matched).length, [rows]);
@@ -300,13 +416,25 @@ export function CollectionSplitSheet({
       <div className="space-y-4">
         {loading ? (
           <div className="space-y-3 py-2">
-            <div className="flex items-center gap-2 rounded-lg border border-primary/25 bg-primary/6 px-3.5 py-2.5 text-xs text-foreground">
-              <Loader2 className="size-4 shrink-0 animate-spin text-primary-ink" />
-              <span>
-                {(splitMode === 'share' || isShare)
-                  ? '正在读取 115 分享视频清单（大包将自动分批识别，无需长时间等待）…'
-                  : '正在扫描 115 暂存目录视频清单（大包将自动分批识别）…'}
-              </span>
+            <div className="space-y-1.5 rounded-lg border border-primary/25 bg-primary/6 px-3.5 py-2.5 text-xs text-foreground">
+              <div className="flex items-center gap-2">
+                <Loader2 className="size-4 shrink-0 animate-spin text-primary-ink" />
+                <span className="font-medium">
+                  {(splitMode === 'share' || isShare)
+                    ? '服务端正在后台读取 115 分享目录…'
+                    : '服务端正在后台扫描 115 暂存目录…'}
+                </span>
+              </div>
+              <p className="pl-6 text-[11px] leading-5 text-muted-foreground">
+                {scanProgress && (scanProgress.dirs > 0 || scanProgress.videos > 0)
+                  ? `已扫 ${scanProgress.dirs} 个目录 · 发现 ${scanProgress.videos} 个视频。可放心切出网页或锁屏，服务端后台持续运行，回来自动续连。`
+                  : '大合集由服务端后台运行，切到其他 App 或锁屏不会中断，切回页面自动续连。'}
+              </p>
+              {reconnecting ? (
+                <p className="pl-6 text-[11px] text-warn-ink">
+                  网络刚发生波动，正在自动续连后台任务…
+                </p>
+              ) : null}
             </div>
             {[0, 1, 2, 3].map((idx) => (
               <div key={idx} className="flex gap-3 rounded-xl border border-border/70 p-3">
@@ -323,7 +451,7 @@ export function CollectionSplitSheet({
           <ErrorState
             title="读取合集预览失败"
             error={loadError}
-            onRetry={reloadPreview}
+            onRetry={reconnectPreview}
           />
         ) : rows.length === 0 ? (
           <div className="rounded-xl border border-border/80 bg-card/60 px-4 py-8 text-center text-sm text-muted-foreground">
@@ -354,7 +482,7 @@ export function CollectionSplitSheet({
                     variant="ghost"
                     size="sm"
                     className="h-7 px-2 text-xs"
-                    disabled={loading || Boolean(enrichProgress)}
+                    disabled={loading || jobBusy}
                     onClick={reloadPreview}
                   >
                     <RefreshCw className="size-3" />
@@ -367,7 +495,9 @@ export function CollectionSplitSheet({
                   <div className="flex items-center justify-between text-[11px] text-muted-foreground">
                     <span className="inline-flex items-center gap-1.5">
                       <Loader2 className="size-3 animate-spin text-primary-ink" />
-                      正在分批匹配 TMDB 规范片名与海报（可边看边勾选）…
+                      {reconnecting
+                        ? '网络波动，正在自动续连后台识别进度…'
+                        : '服务端后台正在匹配 TMDB 规范片名与海报（切出网页进度不丢，可边看边勾选）…'}
                     </span>
                     <span className="font-mono text-foreground">{enrichProgress.done} / {enrichProgress.total}</span>
                   </div>

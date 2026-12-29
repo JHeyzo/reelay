@@ -28,10 +28,10 @@ class TestPreferenceKeepsTheDirectory(ServiceCase):
         provider._client = FakeAI({"decision": "save", "reason": "偏好"})
         with runtime.scope(self.pl.cfg):
             self.assertEqual(await provider.decide(ctx), Decision.SAVE)
-        self.assertEqual(self.pl.target_preview(ctx), "动漫/日本番剧")  # 审批卡片与管理台显示的去向
+        self.assertEqual(self.pl.target_preview(ctx), "动漫/动漫剧集/日本番剧")  # 旧版单「动漫」目录自动按剧集/电影拆子目录
         with runtime.scope(self.pl.cfg):
             await LibraryRouter().run(ctx)
-        self.assertEqual((ctx.save_dir_alias, ctx.meta["library"]["relative_category"]), ("动漫", "日本番剧"))
+        self.assertEqual((ctx.save_dir_alias, ctx.meta["library"]["relative_category"]), ("动漫", "动漫剧集/日本番剧"))
 
 
 class TestFeedbackSamples(ServiceCase):

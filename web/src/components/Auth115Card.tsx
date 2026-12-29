@@ -93,27 +93,32 @@ export default function Auth115Card() {
   const cleanupStaging = async () => {
     if (cleaningStaging) return;
     if (!(await confirmDialog({
-      title: '清理 115 中残留的 .reelay-* 暂存目录？',
-      description: '将扫描已配置保存目录下历史遗留的 .reelay-* 文件夹：自动跳过活跃任务以及仍含视频文件的目录，其余空目录或磁力杂项目录移入 115 回收站。',
+      title: '清理 115 残留暂存与空作品目录？',
+      description: '将扫描已配置保存目录下的历史 .reelay-* 暂存目录（跳过活跃任务及含视频目录）以及不含任何文件的空作品/空季目录骨架（如 [tmdbid=...] 空文件夹），统一移入 115 回收站。',
       confirmText: '开始清理',
       cancelText: '取消',
     }))) return;
     setCleaningStaging(true);
     try {
       const r = await storageApi.auth115CleanupStaging();
-      if (r.cleaned > 0) {
+      const emptyDirs = r.cleaned_empty_dirs ?? 0;
+      if (r.cleaned > 0 || emptyDirs > 0) {
+        const doneParts = [
+          r.cleaned > 0 ? `${r.cleaned} 个残留暂存` : null,
+          emptyDirs > 0 ? `${emptyDirs} 个空作品目录` : null,
+        ].filter(Boolean).join('、');
         const extra = [
           r.skipped_active ? `跳过活跃 ${r.skipped_active} 个` : null,
           r.skipped_with_videos ? `保留含视频 ${r.skipped_with_videos} 个` : null,
         ].filter(Boolean).join('，');
-        toast.success(`已清理 ${r.cleaned} 个残留暂存目录（移入 115 回收站）${extra ? `；${extra}` : ''}`);
+        toast.success(`已清理 ${doneParts}（移入 115 回收站）${extra ? `；${extra}` : ''}`);
       } else if (r.skipped_with_videos > 0) {
-        toast.info(`没有空/杂项残留目录（已保守跳过 ${r.skipped_with_videos} 个仍含视频文件的暂存目录）`);
+        toast.info(`没有可清理的空目录或暂存杂项（已保守跳过 ${r.skipped_with_videos} 个仍含视频文件的暂存目录）`);
       } else {
-        toast.success('没有发现需要清理的残留 .reelay-* 暂存目录');
+        toast.success('没有发现需要清理的残留暂存或空作品目录');
       }
     } catch (err) {
-      toast.error(errorMessage(err, '清理残留暂存目录失败'));
+      toast.error(errorMessage(err, '清理残留目录失败'));
     } finally {
       setCleaningStaging(false);
     }
@@ -301,10 +306,10 @@ export default function Auth115Card() {
             variant="outline"
             disabled={cleaningStaging}
             onClick={() => void cleanupStaging()}
-            title="清理历史遗留的不含视频的 .reelay-* 暂存目录（移入 115 回收站）"
+            title="清理历史遗留的不含视频的 .reelay-* 暂存目录以及纯空作品/季目录骨架（移入 115 回收站）"
           >
             {cleaningStaging ? <Loader2 className="animate-spin" /> : <Trash2 />}
-            {cleaningStaging ? '清理中…' : '清理残留暂存'}
+            {cleaningStaging ? '清理中…' : '清理残留与空目录'}
           </Button>
         ) : null}
         <span className="text-xs text-muted-foreground sm:ml-auto">建议先扫码登录，再授权文件管理</span>

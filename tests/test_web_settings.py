@@ -120,7 +120,7 @@ class TestConfigBlocks(WebCase):
         self.assertEqual([m['media'] for m in media], ['movie', 'tv'])
         anime = media[1]['categories'][0]
         self.assertEqual((anime['path'], [(c['label'], [v['name'] for v in c['values']]) for c in anime['conditions']]),
-                         ('动漫/国产动漫', [('题材', ['动画']), ('地区', ['中国大陆', '台湾', '香港'])]))
+                         ('动漫剧集/国产动漫', [('题材', ['动画']), ('地区', ['中国大陆', '台湾', '香港'])]))
         self.assertEqual(media[0]['categories'][-1], {'path': '电影/欧美电影', 'conditions': []})
         self.assertNotIn('categories', self.client.get('/api/config').json()['config']['plugins']['organizer'])
 

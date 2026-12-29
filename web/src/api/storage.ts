@@ -64,6 +64,7 @@ const qrBase = (mode: QrMode) => (mode === 'cookie' ? 'auth115/cookie/qr' : 'aut
 
 export interface IStagingCleanupResult {
   cleaned: number;
+  cleaned_empty_dirs?: number;
   skipped_active: number;
   skipped_with_videos: number;
   errors: string[];

@@ -51,8 +51,9 @@ class TestLibraryRouter(unittest.TestCase):
         # 文件夹名与保存目录别名相同：直接存进那个保存目录；不同：在原保存目录下建文件夹
         self.assertEqual(self._routed(media_type="tv", origin_country=["CN"]), ("剧集", ""))
         self.assertEqual(self._routed(media_type="movie"), ("电影", ""))
-        self.assertEqual(self._routed(media_type="movie", genre_ids=[16]), ("默认", "动漫"))
-        self.assertEqual(self._routed(media_type="anime"), ("默认", "动漫"))
+        self.assertEqual(self._routed(media_type="movie", genre_ids=[16]), ("默认", "动漫电影"))
+        self.assertEqual(self._routed(media_type="anime", season=1, episodes=[1]), ("默认", "动漫剧集"))
+        self.assertEqual(self._routed(media_type="anime"), ("默认", "动漫剧集"))
         c = self._ctx(media_type="tv")
         asyncio.run(self.router.run(c))
         self.assertEqual(c.trail[-1].split(" ", 2)[2], "按媒体类型归入「剧集」")
@@ -61,6 +62,28 @@ class TestLibraryRouter(unittest.TestCase):
         self._layout("media_type", type_dirs={"movie": "电影", "tv": "剧集", "anime": ""})
         self.assertEqual(self._routed(media_type="anime"), ("剧集", ""))
         self.assertEqual(self._routed(media_type="movie", genre_ids=[16]), ("电影", ""))
+
+    def test_anime_split_separate_save_dirs_and_legacy_fallback(self):
+        from reelay.core import runtime
+        # 新配置拆出「动漫剧集」与「动漫电影」保存目录时，动画番剧与动画电影各自独立入对应目录
+        runtime.set_process_config(normalize_config({
+            "save_dirs": {"电影": "1", "剧集": "2", "动漫剧集": "3", "动漫电影": "4", "默认": "5"},
+        }))
+        self.assertEqual(self._routed(media_type="anime", genre_ids=[16], origin_country=["CN"], season=1), ("动漫剧集", "国产动漫"))
+        self.assertEqual(self._routed(media_type="movie", genre_ids=[16], origin_country=["JP"]), ("动漫电影", "动画电影"))
+        # anime 且 TMDB 标记为 movie（无季集）也应归入动漫电影，不混入剧集
+        c_mov = self._ctx(media_type="anime", genre_ids=[16], origin_country=["JP"])
+        c_mov.meta["tmdb"] = {"kind": "movie"}
+        c_mov.save_dir_alias = "默认"
+        asyncio.run(self.router.run(c_mov))
+        self.assertEqual((c_mov.save_dir_alias, c_mov.meta["library"].get("relative_category")), ("动漫电影", "动画电影"))
+
+        # 旧配置仅设「动漫」单保存目录时，仍在「动漫」下自动拆「动漫剧集/…」与「动漫电影/…」子目录防混扫
+        runtime.set_process_config(normalize_config({
+            "save_dirs": {"电影": "1", "剧集": "2", "动漫": "3", "默认": "5"},
+        }))
+        self.assertEqual(self._routed(media_type="tv", genre_ids=[16], origin_country=["CN"]), ("动漫", "动漫剧集/国产动漫"))
+        self.assertEqual(self._routed(media_type="movie", genre_ids=[16], origin_country=["US"]), ("动漫", "动漫电影/动画电影"))
 
     def test_no_layout_keeps_the_save_directory(self):
         self._layout("none")
@@ -79,11 +102,11 @@ class TestCategoryStrategy(unittest.TestCase):
         from reelay.plugins.organizer import categories
         rules = categories()
         for args, expected in (
-            (("tv", [16], ["JP"]), "动漫/日本番剧"),
-            (("anime", [16], ["CN"]), "动漫/国产动漫"),  # 动漫按剧集匹配
+            (("tv", [16], ["JP"]), "动漫剧集/日本番剧"),
+            (("anime", [16], ["CN"]), "动漫剧集/国产动漫"),  # 动漫剧集按剧集匹配
             (("tv", [99], ["CN"]), "其他/纪录影片"),  # 题材优先于地区：按文件顺序
             (("tv", [18], ["KR"]), "剧集/日韩剧集"),
-            (("movie", [16], ["US"]), "动漫/动画电影"),
+            (("movie", [16], ["US"]), "动漫电影/动画电影"),
             (("movie", [18], ["US"]), "电影/欧美电影"),
             (("movie", [], []), "电影/欧美电影"),  # 没有条件的分类接住其余电影
             (("tv", [18], ["BR"]), "剧集/其他剧集"),  # 剧集的兜底
@@ -591,6 +614,72 @@ class TestOrganizeOnDrive(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("resolve_all", organize)
         self.assertEqual(self.drive.items[new_e1]["parent_id"], show_dir)
         self.assertEqual(self.drive.items[new_e2]["parent_id"], show_dir)
+
+    async def test_failed_organize_does_not_leave_empty_work_dir(self):
+        # 1) 校验阶段就失败（体积变化）：根本不创建「不忠 (2002)」目录
+        ctx_bad = self.movie("不忠", 2002, "Unfaithful.2002.mkv", size=100)
+        file_id = ctx_bad.ns("storage")["landed"][0]["id"]
+        self.drive.items[file_id]["size"] = 999  # 模拟落地体积变化
+        org1 = await self.organize(
+            ctx_bad,
+            movie="{{title}} ({{year}})/{{title}} ({{year}}){{fileExt}}",
+        )
+        self.assertFalse(org1["applied"])
+        work_dirs = [it["name"] for it in self.drive.items.values() if it["is_dir"] and it["parent_id"] == 0 and it["id"] != self.STAGE]
+        self.assertEqual(work_dirs, [])
+
+        # 2) 已建好目录后在搬运前异常中断：finally 逆序回收新建空目录
+        ctx_err = self.movie("不忠", 2002, "Unfaithful2.2002.mkv", size=100)
+        orig_move = self.drive.move
+        self.drive.move = lambda *_args, **_kw: (_ for _ in ()).throw(RuntimeError("模拟移动中断"))
+        try:
+            org2 = await self.organize(
+                ctx_err,
+                movie="{{title}} ({{year}})/{{title}} ({{year}}){{fileExt}}",
+            )
+        finally:
+            self.drive.move = orig_move
+        self.assertFalse(org2["applied"])
+        work_dirs2 = [it["name"] for it in self.drive.items.values() if it["is_dir"] and it["parent_id"] == 0 and it["id"] != self.STAGE]
+        self.assertEqual(work_dirs2, [])
+
+    def test_cleanup_leftover_prunes_strictly_empty_work_dirs_only(self):
+        from unittest.mock import patch
+        from reelay.providers.storage.p115 import P115Storage
+
+        tree = {
+            10: [
+                {"id": 11, "name": "欧美电影", "is_dir": True},
+                {"id": 12, "name": "我的私有资料", "is_dir": True},
+            ],
+            11: [
+                {"id": 21, "name": "不忠 (2002) [tmdbid=2251]", "is_dir": True},  # 纯空作品骨架 -> 应删
+                {"id": 22, "name": "盗梦空间 (2010) [tmdbid=27205]", "is_dir": True},  # 有文件 -> 必保留
+                {"id": 23, "name": "剧集样例 (2024)", "is_dir": True},  # 含纯空 Season 01 -> 应删空季或整个纯空作品
+            ],
+            12: [],  # 非 Reelay 风格命名空目录 -> 绝不误删
+            21: [],
+            22: [{"id": 220, "name": "Inception.mkv", "is_dir": False}],
+            23: [{"id": 231, "name": "Season 01", "is_dir": True}],
+            231: [],
+        }
+        deleted: list[int] = []
+
+        class _FakeAuth:
+            def delete(self, ids):
+                deleted.extend(ids)
+
+        storage = P115Storage()
+        storage._auth = _FakeAuth()
+        with (
+            patch.object(storage, "_require_client", return_value=object()),
+            patch("reelay.providers.storage.p115.list_dir", side_effect=lambda _c, cid: list(tree.get(int(cid), []))),
+        ):
+            res = storage._cleanup_leftover_sync({"电影": "10"}, set())
+        self.assertEqual(res["cleaned_empty_dirs"], 2)
+        self.assertEqual(sorted(deleted), [21, 23])
+        self.assertNotIn(12, deleted)
+        self.assertNotIn(22, deleted)
 
 
 if __name__ == "__main__":

@@ -563,6 +563,9 @@ def get_landing_state(store: Any) -> dict[str, Any]:
         "checked_at": raw.get("checked_at"),
         "missing": list(raw.get("missing") or []),
         "verified_count": len(raw.get("verified_ids") or []),
+        "scanning": bool(raw.get("scanning")),
+        "scan_progress": raw.get("scan_progress"),
+        "scan_checked_at": raw.get("scan_checked_at"),
         "error": raw.get("error"),
     }
 
@@ -597,6 +600,9 @@ def dismiss_landing_alerts(store: Any, task_ids: list[str] | None = None) -> dic
 
     state = {
         "checked_at": raw.get("checked_at"),
+        "scanning": bool(raw.get("scanning")),
+        "scan_progress": raw.get("scan_progress"),
+        "scan_checked_at": raw.get("scan_checked_at"),
         "verified_ids": verified_ids[-500:],
         "missing": next_missing,
         "error": None,
@@ -866,7 +872,58 @@ def _item_folder_keys(item: dict[str, Any], *, is_series: bool) -> set[str]:
     return keys
 
 
-def _aggregate_missing_alerts(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+SCAN_DEFER_RECHECK_SEC = 30
+
+
+async def get_library_scan_status(
+    base_url: str,
+    *,
+    api_key: str,
+    server_type: str = "jellyfin",
+    proxy_url: str | None = None,
+) -> dict[str, Any]:
+    """查询 Jellyfin / Emby 是否正在执行「扫描媒体库」后台任务（GET /ScheduledTasks）。
+
+    无权限或接口不可用时保守返回 scanning=False，绝不阻断正常核验。
+    """
+    try:
+        tasks = await _get_json(
+            f"{base_url}/ScheduledTasks",
+            api_key=api_key,
+            server_type=server_type,
+            proxy_url=proxy_url,
+            timeout=10.0,
+        )
+    except Exception as exc:  # noqa: BLE001 - 部分受限 API Key 可能无权读 ScheduledTasks，静默回退
+        log.debug("查询媒体服务器扫库状态失败（已忽略，继续核验）：%s", exc)
+        return {"scanning": False, "progress": None, "task_name": None}
+
+    if not isinstance(tasks, list):
+        return {"scanning": False, "progress": None, "task_name": None}
+
+    for task in tasks:
+        if not isinstance(task, dict):
+            continue
+        state = str(task.get("State") or "").strip().lower()
+        if state not in ("running", "cancelling"):
+            continue
+        key = str(task.get("Key") or "").strip().lower()
+        name = str(task.get("Name") or "").strip()
+        name_low = name.lower()
+        if (
+            key == "refreshlibrary"
+            or "refreshlibrary" in key
+            or "scan media library" in name_low
+            or "扫描媒体库" in name
+        ):
+            raw_pct = task.get("CurrentProgressPercentage")
+            pct = round(max(0.0, min(100.0, float(raw_pct))), 1) if isinstance(raw_pct, (int, float)) else None
+            return {"scanning": True, "progress": pct, "task_name": name or "扫描媒体库"}
+
+    return {"scanning": False, "progress": None, "task_name": None}
+
+
+def _aggregate_missing_alerts(items: list[dict[str, Any]], *, checked_at: float | None = None) -> list[dict[str, Any]]:
     """按 (tmdbid, media_type, season) 聚合告警，同剧同季多集缺口合并为一条，避免刷屏。"""
     grouped: dict[tuple[int, str, int | None], dict[str, Any]] = {}
     for item in items:
@@ -880,7 +937,7 @@ def _aggregate_missing_alerts(items: list[dict[str, Any]]) -> list[dict[str, Any
             set([*(cur["missing_episodes"] if cur else []), *(item.get("missing_episodes") or [])])
         )
         reason = item.get("reason") or (cur.get("reason") if cur else None)
-        reason_detail = item.get("reason_detail") or (cur.get("reason_detail") if cur else None)
+        reason_detail = item.get("reason_detail") if item.get("reason") == "misclassified_as_movie" else None
         if cur is None:
             grouped[key] = {
                 "task_id": item["task_id"],
@@ -894,6 +951,7 @@ def _aggregate_missing_alerts(items: list[dict[str, Any]]) -> list[dict[str, Any
                 "pan_dirs": pan_dirs,
                 "saved_at": item["saved_at"],
                 "elapsed_min": item["elapsed_min"],
+                **({"checked_at": checked_at} if checked_at is not None else {}),
                 **({"reason": reason} if reason else {}),
                 **({"reason_detail": reason_detail} if reason_detail else {}),
             }
@@ -904,10 +962,15 @@ def _aggregate_missing_alerts(items: list[dict[str, Any]]) -> list[dict[str, Any
             cur["missing_pairs"] = [list(p) for p in unique_pairs]
             cur["saved_at"] = min(cur["saved_at"], item["saved_at"])
             cur["elapsed_min"] = max(cur["elapsed_min"], item["elapsed_min"])
-            if reason == "misclassified_as_movie" or (reason and not cur.get("reason")):
+            if checked_at is not None:
+                cur["checked_at"] = checked_at
+            if reason == "misclassified_as_movie":
                 cur["reason"] = reason
                 if reason_detail:
                     cur["reason_detail"] = reason_detail
+            elif reason and not cur.get("reason"):
+                cur["reason"] = reason
+                cur.pop("reason_detail", None)
     out = list(grouped.values())
     out.sort(key=lambda x: -x["elapsed_min"])
     return out
@@ -924,12 +987,13 @@ async def verify_landing_with_store(
     """按 tmdbid + 精确作品目录路径 + 季集号核验近期 115 已入库任务是否已出现在 Jellyfin / Emby 中。
 
     核验原则：
+    - 核验前先查 Jellyfin / Emby 扫库状态：若正在扫描媒体库则直接延后（30 秒后自动复核），绝不在扫描中途误报缺集；
     - 优先按 ProviderIds.Tmdb 精准匹配；未命中时按 115 整理目录名精确比对 Jellyfin Path（防刮削 ID 偏差误报，
       绝不做标题模糊匹配）；
     - 若剧集在 Series 中未见、但在 Movie/Video 中按作品目录路径命中，精准标注为「误扫为电影/散装视频」便于定位媒体库配置问题；
     - 仅对 Jellyfin 未见的候选项，若提供了 ``drive_resolver``，再核对 115 目标目录当前实际文件：
       只有「115 里实际仍在 + Jellyfin 里未见」才报缺；115 里已删除/移走的旧文件自动消警；
-    - 同一部剧同一季的多条任务告警自动聚合成一条，并附带精确 115 目录供一键精准刷新使用。
+    - 同一部剧同一季的多条任务告警自动聚合成一条，并附带精确 115 目录与最新核验时间。
     """
     from . import downstream
     from .contracts import TaskState
@@ -968,7 +1032,7 @@ async def verify_landing_with_store(
             if not tmdb_id:
                 continue
             pairs = sorted(set(ctx.episode_pairs()))
-            is_tv = bool(pairs) or p.media_type in ("tv", "anime")
+            is_tv = bool(pairs) or p.media_type == "tv" or (p.media_type == "anime" and p.season is not None)
             pan_dirs = downstream.extract_pan_dirs(store, ctx)
             candidates.append({
                 "ctx": ctx,
@@ -986,14 +1050,58 @@ async def verify_landing_with_store(
         if not candidates:
             state = {
                 "checked_at": now_ts,
+                "scanning": False,
+                "scan_progress": None,
+                "scan_checked_at": now_ts,
                 "verified_ids": verified_ids[-500:],
                 "missing": [],
                 "error": None,
             }
             store.state_set(*LANDING_STATE_KEY, state)
-            return {"checked": 0, "verified": 0, "absent_in_storage": 0, "missing": [], "checked_at": now_ts}
+            return {
+                "checked": 0,
+                "verified": 0,
+                "absent_in_storage": 0,
+                "missing": [],
+                "checked_at": now_ts,
+                "scanning": False,
+                "scan_progress": None,
+                "deferred": False,
+            }
 
         via = _resolve_proxy(cfg)
+        scan_status = await get_library_scan_status(
+            base_url, api_key=token, server_type=server_type, proxy_url=via,
+        )
+        if scan_status.get("scanning"):
+            prev_missing = list(prev.get("missing") or [])
+            state = {
+                "checked_at": prev.get("checked_at"),
+                "scanning": True,
+                "scan_progress": scan_status.get("progress"),
+                "scan_checked_at": now_ts,
+                "verified_ids": verified_ids[-500:],
+                "missing": prev_missing,
+                "error": None,
+            }
+            store.state_set(*LANDING_STATE_KEY, state)
+            store.state_set(downstream.STATE_PLUGIN, downstream.VERIFY_DUE_KEY, now_ts + SCAN_DEFER_RECHECK_SEC)
+            log.info(
+                "Jellyfin 正在扫描媒体库（进度 %s），本次落地核验延后 %d 秒自动复核",
+                f"{scan_status['progress']}%" if scan_status.get("progress") is not None else "未知",
+                SCAN_DEFER_RECHECK_SEC,
+            )
+            return {
+                "checked": 0,
+                "verified": 0,
+                "absent_in_storage": 0,
+                "missing": prev_missing,
+                "checked_at": prev.get("checked_at"),
+                "scanning": True,
+                "scan_progress": scan_status.get("progress"),
+                "deferred": True,
+            }
+
         user_id = str(ms.get("user_id") or "").strip()
         if not user_id:
             raw_users = await _get_json(f"{base_url}/Users", api_key=token, server_type=server_type, proxy_url=via)
@@ -1184,9 +1292,12 @@ async def verify_landing_with_store(
                     verified_ids.append(tid)
                     verified_set.add(tid)
 
-        missing_alerts = _aggregate_missing_alerts(raw_missing)
+        missing_alerts = _aggregate_missing_alerts(raw_missing, checked_at=now_ts)
         state = {
             "checked_at": now_ts,
+            "scanning": False,
+            "scan_progress": None,
+            "scan_checked_at": now_ts,
             "verified_ids": verified_ids[-500:],
             "missing": missing_alerts[:50],
             "error": None,
@@ -1198,6 +1309,9 @@ async def verify_landing_with_store(
             "absent_in_storage": len(absent_ids),
             "missing": missing_alerts[:50],
             "checked_at": now_ts,
+            "scanning": False,
+            "scan_progress": None,
+            "deferred": False,
         }
 
 

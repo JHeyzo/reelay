@@ -167,6 +167,16 @@ def router(service) -> APIRouter:
             force_refresh=force_refresh,
         )
 
+    @api.post("/api/tasks/{task_id}/split-preview/job")
+    async def start_split_preview_job(task_id: str, payload: dict[str, Any] | None = None):
+        body = payload if isinstance(payload, dict) else {}
+        force_refresh = bool(body.get("force_refresh"))
+        return await service.start_split_preview_job(task_id, force_refresh=force_refresh)
+
+    @api.get("/api/tasks/{task_id}/split-preview/job")
+    async def get_split_preview_job(task_id: str):
+        return service.get_split_preview_job(task_id)
+
     @api.post("/api/tasks/{task_id}/split-collection")
     async def split_collection(task_id: str, payload: dict[str, Any]):
         items = payload.get("items") if isinstance(payload, dict) and isinstance(payload.get("items"), list) else []

@@ -4,6 +4,7 @@ import type {
   IParsedResource,
   ISplitCollectionItemInput,
   ISplitCollectionResult,
+  ISplitPreviewJobResponse,
   ISplitPreviewResponse,
   ITaskDetail,
   ITaskSummary,
@@ -77,7 +78,7 @@ export const taskApi = {
   /** 在剧集多文件候选中选定要保留入库的多个文件并立即触发核验整理入库。 */
   selectFiles: (taskId: string, keepFiles: string[]) =>
     post<{ ok: boolean }>(`tasks/${taskId}/select-file`, { keep_files: keepFiles }),
-  /** 扫描合集暂存目录/115分享并支持两段式分批匹配 TMDB 电影信息。 */
+  /** 扫描合集暂存目录/115分享并支持两段式分批匹配 TMDB 电影信息（兼容单文件重查）。 */
   splitPreview: (
     taskId: string,
     payload?: {
@@ -87,6 +88,12 @@ export const taskApi = {
       force_refresh?: boolean;
     },
   ) => post<ISplitPreviewResponse>(`tasks/${taskId}/split-preview`, payload ?? {}, 120_000),
+  /** 启动或复用服务端后台拆包预览任务（手机切后台不断线、进度不丢）。 */
+  startSplitPreviewJob: (taskId: string, payload?: { force_refresh?: boolean }) =>
+    post<ISplitPreviewJobResponse>(`tasks/${taskId}/split-preview/job`, payload ?? {}, 20_000),
+  /** 短轮询获取服务端后台拆包预览任务最新进度与结果。 */
+  getSplitPreviewJob: (taskId: string) =>
+    get<ISplitPreviewJobResponse>(`tasks/${taskId}/split-preview/job`, 15_000),
   /** 将勾选的合集电影文件拆分为独立子任务（暂存原地整理 / 分享独立转存）。 */
   splitCollection: (taskId: string, items: ISplitCollectionItemInput[]) =>
     post<ISplitCollectionResult>(`tasks/${taskId}/split-collection`, { items }, 120_000),

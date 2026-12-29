@@ -79,7 +79,14 @@ def _layout() -> tuple[str, dict]:
     return organizer.get("layout", "category"), organizer.get("type_dirs") or DEFAULT_TYPE_DIRS
 
 
-def route(p, source_rule: dict, *, current: str | None = None, pinned: str | None = None) -> dict:
+def route(
+    p,
+    source_rule: dict,
+    *,
+    current: str | None = None,
+    pinned: str | None = None,
+    tmdb_ns: dict | None = None,
+) -> dict:
     """按当前作用域的配置算出目标目录，不修改任务。
 
     返回 alias（None 表示沿用任务/来源目录）、category_path / relative_category（保存目录下的子目录）
@@ -87,7 +94,7 @@ def route(p, source_rule: dict, *, current: str | None = None, pinned: str | Non
     两者不一致通常说明分类本身就不对。
     """
     if pinned:
-        auto = route(p, source_rule)
+        auto = route(p, source_rule, tmdb_ns=tmdb_ns)
         if pinned == (auto["alias"] or source_rule.get("save_to") or "默认"):
             return auto
         return {"alias": pinned, "category_path": None, "relative_category": "",
@@ -97,25 +104,48 @@ def route(p, source_rule: dict, *, current: str | None = None, pinned: str | Non
     if layout == "none":
         return result
     if layout == "category":
-        selected = classify(categories(), p.media_type, p.genre_ids, p.origin_country, p.year) if p else None
+        selected = (
+            classify(
+                categories(),
+                p.media_type,
+                p.genre_ids,
+                p.origin_country,
+                p.year,
+                is_episodic=_episodic(p, tmdb_ns),
+            )
+            if p
+            else None
+        )
         note = f"二级分类命中「{selected}」"
     else:
-        selected = type_dir(type_dirs, p.media_type, p.genre_ids) if p else None
+        selected = type_dir(type_dirs, p.media_type, p.genre_ids, is_episodic=_episodic(p, tmdb_ns)) if p else None
         note = f"按媒体类型归入「{selected}」"
     if selected:
+        save_dirs = runtime.get("save_dirs", {}) or {}
         root, _, rest = selected.partition("/")
-        # 第一段是某个保存目录的别名时，转存根目录跟随它；否则保留来源指定目录，
-        # 整理时在其下创建完整路径。
-        if root in (runtime.get("save_dirs", {}) or {}):
+        # 第一段是某个保存目录的别名时，转存根目录跟随它；
+        # 若旧配置仅设了「动漫」别名而未拆「动漫剧集/动漫电影」，仍存入「动漫」下并在 target_dir 内明确分子目录，避免混存。
+        if root in save_dirs:
             return {**result, "alias": root, "category_path": selected, "relative_category": rest, "note": note}
+        if root in ("动漫剧集", "动漫电影") and "动漫" in save_dirs:
+            return {**result, "alias": "动漫", "category_path": selected, "relative_category": selected, "note": note}
         return {**result, "alias": current, "category_path": selected, "relative_category": selected, "note": note}
     alias = current or source_rule.get("save_to") or "默认"
     missing = "二级分类元数据" if layout == "category" else "可识别的媒体类型"
     return {**result, "alias": alias, "note": f"无{missing}，用根目录「{alias}」"}
 
 
-def _episodic(p) -> bool:
-    return p.media_type == "tv" or bool(p.episodes)
+def _episodic(p, tmdb_ns: dict | None = None) -> bool:
+    if not p:
+        return False
+    if p.episodes or p.season is not None:
+        return True
+    tmdb_kind = tmdb_ns.get("kind") if isinstance(tmdb_ns, dict) else None
+    if tmdb_kind == "movie":
+        return False
+    if tmdb_kind == "tv":
+        return True
+    return p.media_type in ("tv", "anime")
 
 
 def _template(p) -> tuple[str, str]:
@@ -372,7 +402,13 @@ class LibraryRouter(_MediaLibrary):
 
     async def run(self, ctx: PipelineContext) -> bool:
         ns = ctx.ns("library")
-        target = route(ctx.parsed, ctx.source_rule, current=ctx.save_dir_alias, pinned=ns.get("pinned"))
+        target = route(
+            ctx.parsed,
+            ctx.source_rule,
+            current=ctx.save_dir_alias,
+            pinned=ns.get("pinned"),
+            tmdb_ns=ctx.meta.get("tmdb"),
+        )
         if target["alias"]:
             ctx.save_dir_alias = target["alias"]
         ns.pop("category_path", None)
@@ -388,7 +424,7 @@ class LibraryRouter(_MediaLibrary):
 
     def preview(self, ctx: PipelineContext) -> str:
         """待审批任务不改目录时将存入的位置，如「剧集/国产剧集」。"""
-        target = route(ctx.parsed, ctx.source_rule)
+        target = route(ctx.parsed, ctx.source_rule, tmdb_ns=ctx.meta.get("tmdb"))
         alias = target["alias"] or ctx.source_rule.get("save_to") or "默认"
         return f"{alias}/{target['relative_category']}" if target["relative_category"] else alias
 
@@ -742,6 +778,16 @@ class Organizer(_MediaLibrary):
                 target_entries[cid] = list(drive.iterdir(cid))
             return target_entries[cid]
 
+        created_dirs: list[int | str] = []
+        dir_parents: dict[int | str, int | str] = {}
+        used_dirs: set[int | str] = set()
+
+        def mark_dir_used(cid: int | str) -> None:
+            cur: int | str | None = cid
+            while cur is not None and cur not in used_dirs:
+                used_dirs.add(cur)
+                cur = dir_parents.get(cur)
+
         def ensure_dir(rel_dir: str) -> int | str:
             """按相对路径逐级建目录（幂等：已存在则复用；剧集根目录支持复用唯一同名既有目录），返回末级目录 cid。"""
             if rel_dir in dir_cache:
@@ -770,6 +816,8 @@ class Organizer(_MediaLibrary):
                     actual_name = str(matched["name"])
                 else:
                     found = _drive_id(drive.mkdir(pid, seg))
+                    created_dirs.append(found)
+                    dir_parents[found] = pid
                     actual_name = seg
                 actual_acc.append(actual_name)
                 dir_cache[key] = found
@@ -839,15 +887,16 @@ class Organizer(_MediaLibrary):
                         return
                 else:
                     return
-            orig_target_dir = item["target_dir"]
-            target_cid = ensure_dir(orig_target_dir)
-            if resolved_dir_map.get(orig_target_dir) and resolved_dir_map[orig_target_dir] != orig_target_dir:
-                item["target_dir"] = resolved_dir_map[orig_target_dir]
+            # 先校验待整理文件完好，再创建目标目录，避免校验失败留下空目录骨架
             current = drive.get_attr(source_id)
             if item.get("size") is not None and current.get("size") != item["size"]:
                 raise ValueError("落地文件大小已变化，停止整理")
             if item.get("sha1") and (current.get("sha1") or '').upper() != item["sha1"].upper():
                 raise ValueError("落地文件内容已变化，停止整理")
+            orig_target_dir = item["target_dir"]
+            target_cid = ensure_dir(orig_target_dir)
+            if resolved_dir_map.get(orig_target_dir) and resolved_dir_map[orig_target_dir] != orig_target_dir:
+                item["target_dir"] = resolved_dir_map[orig_target_dir]
             target_name = item["target_name"]
             current_entries = entries_of(target_cid)
             live_here = {str(x["id"]) for x in current_entries if not x.get("is_dir")}
@@ -918,6 +967,7 @@ class Organizer(_MediaLibrary):
             final = drive.get_attr(source_id)
             if _drive_id(final["parent_id"]) != target_cid or final["name"] != target_name:
                 raise RuntimeError("整理读回核验不通过，保留计划供后续重试")
+            mark_dir_used(target_cid)
             target_entries[target_cid] = [
                 *[x for x in target_entries[target_cid] if _drive_id(x["id"]) != source_id],
                 {"id": source_id, "name": target_name, "is_dir": False,
@@ -972,14 +1022,28 @@ class Organizer(_MediaLibrary):
             if moved_count:
                 ctx.log(f"已随正片搬运并重命名 {moved_count} 个外挂字幕")
 
-        for item in plan:
-            try:
-                apply(item)
-            except FileNotFoundError as exc:
-                # 目标目录在整理途中被移走了（如媒体服务器刚整理过「待整理」目录）：重新找或建目录，再试一次。
-                # 每一步都按文件的当前位置续跑，重做是安全的。
-                log.info("整理时目录已不在（%s），重新建目录后再试一次", exc)
-                ctx.log(f"整理时目录已不在（{exc}），重新建目录后再试一次")
-                dir_cache.clear()
-                target_entries.clear()
-                apply(item)
+        try:
+            for item in plan:
+                try:
+                    apply(item)
+                except FileNotFoundError as exc:
+                    # 目标目录在整理途中被移走了（如媒体服务器刚整理过「待整理」目录）：重新找或建目录，再试一次。
+                    # 每一步都按文件的当前位置续跑，重做是安全的。
+                    log.info("整理时目录已不在（%s），重新建目录后再试一次", exc)
+                    ctx.log(f"整理时目录已不在（{exc}），重新建目录后再试一次")
+                    dir_cache.clear()
+                    target_entries.clear()
+                    apply(item)
+        finally:
+            # 本轮新建的目标目录如果因冲突跳过/中断而最终为空，逆序回收，避免在正式媒体库留下空骨架
+            if created_dirs:
+                seen_cleanup: set[int | str] = set()
+                for cid in reversed(created_dirs):
+                    if cid in seen_cleanup or cid in used_dirs:
+                        continue
+                    seen_cleanup.add(cid)
+                    try:
+                        if not drive.iterdir(cid):
+                            drive.delete([cid])
+                    except Exception:  # noqa: BLE001 - 回滚空目录失败不影响主流程状态
+                        pass

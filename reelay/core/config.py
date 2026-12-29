@@ -33,7 +33,7 @@ DEFAULT_LLM_MODEL = "gpt-4o-mini"
 DEFAULT_LLM_BASE = "https://api.openai.com/v1"  # llm.base_url 留空时 OpenAI SDK 用的地址
 
 _DEFAULT_CONFIG: dict[str, Any] = {
-    "save_dirs": {"电影": "0", "剧集": "0", "动漫": "0", "默认": "0"},
+    "save_dirs": {"电影": "0", "剧集": "0", "动漫剧集": "0", "动漫电影": "0", "默认": "0"},
     "forward": {"enabled": False, "target": "", "template": "{title} ({year}) {resolution}\n{link}"},
     "providers": {"source": "telegram", "notify": ["console"]},
     # approval_mode：manual 人工确认 / auto AI 处理；bot_notify：是否推送审批卡片与入库通知（与确认方式无关）

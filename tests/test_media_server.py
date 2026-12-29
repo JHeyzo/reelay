@@ -347,6 +347,129 @@ class MediaServerWatchTests(unittest.TestCase):
                 self.assertEqual(alert["title"], "葫芦兄弟")
                 self.assertEqual(alert["reason"], "misclassified_as_movie")
                 self.assertIn("误扫为电影", alert["reason_detail"])
+                self.assertTrue(alert.get("checked_at"))
+            finally:
+                store.close()
+
+    def test_landing_verify_defers_during_scan_and_refreshes_reason_after(self):
+        from reelay.core import downstream
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(f"{tmp}/reelay.db")
+            try:
+                cfg = {
+                    "media_server": {
+                        "enabled": True,
+                        "type": "jellyfin",
+                        "base_url": "http://jf.local:8096",
+                        "user_id": "u1",
+                    },
+                    "downstream": {"verify_grace_min": 10},
+                }
+                now_ts = time.time()
+                ctx = PipelineContext(
+                    raw=RawMessage(source="tg", msg_id="xyj-scan", text="西游记 1999"),
+                    task_id="t-xyj-scan",
+                    save_dir_alias="动漫剧集",
+                    save_dir_cid="10",
+                )
+                ctx.parsed = ParsedResource(
+                    is_media=True, media_type="anime", title="西游记", year=1999, season=1, episodes=[1, 2, 3],
+                )
+                ctx.meta["tmdb"] = {"tmdbid": 37483}
+                ctx.meta["organize"] = {
+                    "plan": [
+                        {"target_dir": "国产动漫/西游记 (1999) [tmdbid=37483]/Season 01", "target_name": f"西游记 - S01E0{i}.mkv"}
+                        for i in (1, 2, 3)
+                    ]
+                }
+                ctx.state = TaskState.DONE
+                store.save_task(ctx)
+
+                # 先写入一条旧的「误扫为电影」告警
+                store.state_set(
+                    *media_server.LANDING_STATE_KEY,
+                    {
+                        "checked_at": now_ts - 600,
+                        "verified": 0,
+                        "missing": [{
+                            "work_key": "tmdb:tv:37483:s1",
+                            "title": "西游记",
+                            "season": 1,
+                            "reason": "misclassified_as_movie",
+                            "reason_detail": "旧文案：误扫为电影",
+                            "missing_episodes": [1, 2, 3],
+                            "elapsed_min": 40,
+                        }],
+                        "dismissed": {},
+                    },
+                )
+
+                # 1) Jellyfin 正在扫描媒体库（42.5%）：必须避让，不扫 Items、不报部分缺集、保留既有状态并排期 30s 后复核
+                async def fake_scanning(url, *, params=None, **_kwargs):
+                    if url.endswith("/ScheduledTasks"):
+                        return [{
+                            "Key": "RefreshLibrary",
+                            "Name": "Scan Media Library",
+                            "State": "Running",
+                            "CurrentProgressPercentage": 42.5,
+                        }]
+                    raise AssertionError(f"扫库中途不应请求媒体列表：{url}")
+
+                with mock.patch.object(media_server, "_get_json", side_effect=fake_scanning):
+                    res_scan = asyncio.run(
+                        media_server.verify_landing_with_store(
+                            cfg, store, api_key="dummy-key", now=now_ts + 3600,
+                        )
+                    )
+                self.assertTrue(res_scan["deferred"])
+                self.assertTrue(res_scan["scanning"])
+                self.assertEqual(res_scan["scan_progress"], 42.5)
+                self.assertEqual(res_scan["missing"][0]["reason"], "misclassified_as_movie")
+                due = store.state_get(downstream.STATE_PLUGIN, downstream.VERIFY_DUE_KEY)
+                self.assertIsNotNone(due)
+                self.assertGreaterEqual(float(due), now_ts + 3600 + 25)
+
+                # 2) 扫描结束：剧集已进 Series 但缺 E03 -> 原因从 misclassified_as_movie 刷新为 missing_episodes，旧 reason_detail 清除且更新 checked_at
+                async def fake_done(url, *, params=None, **_kwargs):
+                    params = params or {}
+                    if url.endswith("/ScheduledTasks"):
+                        return [{"Key": "RefreshLibrary", "Name": "Scan Media Library", "State": "Idle"}]
+                    if url.endswith("/Users/u1/Items"):
+                        if params.get("IncludeItemTypes") == "Series":
+                            return {
+                                "Items": [{
+                                    "Id": "ser-xyj",
+                                    "Name": "西游记",
+                                    "ProviderIds": {"Tmdb": "37483"},
+                                    "Path": "/data/strm/动漫剧集/国产动漫/西游记 (1999) [tmdbid=37483]",
+                                }]
+                            }
+                        return {"Items": []}
+                    if url.endswith("/Shows/ser-xyj/Episodes"):
+                        return {
+                            "Items": [
+                                {"ParentIndexNumber": 1, "IndexNumber": 1},
+                                {"ParentIndexNumber": 1, "IndexNumber": 2},
+                            ]
+                        }
+                    return {"Items": []}
+
+                verify_ts = now_ts + 3660
+                with mock.patch.object(media_server, "_get_json", side_effect=fake_done):
+                    res_done = asyncio.run(
+                        media_server.verify_landing_with_store(
+                            cfg, store, api_key="dummy-key", now=verify_ts,
+                        )
+                    )
+                self.assertFalse(res_done["deferred"])
+                self.assertFalse(res_done["scanning"])
+                self.assertEqual(len(res_done["missing"]), 1)
+                alert = res_done["missing"][0]
+                self.assertEqual(alert["reason"], "missing_episodes")
+                self.assertEqual(alert["missing_episodes"], [3])
+                self.assertNotIn("reason_detail", alert)
+                self.assertEqual(alert["checked_at"], verify_ts)
             finally:
                 store.close()
 

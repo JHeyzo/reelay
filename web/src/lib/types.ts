@@ -66,6 +66,8 @@ export interface IDashboard {
   /** 115 已入库但 Jellyfin 超时未见的精准核验告警（按 tmdbid + 季集号匹配）。 */
   landing_alerts?: ILandingAlert[];
   landing_checked_at?: number | null;
+  landing_scanning?: boolean;
+  landing_scan_progress?: number | null;
   /** 处于 need_manual 的卡住任务摘要（磁力僵死、整理冲突、待核验）。 */
   stuck_manual?: IStuckManualSummary;
   /** 入库后下游同步（MoviePilot + Jellyfin）状态摘要。 */
@@ -84,6 +86,7 @@ export interface ILandingAlert {
   pan_dirs?: string[];
   saved_at: number;
   elapsed_min: number;
+  checked_at?: number | null;
   reason?: 'not_found' | 'missing_episodes' | 'misclassified_as_movie' | string;
   reason_detail?: string;
 }
@@ -443,6 +446,23 @@ export interface ISplitPreviewResponse {
   scan_only?: boolean;
   total: number;
   matched_count: number;
+  items: ISplitPreviewItem[];
+}
+
+export type SplitPreviewJobPhase = 'scanning' | 'matching' | 'done' | 'error';
+
+export interface ISplitPreviewJobResponse {
+  task_id: string;
+  mode?: 'staged' | 'share';
+  phase: SplitPreviewJobPhase;
+  scanned_dirs: number;
+  found_videos: number;
+  matched_done: number;
+  matched_total: number;
+  total: number;
+  matched_count: number;
+  updated_at: number;
+  error?: string | null;
   items: ISplitPreviewItem[];
 }
 

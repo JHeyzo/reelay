@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .category import DEFAULT_TYPE_DIRS, LAYOUTS, validate_type_dirs
+from .category import DEFAULT_TYPE_DIRS, LAYOUTS, normalize_type_dirs, validate_type_dirs
 from .naming import validate_template
 
 # 变量同 MoviePilot。目录名带 [tmdbid=xxx]（Jellyfin/Emby 均可识别）：匹配到 TMDB 时刮削不再依赖标题猜测；
@@ -47,4 +47,5 @@ def normalize(section: dict) -> None:
         validate_template(template, f"plugins.organizer.naming.{kind}")
     if section.get("layout") not in LAYOUTS:
         raise ValueError("plugins.organizer.layout 必须为 category（二级分类）、media_type（按媒体类型）或 none（不分类）")
+    section["type_dirs"] = normalize_type_dirs(section.get("type_dirs"))
     validate_type_dirs(section["type_dirs"])

@@ -89,6 +89,8 @@ class OverviewMixin(ServiceBase):
             "backdrop": self.store.latest_backdrop(),  # 管理台背景：最近入库作品的剧照
             "landing_alerts": landing_state["missing"],
             "landing_checked_at": landing_state["checked_at"],
+            "landing_scanning": bool(landing_state.get("scanning")),
+            "landing_scan_progress": landing_state.get("scan_progress"),
             "stuck_manual": stuck_manual,
             "downstream": downstream.status(self.store, self.pipeline.cfg),
         }

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import re
 import time
@@ -628,6 +629,17 @@ class TaskOpsMixin(ServiceBase):
         parts = re.split(r"(\d+)", (name or "").lower())
         return [int(p) if p.isdigit() else p for p in parts]
 
+    @staticmethod
+    def _accepts_kwarg(fn: Any, kw: str) -> bool:
+        try:
+            sig = inspect.signature(fn)
+        except (TypeError, ValueError):
+            return False
+        for param in sig.parameters.values():
+            if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == kw:
+                return True
+        return False
+
     async def _staged_videos_for_split(
         self,
         ctx: PipelineContext,
@@ -636,6 +648,7 @@ class TaskOpsMixin(ServiceBase):
         source_mode: str = "staged",
         use_cache: bool = False,
         force_refresh: bool = False,
+        on_progress=None,
     ) -> list[dict[str, Any]]:
         """获取待拆分任务的视频列表：staged 扫 115 暂存目录，share 只读拉取 115 分享视频清单（支持 5 分钟短期缓存避免分批重扫）。"""
         cache = getattr(self, "_split_videos_cache", None)
@@ -647,7 +660,13 @@ class TaskOpsMixin(ServiceBase):
         if use_cache and not force_refresh:
             cached = cache.get(cache_key)
             if cached and now_mono - cached[0] < 300.0:
-                return [dict(v) for v in cached[1]]
+                copied = [dict(v) for v in cached[1]]
+                if on_progress is not None:
+                    try:
+                        on_progress(1, len(copied))
+                    except Exception:  # noqa: BLE001
+                        pass
+                return copied
 
         storage = self.pipeline.services.storage_for(ctx)
         videos: list[dict[str, Any]] = []
@@ -655,7 +674,11 @@ class TaskOpsMixin(ServiceBase):
             if hasattr(storage, "list_share_videos"):
                 try:
                     with self.pipeline.scope(ctx):
-                        videos = await storage.list_share_videos(ctx)
+                        fn = storage.list_share_videos
+                        if on_progress is not None and self._accepts_kwarg(fn, "on_progress"):
+                            videos = await fn(ctx, on_progress=on_progress)
+                        else:
+                            videos = await fn(ctx)
                 except Exception as exc:  # noqa: BLE001
                     if not allow_fallback_candidates:
                         raise ValueError(f"读取 115 分享视频清单失败，请稍后重试：{exc}") from None
@@ -663,7 +686,11 @@ class TaskOpsMixin(ServiceBase):
         elif hasattr(storage, "list_staged_videos"):
             try:
                 with self.pipeline.scope(ctx):
-                    videos = await storage.list_staged_videos(ctx)
+                    fn = storage.list_staged_videos
+                    if on_progress is not None and self._accepts_kwarg(fn, "on_progress"):
+                        videos = await fn(ctx, on_progress=on_progress)
+                    else:
+                        videos = await fn(ctx)
             except Exception as exc:  # noqa: BLE001
                 if not allow_fallback_candidates:
                     raise ValueError(f"读取 115 暂存目录失败，请稍后重试：{exc}") from None
@@ -674,11 +701,19 @@ class TaskOpsMixin(ServiceBase):
             if stage not in (None, ""):
                 try:
                     drive = storage.library()
+                    scanned_dirs = 0
 
                     def _walk_library(cid: Any, depth: int = 0) -> list[dict[str, Any]]:
+                        nonlocal scanned_dirs
                         if depth > 6:
                             return []
+                        scanned_dirs += 1
                         found: list[dict[str, Any]] = []
+                        if on_progress is not None:
+                            try:
+                                on_progress(scanned_dirs, len(found))
+                            except Exception:  # noqa: BLE001
+                                pass
                         for entry in drive.iterdir(cid):
                             if entry.get("is_dir") or entry.get("is_directory"):
                                 found.extend(_walk_library(entry["id"], depth + 1))
@@ -753,38 +788,15 @@ class TaskOpsMixin(ServiceBase):
             "preview": self.pipeline.display_target(preview),
         }
 
-    async def preview_split_collection(
+    async def _identify_split_videos(
         self,
-        task_id: str,
+        ctx: PipelineContext,
+        videos: list[dict[str, Any]],
         *,
         overrides: dict[str, dict[str, Any]] | None = None,
-        only_files: list[str] | None = None,
         scan_only: bool = False,
-        force_refresh: bool = False,
-    ) -> dict[str, Any]:
-        """扫描待拆分合集视频（已落盘暂存目录或 115 分享清单），支持两段式快速清单 + 分批并发 TMDB 补全。"""
-        self.pipeline.reload_config()
-        ctx, mode = self._require_split_source(task_id)
-        wanted_set = {str(name).strip() for name in (only_files or []) if str(name).strip()}
-        videos = await self._staged_videos_for_split(
-            ctx,
-            allow_fallback_candidates=True,
-            source_mode=mode,
-            use_cache=bool(wanted_set) or (not force_refresh),
-            force_refresh=force_refresh,
-        )
-        if not videos:
-            raise ValueError(
-                "115 分享内没有可拆分的视频文件，请确认分享是否有效"
-                if mode == "share"
-                else "暂存目录里没有可拆分的视频文件，请先点击「核验」确认文件状态"
-            )
-
-        if wanted_set:
-            videos = [v for v in videos if str(v.get("name") or "") in wanted_set]
-            if not videos:
-                raise ValueError("未找到需要重新识别的文件")
-
+    ) -> list[dict[str, Any]]:
+        """对一批待拆分视频执行本地快速解析或并发 TMDB 补全并计算目标入库路径。"""
         override_map = overrides if isinstance(overrides, dict) else {}
         with self.pipeline.scope(ctx):
             language = str(runtime.get("tmdb.language", "zh-CN") or "zh-CN")
@@ -865,14 +877,230 @@ class TaskOpsMixin(ServiceBase):
                 "error": info.get("error"),
             }
 
-        results = await asyncio.gather(*(_identify_one(v) for v in videos))
+        return list(await asyncio.gather(*(_identify_one(v) for v in videos)))
+
+    def _split_jobs_store(self) -> dict[str, dict[str, Any]]:
+        jobs = getattr(self, "_split_preview_jobs", None)
+        if jobs is None:
+            jobs = {}
+            self._split_preview_jobs = jobs
+        return jobs
+
+    @staticmethod
+    def _serialize_split_job(job: dict[str, Any]) -> dict[str, Any]:
+        items = list(job.get("items") or [])
+        return {
+            "task_id": str(job["task_id"]),
+            "mode": str(job.get("mode") or "staged"),
+            "phase": str(job.get("phase") or "scanning"),
+            "scanned_dirs": int(job.get("scanned_dirs") or 0),
+            "found_videos": int(job.get("found_videos") or 0),
+            "matched_done": int(job.get("matched_done") or 0),
+            "matched_total": int(job.get("matched_total") or 0),
+            "total": len(items),
+            "matched_count": sum(1 for it in items if it.get("matched")),
+            "updated_at": float(job.get("updated_at") or time.time()),
+            "error": job.get("error"),
+            "items": items,
+        }
+
+    def _drop_split_preview_job(self, task_id: str) -> None:
+        jobs = self._split_jobs_store()
+        old = jobs.pop(task_id, None)
+        if old:
+            bg = old.get("_task")
+            if isinstance(bg, asyncio.Task) and not bg.done():
+                bg.cancel()
+
+    async def start_split_preview_job(self, task_id: str, *, force_refresh: bool = False) -> dict[str, Any]:
+        """启动或复用服务端后台拆包预览任务：大包扫描与 TMDB 匹配均在后台运行，网页切后台断连也不丢进度。"""
+        self.pipeline.reload_config()
+        ctx, mode = self._require_split_source(task_id)
+        jobs = self._split_jobs_store()
+        now_mono = time.monotonic()
+
+        # 清理 30 分钟前已结束的旧任务，避免常驻内存膨胀
+        if len(jobs) > 24:
+            for k in list(jobs.keys()):
+                entry = jobs.get(k)
+                if not entry or k == task_id:
+                    continue
+                fin = entry.get("finished_mono")
+                if fin is not None and now_mono - fin > 1800.0:
+                    jobs.pop(k, None)
+
+        existing = jobs.get(task_id)
+        if existing and not force_refresh:
+            bg = existing.get("_task")
+            phase = existing.get("phase")
+            if phase in ("scanning", "matching") and isinstance(bg, asyncio.Task) and not bg.done():
+                return self._serialize_split_job(existing)
+            fin = existing.get("finished_mono")
+            if phase == "done" and fin is not None and now_mono - fin < 1800.0:
+                return self._serialize_split_job(existing)
+
+        if existing:
+            old_bg = existing.get("_task")
+            if isinstance(old_bg, asyncio.Task) and not old_bg.done():
+                old_bg.cancel()
+
+        job: dict[str, Any] = {
+            "task_id": task_id,
+            "mode": mode,
+            "phase": "scanning",
+            "scanned_dirs": 0,
+            "found_videos": 0,
+            "matched_done": 0,
+            "matched_total": 0,
+            "updated_at": time.time(),
+            "started_mono": now_mono,
+            "finished_mono": None,
+            "error": None,
+            "items": [],
+            "_task": None,
+        }
+        jobs[task_id] = job
+        job["_task"] = asyncio.create_task(self._run_split_preview_job(job, ctx, force_refresh=force_refresh))
+        return self._serialize_split_job(job)
+
+    def get_split_preview_job(self, task_id: str) -> dict[str, Any]:
+        """获取指定任务的后台拆包预览进度与当前已识别清单。"""
+        job = self._split_jobs_store().get(task_id)
+        if not job:
+            raise NotFoundError("暂无进行中的拆包预览任务，请重新打开预览")
+        return self._serialize_split_job(job)
+
+    async def _run_split_preview_job(
+        self,
+        job: dict[str, Any],
+        ctx: PipelineContext,
+        *,
+        force_refresh: bool = False,
+    ) -> None:
+        """后台执行 115 目录递归扫描 + 本地快析 + 分批并发 TMDB 匹配，实时刷新 job 状态。"""
+        mode = str(job.get("mode") or "staged")
+
+        def _on_progress(dirs_cnt: int, vids_cnt: int) -> None:
+            job["scanned_dirs"] = max(int(job.get("scanned_dirs") or 0), int(dirs_cnt))
+            job["found_videos"] = max(int(job.get("found_videos") or 0), int(vids_cnt))
+            job["updated_at"] = time.time()
+
+        try:
+            videos = await self._staged_videos_for_split(
+                ctx,
+                allow_fallback_candidates=True,
+                source_mode=mode,
+                use_cache=not force_refresh,
+                force_refresh=force_refresh,
+                on_progress=_on_progress,
+            )
+            if not videos:
+                raise ValueError(
+                    "115 分享内没有可拆分的视频文件，请确认分享是否有效"
+                    if mode == "share"
+                    else "暂存目录里没有可拆分的视频文件，请先点击「核验」确认文件状态"
+                )
+            job["found_videos"] = len(videos)
+            scanned_items = await self._identify_split_videos(ctx, videos, scan_only=True)
+            job["items"] = scanned_items
+            job["updated_at"] = time.time()
+
+            need_indices = [idx for idx, it in enumerate(scanned_items) if not it.get("is_extra")]
+            if not need_indices:
+                job["phase"] = "done"
+                job["finished_mono"] = time.monotonic()
+                job["updated_at"] = time.time()
+                return
+
+            job["phase"] = "matching"
+            job["matched_total"] = len(need_indices)
+            job["matched_done"] = 0
+            job["updated_at"] = time.time()
+
+            batch_size = 8
+            for start in range(0, len(need_indices), batch_size):
+                batch_indices = need_indices[start:start + batch_size]
+                batch_videos = [videos[i] for i in batch_indices]
+                try:
+                    enriched = await self._identify_split_videos(ctx, batch_videos, scan_only=False)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - 单批 TMDB 异常不阻断其余影片
+                    log.warning("后台拆包 TMDB 批次匹配失败（已跳过继续）：%s", exc)
+                    enriched = []
+                if enriched:
+                    updated_items = list(job["items"])
+                    for idx, item_data in zip(batch_indices, enriched, strict=False):
+                        if idx < len(updated_items):
+                            updated_items[idx] = item_data
+                    job["items"] = updated_items
+                job["matched_done"] = min(len(need_indices), start + len(batch_indices))
+                job["updated_at"] = time.time()
+
+            job["phase"] = "done"
+            job["finished_mono"] = time.monotonic()
+            job["updated_at"] = time.time()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            job["phase"] = "error"
+            job["error"] = str(exc) or "后台识别合集失败，请稍后重试"
+            job["finished_mono"] = time.monotonic()
+            job["updated_at"] = time.time()
+
+    async def preview_split_collection(
+        self,
+        task_id: str,
+        *,
+        overrides: dict[str, dict[str, Any]] | None = None,
+        only_files: list[str] | None = None,
+        scan_only: bool = False,
+        force_refresh: bool = False,
+    ) -> dict[str, Any]:
+        """扫描待拆分合集视频（已落盘暂存目录或 115 分享清单），支持两段式快速清单、单文件重查与分批并发 TMDB 补全。"""
+        self.pipeline.reload_config()
+        ctx, mode = self._require_split_source(task_id)
+        wanted_set = {str(name).strip() for name in (only_files or []) if str(name).strip()}
+        videos = await self._staged_videos_for_split(
+            ctx,
+            allow_fallback_candidates=True,
+            source_mode=mode,
+            use_cache=bool(wanted_set) or (not force_refresh),
+            force_refresh=force_refresh,
+        )
+        if not videos:
+            raise ValueError(
+                "115 分享内没有可拆分的视频文件，请确认分享是否有效"
+                if mode == "share"
+                else "暂存目录里没有可拆分的视频文件，请先点击「核验」确认文件状态"
+            )
+
+        if wanted_set:
+            videos = [v for v in videos if str(v.get("name") or "") in wanted_set]
+            if not videos:
+                raise ValueError("未找到需要重新识别的文件")
+
+        results = await self._identify_split_videos(
+            ctx,
+            videos,
+            overrides=overrides,
+            scan_only=scan_only,
+        )
+        # 若该任务有后台预览缓存，顺手把单文件重查结果同步进去，方便关闭重开后保留用户修正
+        if wanted_set and results:
+            job = self._split_jobs_store().get(task_id)
+            if job and isinstance(job.get("items"), list):
+                by_name = {str(r.get("file_name") or ""): r for r in results}
+                job["items"] = [by_name.get(str(it.get("file_name") or ""), it) for it in job["items"]]
+                job["updated_at"] = time.time()
+
         return {
             "task_id": task_id,
             "mode": mode,
             "scan_only": scan_only,
             "total": len(results),
             "matched_count": sum(1 for r in results if r["matched"]),
-            "items": list(results),
+            "items": results,
         }
 
     async def split_collection_files(self, task_id: str, items: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1187,6 +1415,7 @@ class TaskOpsMixin(ServiceBase):
         )
         self._update(ctx, expected=prev_state)
         self.store.release_resource(ctx.task_id)
+        self._drop_split_preview_job(task_id)
 
         return {
             "ok": True,

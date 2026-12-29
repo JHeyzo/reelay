@@ -138,10 +138,18 @@ export interface IVerifyLandingResp {
     media_type: 'tv' | 'movie';
     season: number | null;
     missing_episodes: number[];
+    missing_pairs?: number[][];
     pan_dirs?: string[];
+    saved_at: number;
     elapsed_min: number;
+    checked_at?: number | null;
+    reason?: 'not_found' | 'missing_episodes' | 'misclassified_as_movie' | string;
+    reason_detail?: string;
   }>;
-  checked_at: number;
+  checked_at: number | null;
+  scanning?: boolean;
+  scan_progress?: number | null;
+  deferred?: boolean;
 }
 
 export interface IShowCandidate {

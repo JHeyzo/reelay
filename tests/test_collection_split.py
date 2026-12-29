@@ -1,6 +1,7 @@
 """电影合集单文件识别与零重下拆分入库回归测试。"""
 from __future__ import annotations
 
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -576,6 +577,123 @@ class CollectionSplitEndToEndTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(list_mock.await_count, 1)
                     self.assertEqual(len(tmdb_calls), 1)
                     self.assertEqual(stage2["matched_count"], 1)
+            finally:
+                svc.store.close()
+
+    async def test_background_split_preview_job_streams_progress_and_reattaches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / "config.yaml").write_text(
+                yaml.safe_dump(
+                    {
+                        "save_dirs": {"默认": "100", "电影": "100"},
+                        "defaults": {"storage": "p115", "save_to": "默认", "parser": "regex"},
+                        "tmdb": {"language": "zh-CN"},
+                        "plugins": {"organizer": {"enabled": True, "layout": "category"}},
+                    },
+                    allow_unicode=True,
+                ),
+                encoding="utf-8",
+            )
+            svc = open_service(data)
+            try:
+                scan_calls = 0
+                gate = asyncio.Event()
+
+                async def fake_list_share_videos(_ctx, *, on_progress=None):
+                    nonlocal scan_calls
+                    scan_calls += 1
+                    if on_progress:
+                        on_progress(5, 1)
+                    await gate.wait()
+                    if on_progress:
+                        on_progress(12, 2)
+                    return [
+                        {"id": "801", "name": "Inception.2010.2160p.mkv", "size": 25 * 1024**3, "is_dir": False},
+                        {"id": "802", "name": "Interstellar.2014.2160p.mkv", "size": 30 * 1024**3, "is_dir": False},
+                    ]
+
+                class _FakeBgShareStorage:
+                    name = "p115"
+                    list_share_videos = staticmethod(fake_list_share_videos)
+
+                fake_storage = _FakeBgShareStorage()
+                svc.pipeline.services.storage_for = lambda _ctx: fake_storage
+                svc.pipeline.reg.get_provider = lambda kind, name: fake_storage if kind == "storage" else None
+
+                parent = PipelineContext(
+                    raw=RawMessage(source="@QukanMovie", msg_id="top250-1", text="豆瓣 Top250 合集"),
+                    task_id="parent-top250",
+                    save_dir_alias="电影",
+                    save_dir_cid="100",
+                )
+                parent.state = TaskState.FAILED
+                parent.parsed = ParsedResource(
+                    is_media=True, media_type="movie", title="豆瓣 Top250", share_code="swtop250", receive_code="2222",
+                )
+                svc.store.save_task(parent, error="电影分享包含 250 个正片候选")
+
+                def fake_best_match(_kind, query, _year=None, **_kwargs):
+                    if "inception" in query.lower():
+                        return ({"id": 27205, "_score": 0.99}, [])
+                    if "interstellar" in query.lower():
+                        return ({"id": 157336, "_score": 0.99}, [])
+                    return ({"id": 999, "_score": 0.99}, [])
+
+                def fake_snapshot(mid, **_kwargs):
+                    if mid == 27205:
+                        return {"id": 27205, "title": "盗梦空间", "original_title": "Inception", "year": 2010}
+                    if mid == 157336:
+                        return {"id": 157336, "title": "星际穿越", "original_title": "Interstellar", "year": 2014}
+                    return {"id": mid, "title": "手改影片", "original_title": "Manual", "year": 2020}
+
+                with (
+                    mock.patch.object(tmdb, "api_key", return_value="fake-key"),
+                    mock.patch.object(tmdb, "best_match", side_effect=fake_best_match),
+                    mock.patch.object(tmdb, "movie_snapshot", side_effect=fake_snapshot),
+                ):
+                    # 1) 启动后台任务：立即返回 scanning 状态，不阻塞请求
+                    j0 = await svc.start_split_preview_job("parent-top250")
+                    self.assertEqual(j0["phase"], "scanning")
+                    await asyncio.sleep(0.02)
+                    j1 = svc.get_split_preview_job("parent-top250")
+                    self.assertEqual(j1["phase"], "scanning")
+                    self.assertEqual(j1["scanned_dirs"], 5)
+                    self.assertEqual(j1["found_videos"], 1)
+
+                    # 2) 模拟手机切后台断连后重新进入：再次 start 幂等复用运行中的任务，绝不重复扫 115
+                    j_reattach = await svc.start_split_preview_job("parent-top250")
+                    self.assertEqual(j_reattach["phase"], "scanning")
+                    self.assertEqual(scan_calls, 1)
+
+                    # 3) 放行后台扫描，等待后台自动完成 scanning -> matching -> done
+                    gate.set()
+                    snap = j_reattach
+                    for _ in range(50):
+                        await asyncio.sleep(0.02)
+                        snap = svc.get_split_preview_job("parent-top250")
+                        if snap["phase"] == "done":
+                            break
+                    self.assertEqual(snap["phase"], "done")
+                    self.assertEqual(snap["scanned_dirs"], 12)
+                    self.assertEqual(snap["total"], 2)
+                    self.assertEqual(snap["matched_count"], 2)
+
+                    # 4) 完成后再次进入直接复用缓存结果（不重新扫 115）
+                    j_cached = await svc.start_split_preview_job("parent-top250")
+                    self.assertEqual(j_cached["phase"], "done")
+                    self.assertEqual(scan_calls, 1)
+
+                    # 5) 单文件重查结果应同步写回后台缓存
+                    await svc.preview_split_collection(
+                        "parent-top250",
+                        only_files=["Inception.2010.2160p.mkv"],
+                        overrides={"Inception.2010.2160p.mkv": {"tmdbid": 999}},
+                    )
+                    j_after = svc.get_split_preview_job("parent-top250")
+                    inc = next(x for x in j_after["items"] if x["file_name"] == "Inception.2010.2160p.mkv")
+                    self.assertEqual(inc["tmdbid"], 999)
+                    self.assertEqual(inc["title"], "手改影片")
             finally:
                 svc.store.close()
 

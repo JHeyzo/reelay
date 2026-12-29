@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { subscriptionApi } from '@/api/subscriptions';
 import { Button } from '@/components/ui/button';
-import { refreshDashboard } from '@/hooks/useDashboard';
+import { patchDashboard, refreshDashboard } from '@/hooks/useDashboard';
 import { compactEpisodes } from '@/lib/format';
 import type { IDashboard, ILandingAlert } from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
@@ -21,6 +21,15 @@ function formatMins(mins: number): string {
   if (mins >= 120) return `${Math.floor(mins / 60)} 小时 ${mins % 60} 分`;
   if (mins >= 60) return `1 小时 ${mins - 60} 分`;
   return `${Math.max(1, mins)} 分钟`;
+}
+
+function formatCheckedAt(ts?: number | null): string {
+  if (!ts || !Number.isFinite(ts)) return '';
+  const d = new Date(ts * 1000);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
 }
 
 /** 全局卡点与落地告警条：默认轻量化单行（不挤占审片滑卡与影库首屏），点击以浮层展开明细与一键操作。 */
@@ -40,6 +49,10 @@ export function PipelineAlertStrip({
   const stuck = dashboard?.stuck_manual;
   const stuckTotal = stuck?.total ?? 0;
   const landing = dashboard?.landing_alerts ?? [];
+  const landingCheckedAt = dashboard?.landing_checked_at ?? null;
+  const landingScanning = Boolean(dashboard?.landing_scanning);
+  const landingScanProgress = dashboard?.landing_scan_progress ?? null;
+  const misclassifiedCount = landing.filter((it) => it.reason === 'misclassified_as_movie').length;
 
   useEffect(() => {
     if (!expanded) return undefined;
@@ -102,13 +115,28 @@ export function PipelineAlertStrip({
     setVerifying(true);
     try {
       const res = await subscriptionApi.verifyLanding();
-      const absentNote = res.absent_in_storage ? `（自动清理 ${res.absent_in_storage} 条 115 已删除旧记录）` : '';
-      if (res.missing.length === 0) {
-        toast.success(`核验通过：115 现存近期入库均已在 Jellyfin 中可见${absentNote}`);
+      // 立即把最新核验结论（原因、缺集、核验时间、扫库状态）同步进前端，不等后台轮询
+      patchDashboard((prev) => ({
+        ...prev,
+        landing_alerts: res.missing,
+        landing_checked_at: res.checked_at ?? prev.landing_checked_at ?? null,
+        landing_scanning: Boolean(res.scanning),
+        landing_scan_progress: res.scan_progress ?? null,
+      }));
+      if (res.scanning) {
+        const pct = typeof res.scan_progress === 'number' ? `（${res.scan_progress}%）` : '';
+        toast.info(`Jellyfin 正在扫描媒体库${pct}，已延后核验避免误报，约 30 秒后自动复核`);
       } else {
-        toast.warning(`仍有 ${res.missing.length} 项在 115 存在但 Jellyfin 未见${absentNote}`);
+        const absentNote = res.absent_in_storage ? `（自动清理 ${res.absent_in_storage} 条 115 已删除旧记录）` : '';
+        if (res.missing.length === 0) {
+          toast.success(`核验通过：115 现存近期入库均已在 Jellyfin 中可见${absentNote}`);
+        } else {
+          const mis = res.missing.filter((it) => it.reason === 'misclassified_as_movie').length;
+          const reasonHint = mis > 0 ? `（含 ${mis} 项被误扫为电影/散装视频）` : '';
+          toast.warning(`最新核验仍有 ${res.missing.length} 项异常${reasonHint}${absentNote}`);
+        }
       }
-      void refreshDashboard();
+      await refreshDashboard();
     } catch (err) {
       toast.error(errorMessage(err, '重新核验失败'));
     } finally {
@@ -118,9 +146,14 @@ export function PipelineAlertStrip({
 
   const dismissOne = async (item: ILandingAlert) => {
     const ids = item.task_ids?.length ? item.task_ids : [item.task_id];
+    const idSet = new Set(ids);
     setDismissingKey(item.task_id);
     try {
       await subscriptionApi.dismissLanding(ids);
+      patchDashboard((prev) => ({
+        ...prev,
+        landing_alerts: (prev.landing_alerts ?? []).filter((it) => !idSet.has(it.task_id)),
+      }));
       toast.success(`已忽略「${item.title}」的落地提醒`);
       void refreshDashboard();
     } catch (err) {
@@ -134,6 +167,7 @@ export function PipelineAlertStrip({
     setDismissingKey('__all__');
     try {
       await subscriptionApi.dismissLanding();
+      patchDashboard((prev) => ({ ...prev, landing_alerts: [] }));
       toast.success('已清除全部 Jellyfin 落地提醒');
       setExpanded(false);
       void refreshDashboard();
@@ -144,12 +178,18 @@ export function PipelineAlertStrip({
     }
   };
 
+  const landingLabel = landingScanning
+    ? `Jellyfin 扫库中${typeof landingScanProgress === 'number' ? ` ${landingScanProgress}%` : ''} · 待复核`
+    : misclassifiedCount === landing.length && misclassifiedCount > 0
+      ? `${landing.length} 项 Jellyfin 误扫为电影`
+      : `${landing.length} 项 Jellyfin 异常`;
+
   const compactParts: string[] = [];
   if (stuckTotal > 0) {
     compactParts.push(`${stuckTotal} 条待人工${stuck?.magnet_stalled ? `（${stuck.magnet_stalled} 僵死）` : ''}`);
   }
   if (landing.length > 0) {
-    compactParts.push(`${landing.length} 项 Jellyfin 未见`);
+    compactParts.push(landingLabel);
   }
 
   return (
@@ -195,7 +235,9 @@ export function PipelineAlertStrip({
             ) : null}
             {landing.length > 0 ? (
               <span className="font-semibold text-destructive-ink">
-                {landing.length} 项 115 现存但 Jellyfin 未见（最久 {formatMins(landing[0].elapsed_min)}）
+                {landingScanning
+                  ? `Jellyfin 正在扫描媒体库${typeof landingScanProgress === 'number' ? `（${landingScanProgress}%）` : ''}，扫完后自动复核（当前 ${landing.length} 项待确认）`
+                  : `${landing.length} 项 115 现存但 Jellyfin ${misclassifiedCount === landing.length ? '误扫为电影' : '未见/缺集'}（最久 ${formatMins(landing[0].elapsed_min)}）`}
               </span>
             ) : null}
           </span>
@@ -339,45 +381,68 @@ export function PipelineAlertStrip({
 
             {landing.length > 0 ? (
               <div className="space-y-1.5">
-                <div className="text-[11px] font-semibold text-muted-foreground">
-                  115 现存但 Jellyfin 未见（按 TMDB ID + 精确目录路径核验）
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                  <span className="font-semibold">
+                    115 现存但 Jellyfin 异常（按 TMDB ID + 精确目录路径核验）
+                  </span>
+                  {landingCheckedAt ? (
+                    <span className="font-mono text-[10.5px] text-faint">
+                      上次核验 {formatCheckedAt(landingCheckedAt)}
+                    </span>
+                  ) : null}
                 </div>
-                {landing.slice(0, 10).map((item) => (
-                  <div key={item.task_id} className="rounded-lg bg-secondary/60 px-2.5 py-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0 truncate">
-                        <span className="font-medium text-foreground">{item.title}</span>
-                        {item.reason === 'misclassified_as_movie' ? (
-                          <span className="ml-1.5 rounded bg-warn/15 px-1.5 py-0.5 text-[10px] font-medium text-warn-ink">
-                            误扫为电影/散装视频
-                          </span>
-                        ) : item.media_type === 'tv' && item.missing_episodes.length ? (
-                          <span className="ml-1.5 font-mono text-[11px] text-destructive-ink">
-                            {item.season ? `S${String(item.season).padStart(2, '0')} ` : ''}缺 {compactEpisodes(item.missing_episodes)}
-                          </span>
-                        ) : (
-                          <span className="ml-1.5 font-mono text-[11px] text-destructive-ink">未扫入</span>
-                        )}
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <span className="font-mono text-[11px] text-faint">已过 {formatMins(item.elapsed_min)}</span>
-                        <button
-                          type="button"
-                          title="忽略此条落地提醒"
-                          aria-label={`忽略 ${item.title}`}
-                          disabled={dismissingKey === item.task_id}
-                          onClick={() => void dismissOne(item)}
-                          className="press grid size-5 place-items-center rounded text-faint hover:bg-accent hover:text-foreground"
-                        >
-                          {dismissingKey === item.task_id ? <Loader2 className="size-3 animate-spin" /> : <X className="size-3" />}
-                        </button>
-                      </div>
-                    </div>
-                    {item.reason_detail ? (
-                      <div className="mt-0.5 text-[11px] text-muted-foreground">{item.reason_detail}</div>
-                    ) : null}
+                {landingScanning ? (
+                  <div className="flex items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-2.5 py-1.5 text-[11px] text-primary-ink">
+                    <Loader2 className="size-3 shrink-0 animate-spin" />
+                    <span>
+                      Jellyfin 正在扫描媒体库
+                      {typeof landingScanProgress === 'number' ? `（${landingScanProgress}%）` : ''}
+                      ，本次核验已延后避免中途误报，扫完后约 30 秒自动复核。
+                    </span>
                   </div>
-                ))}
+                ) : null}
+                {landing.slice(0, 10).map((item) => {
+                  const checkedText = formatCheckedAt(item.checked_at ?? landingCheckedAt);
+                  return (
+                    <div key={`${item.task_id}-${item.reason ?? 'x'}`} className="rounded-lg bg-secondary/60 px-2.5 py-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0 truncate">
+                          <span className="font-medium text-foreground">{item.title}</span>
+                          {item.reason === 'misclassified_as_movie' ? (
+                            <span className="ml-1.5 rounded bg-warn/15 px-1.5 py-0.5 text-[10px] font-medium text-warn-ink">
+                              误扫为电影/散装视频
+                            </span>
+                          ) : item.media_type === 'tv' && item.missing_episodes.length ? (
+                            <span className="ml-1.5 font-mono text-[11px] text-destructive-ink">
+                              {item.season ? `S${String(item.season).padStart(2, '0')} ` : ''}缺 {compactEpisodes(item.missing_episodes)}
+                            </span>
+                          ) : (
+                            <span className="ml-1.5 font-mono text-[11px] text-destructive-ink">未扫入</span>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <span className="font-mono text-[11px] text-faint">
+                            已过 {formatMins(item.elapsed_min)}
+                            {checkedText ? ` · ${checkedText}` : ''}
+                          </span>
+                          <button
+                            type="button"
+                            title="忽略此条落地提醒"
+                            aria-label={`忽略 ${item.title}`}
+                            disabled={dismissingKey === item.task_id}
+                            onClick={() => void dismissOne(item)}
+                            className="press grid size-5 place-items-center rounded text-faint hover:bg-accent hover:text-foreground"
+                          >
+                            {dismissingKey === item.task_id ? <Loader2 className="size-3 animate-spin" /> : <X className="size-3" />}
+                          </button>
+                        </div>
+                      </div>
+                      {item.reason === 'misclassified_as_movie' && item.reason_detail ? (
+                        <div className="mt-0.5 text-[11px] text-muted-foreground">{item.reason_detail}</div>
+                      ) : null}
+                    </div>
+                  );
+                })}
               </div>
             ) : null}
           </div>

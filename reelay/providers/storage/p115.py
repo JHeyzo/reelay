@@ -398,10 +398,10 @@ class P115Storage(ShareStorage):
         return {'trashed': trashed, 'missing': missing}
 
     _PROTECTED_PRUNE_NAMES = frozenset({
-        '电影', '剧集', '动漫', '其他', '综艺', '纪录片', 'TV', 'Movies', 'Media',
+        '电影', '剧集', '动漫', '动漫剧集', '动漫电影', '其他', '综艺', '纪录片', 'TV', 'Movies', 'Media',
         '国产剧集', '欧美剧集', '日韩剧集', '港台剧集', '南亚剧集', '其他剧集',
         '国产电影', '欧美电影', '日韩电影', '港台电影', '动画电影',
-        '国产动漫', '欧美动漫', '日本番剧', '纪录影片', '综艺节目',
+        '国产动漫', '欧美动漫', '日本番剧', '其他动漫', '纪录影片', '综艺节目',
     })
     _SEASON_DIR_RE = re.compile(
         r'^(?:season\s*\d+|specials|s\d{1,2}|第[0-9一二三四五六七八九十百]+季)$',
@@ -612,23 +612,23 @@ class P115Storage(ShareStorage):
         tasks = manifest.get('cloud_tasks') or manifest['files']
         cloud_drop(client, sorted(cloud_tasks(client, {f['id'] for f in tasks})))
 
-    async def list_staged_videos(self, ctx: PipelineContext) -> list[dict[str, Any]]:
+    async def list_staged_videos(self, ctx: PipelineContext, *, on_progress=None) -> list[dict[str, Any]]:
         """递归读取任务暂存目录里的全部视频文件（含真实 115 文件 ID、大小与 sha1），供合集拆分使用。"""
         manifest = ctx.ns('storage').get('manifest') or {}
         stage = manifest.get('staging_cid')
         if stage is None or stage == '':
             return []
-        return await run_blocking(self._list_staged_videos_sync, int(stage))
+        return await run_blocking(lambda: self._list_staged_videos_sync(int(stage), on_progress=on_progress))
 
-    def _list_staged_videos_sync(self, stage: int) -> list[dict[str, Any]]:
+    def _list_staged_videos_sync(self, stage: int, *, on_progress=None) -> list[dict[str, Any]]:
         client = self._require_client()
-        return self._collect_staged_videos(client, stage)
+        return self._collect_staged_videos(client, stage, on_progress=on_progress)
 
-    async def list_share_videos(self, ctx: PipelineContext) -> list[dict[str, Any]]:
+    async def list_share_videos(self, ctx: PipelineContext, *, on_progress=None) -> list[dict[str, Any]]:
         """只读列出 115 分享内的全部视频文件（含分享内文件 ID 与体积），供 115 分享合集拆分预览与执行。"""
         if not ctx.parsed or not ctx.parsed.share_code:
             return []
-        return await run_blocking(lambda: self._list_share_sync(ctx, lenient=True))
+        return await run_blocking(lambda: self._list_share_sync(ctx, lenient=True, on_progress=on_progress))
 
     async def drop_cloud_records(self, ctx: PipelineContext) -> None:
         """仅清理云下载任务记录（绝不删除暂存目录里的已下载视频），供合集拆分成子电影任务后收尾。"""
@@ -699,14 +699,38 @@ class P115Storage(ShareStorage):
 
         return walk(int(dir_id), 0)
 
+    @staticmethod
+    def _dir_has_any_file(client, dir_id: int, *, max_depth: int = 4, max_entries: int = 200) -> bool:
+        """递归检查目录内是否存在任意文件（含视频/字幕/NFO/图片）；层级过深或条目过多时保守返回 True，绝不误删。"""
+        seen = 0
+
+        def walk(cid: int, depth: int) -> bool:
+            nonlocal seen
+            if depth > max_depth:
+                return True
+            for item in list_dir(client, cid):
+                seen += 1
+                if seen > max_entries:
+                    return True
+                if item.get('is_dir') or item.get('is_directory'):
+                    if walk(int(item['id']), depth + 1):
+                        return True
+                else:
+                    return True
+            return False
+
+        return walk(int(dir_id), 0)
+
     def _cleanup_leftover_sync(self, save_dirs: dict[str, str], active_task_ids: set[str]) -> dict[str, Any]:
-        """扫描已配置保存目录下的历史残留 .reelay-* 暂存目录，跳过活跃任务与含视频文件的目录，其余移入 115 回收站。"""
+        """扫描已配置保存目录下的历史残留 .reelay-* 暂存目录，以及 Reelay 风格纯空作品/季目录骨架，移入 115 回收站。"""
         client = self._require_client()
         cleaned = 0
+        cleaned_empty_dirs = 0
         skipped_active = 0
         skipped_with_videos = 0
         errors: list[str] = []
         seen_roots: set[int] = set()
+        work_or_season_re = re.compile(r'(?:\[tmdbid=\d+\]|\((?:19|20)\d{2}\)|^Season\s+\d+$)', re.I)
 
         def _try_trash_stage(item: dict[str, Any]) -> None:
             nonlocal cleaned, skipped_active, skipped_with_videos
@@ -728,6 +752,38 @@ class P115Storage(ShareStorage):
                 pass
             except Exception as exc:  # noqa: BLE001
                 errors.append(f'{name}: {exc}')
+
+        def _prune_empty_work_dirs(entries: list[dict[str, Any]], depth: int) -> None:
+            nonlocal cleaned_empty_dirs
+            if depth > 3:
+                return
+            for entry in entries:
+                if not (entry.get('is_dir') or entry.get('is_directory')):
+                    continue
+                ename = str(entry.get('name') or '').strip()
+                if not ename or ename == self.STAGING_ROOT_NAME or ename.startswith('.reelay-'):
+                    continue
+                dir_id = int(entry['id'])
+                if work_or_season_re.search(ename):
+                    try:
+                        if not self._dir_has_any_file(client, dir_id):
+                            self._auth.delete([dir_id])
+                            cleaned_empty_dirs += 1
+                            continue
+                    except FileNotFoundError:
+                        continue
+                    except Exception as exc:  # noqa: BLE001
+                        errors.append(f'{ename}: {exc}')
+                        continue
+                # 下探分类目录（如 电影/国产电影、动漫/国产动漫）或非空作品目录（检查内部空 Season 目录）
+                if depth < 3:
+                    try:
+                        sub = list_dir(client, dir_id)
+                    except FileNotFoundError:
+                        continue
+                    except Exception:  # noqa: BLE001
+                        continue
+                    _prune_empty_work_dirs(sub, depth + 1)
 
         for raw_cid in (save_dirs or {}).values():
             try:
@@ -761,9 +817,11 @@ class P115Storage(ShareStorage):
                         pass
                 elif ename.startswith('.reelay-'):
                     _try_trash_stage(entry)
+            _prune_empty_work_dirs(children, 0)
 
         return {
             'cleaned': cleaned,
+            'cleaned_empty_dirs': cleaned_empty_dirs,
             'skipped_active': skipped_active,
             'skipped_with_videos': skipped_with_videos,
             'errors': errors[:5],
@@ -807,16 +865,32 @@ class P115Storage(ShareStorage):
             raise TransferRejected(refused, busy=busy)
         return self._reconcile_sync(manifest)
 
-    def _list_share_media_sync(self, ctx: PipelineContext, *, lenient: bool = False) -> tuple[list[dict], list[dict]]:
+    def _list_share_media_sync(
+        self,
+        ctx: PipelineContext,
+        *,
+        lenient: bool = False,
+        on_progress=None,
+    ) -> tuple[list[dict], list[dict]]:
         p = ctx.parsed
         client = self._require_client()
         problem = share_problem(client, p.share_code, p.receive_code)
         if problem:
             raise ShareUnavailable(problem)
-        return self._collect_share_media(P115Share(client, p.share_code, p.receive_code), lenient=lenient)
+        return self._collect_share_media(
+            P115Share(client, p.share_code, p.receive_code),
+            lenient=lenient,
+            on_progress=on_progress,
+        )
 
-    def _list_share_sync(self, ctx: PipelineContext, *, lenient: bool = False) -> list[dict]:
-        videos, _ = self._list_share_media_sync(ctx, lenient=lenient)
+    def _list_share_sync(
+        self,
+        ctx: PipelineContext,
+        *,
+        lenient: bool = False,
+        on_progress=None,
+    ) -> list[dict]:
+        videos, _ = self._list_share_media_sync(ctx, lenient=lenient, on_progress=on_progress)
         return videos
 
     def _ensure_staging_root(self, client, parent: int) -> int:
@@ -1209,13 +1283,24 @@ class P115Storage(ShareStorage):
 
     @staticmethod
     def _collect_staged_media(
-        client, root: int, *, top: list[dict] | None = None, max_depth: int = 6,
+        client, root: int, *, top: list[dict] | None = None, max_depth: int = 6, on_progress=None,
     ) -> tuple[list[dict], list[dict]]:
         """递归收集暂存目录里的视频与外挂字幕文件（兼容深层合集与蓝光原盘 BDMV/STREAM 折叠）。"""
         videos: list[dict] = []
         subtitles: list[dict] = []
+        scanned_dirs = 0
+
+        def _notify() -> None:
+            if on_progress is not None:
+                try:
+                    on_progress(scanned_dirs, len(videos))
+                except Exception:  # noqa: BLE001
+                    pass
 
         def walk(entries: list[dict], depth: int, parent_name: str = '') -> None:
+            nonlocal scanned_dirs
+            scanned_dirs += 1
+            _notify()
             for item in entries:
                 if item.get('is_directory') or item.get('is_dir'):
                     dname = str(item.get('name') or '').strip()
@@ -1223,12 +1308,15 @@ class P115Storage(ShareStorage):
                     if dlow in _BDMV_SKIP_DIRS:
                         continue
                     if dlow == 'bdmv':
+                        before = len(videos)
                         _collect_bdmv_main(
                             lambda cid: list_dir(client, int(cid)),
                             int(item['id']),
                             hint_name=parent_name,
                             out_videos=videos,
                         )
+                        if len(videos) != before:
+                            _notify()
                         continue
                     if depth >= max_depth:
                         raise TransferUncertain('磁力下载目录层级过深，无法自动核验视频清单，请核验')
@@ -1240,6 +1328,7 @@ class P115Storage(ShareStorage):
                         if parent_name:
                             rec['hint_name'] = parent_name
                         videos.append(rec)
+                        _notify()
                     elif is_subtitle(name):
                         subtitles.append(file_record(item))
 
@@ -1247,9 +1336,17 @@ class P115Storage(ShareStorage):
         return videos, subtitles
 
     @classmethod
-    def _collect_staged_videos(cls, client, root: int, *, top: list[dict] | None = None, max_depth: int = 6) -> list[dict]:
+    def _collect_staged_videos(
+        cls,
+        client,
+        root: int,
+        *,
+        top: list[dict] | None = None,
+        max_depth: int = 6,
+        on_progress=None,
+    ) -> list[dict]:
         """兼容入口：只返回暂存目录里的视频文件列表。"""
-        videos, _ = cls._collect_staged_media(client, root, top=top, max_depth=max_depth)
+        videos, _ = cls._collect_staged_media(client, root, top=top, max_depth=max_depth, on_progress=on_progress)
         return videos
 
     def _reconcile_sync(self, manifest: dict) -> dict[str, Any]:
@@ -1279,11 +1376,23 @@ class P115Storage(ShareStorage):
         max_depth: int = 6,
         *,
         lenient: bool = False,
+        on_progress=None,
     ) -> tuple[list[dict], list[dict]]:
         videos: list[dict] = []
         subtitles: list[dict] = []
+        scanned_dirs = 0
+
+        def _notify() -> None:
+            if on_progress is not None:
+                try:
+                    on_progress(scanned_dirs, len(videos))
+                except Exception:  # noqa: BLE001
+                    pass
 
         def walk(cid, depth, parent_name: str = ''):
+            nonlocal scanned_dirs
+            scanned_dirs += 1
+            _notify()
             for item in share_fs.iterdir(cid):
                 if item.get('is_directory') or item.get('is_dir'):
                     dname = str(item.get('name') or '').strip()
@@ -1291,12 +1400,15 @@ class P115Storage(ShareStorage):
                     if dlow in _BDMV_SKIP_DIRS:
                         continue
                     if dlow == 'bdmv':
+                        before = len(videos)
                         _collect_bdmv_main(
                             share_fs.iterdir,
                             item['id'],
                             hint_name=parent_name,
                             out_videos=videos,
                         )
+                        if len(videos) != before:
+                            _notify()
                         continue
                     if depth >= max_depth:
                         if lenient:
@@ -1310,6 +1422,7 @@ class P115Storage(ShareStorage):
                         if parent_name:
                             rec['hint_name'] = parent_name
                         videos.append(rec)
+                        _notify()
                     elif is_subtitle(name):
                         subtitles.append(file_record(item))
 
@@ -1317,6 +1430,20 @@ class P115Storage(ShareStorage):
         return videos, subtitles
 
     @classmethod
-    def _collect_share_videos(cls, share_fs, root: int = 0, max_depth: int = 6, *, lenient: bool = False) -> list[dict]:
-        videos, _ = cls._collect_share_media(share_fs, root=root, max_depth=max_depth, lenient=lenient)
+    def _collect_share_videos(
+        cls,
+        share_fs,
+        root: int = 0,
+        max_depth: int = 6,
+        *,
+        lenient: bool = False,
+        on_progress=None,
+    ) -> list[dict]:
+        videos, _ = cls._collect_share_media(
+            share_fs,
+            root=root,
+            max_depth=max_depth,
+            lenient=lenient,
+            on_progress=on_progress,
+        )
         return videos

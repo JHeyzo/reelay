@@ -26,6 +26,12 @@ function update(patch: Partial<DashboardState>) {
   for (const listener of [...listeners]) listener();
 }
 
+/** 立即在前端同步局部 dashboard 状态（如手动重新核验后立刻刷新告警原因与核验时间），消除与后台轮询的竞态延迟。 */
+export function patchDashboard(updater: (prev: IDashboard) => IDashboard): void {
+  if (!state.dashboard) return;
+  update({ dashboard: updater(state.dashboard) });
+}
+
 /** 重新读取运行状态；返回本次（含补取）完成的 Promise。 */
 export function refreshDashboard(): Promise<void> {
   if (inflight) {
