@@ -38,7 +38,7 @@ export function CommandMenu({ open, onOpenChange, pages }: {
     const theme = (value: string) => () => { setTheme(value); close(); };
     return [
       { id: 'action-search', label: '聚合搜片直存 115', group: '快捷操作', icon: Tv,
-        keywords: 'btbtla bt影视 yysub 人人影视 搜片 搜剧 磁力 下载', run: () => { close(); openSubmitDialog({ tab: 'search', source: 'all' }); } },
+        keywords: '资源站 网页资源 外部插件 搜片 搜剧 磁力 下载', run: () => { close(); openSubmitDialog({ tab: 'search', source: 'all' }); } },
       { id: 'action-submit', label: '粘贴磁力 / 115 分享链接', group: '快捷操作', icon: Link2,
         keywords: 'magnet ed2k 115 添加 提交 链接', run: () => { close(); openSubmitDialog({ tab: 'paste' }); } },
       ...pages.map((page) => ({ id: page.path, label: page.label, group: '页面', icon: page.icon,

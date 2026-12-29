@@ -1,0 +1,68 @@
+# ==============================================================================
+# Reelay 通用资源站 YAML 示例（HTML / RSS 统一参考）
+# ==============================================================================
+# 使用方式（任选其一，存放在 data/sites/，升级镜像永不覆盖）：
+#   1. 管理台「设置 → 网页资源站 → 上传文件」直接上传 .yaml；
+#   2. 或放进自己的 Git 仓库 sites/ 目录，在管理台「拉取仓库」一键同步。
+#
+# 编写注意：
+#   - 含 \d / \s / \. 的正则必须用单引号 '...' 包裹（内部单引号写 ''），严禁用双引号；
+#   - item_split 是纯字符串分隔符（非正则），结构不稳定时可省略；
+#   - RSS / Atom / Torznab 站点只需设 mode: rss 并填 listing.path（自动提取 magnet/ed2k/infoHash）。
+# ==============================================================================
+
+id: my_site                       # [必填] 唯一标识（小写字母/数字/下划线/连字符）
+label: 我的资源站（示例）          # [必填] 管理台展示名
+description: 静态网页资源站示例    # [选填] 简短说明
+base_url: https://example.com     # [必填] 站点根地址（不含末尾斜杠）
+mode: html                        # [必填] html（静态网页）或 rss（RSS / Atom / Torznab）
+
+default_enabled: true             # 是否默认启用
+default_poll_enabled: false       # 是否默认参与定时轮询推审片（false = 仅用于聚合搜片）
+default_search_enabled: true      # 是否默认参与聚合搜片 / 补齐（需配置 search.path）
+proxy_mode: inherit               # 代理模式：inherit（跟随全局）/ proxy（强制代理）/ direct（强制直连）
+default_media_types: [movie, tv]  # 抓取类型：movie / tv
+
+headers:
+  Referer: https://example.com/
+# cookie_env: MY_SITE_COOKIE      # 需要 Cookie 时建议填容器环境变量名，避免明文落盘
+
+# ---------- 列表页规则（必填） ----------
+listing:
+  path: /latest.html              # 相对路径或完整 URL（RSS 模式填 /rss.xml 即可）
+  item_split: '<tr class="row">'  # [选填，纯字符串] 条目分隔符
+  # [HTML 模式必填] 至少包含 (?P<url>...) 和 (?P<title>...)，建议加 (?P<id>...)
+  link_pattern: '<a[^>]+href=["''](?P<url>/detail/(?P<id>\d+)\.html)["''][^>]*>(?P<title>.*?)</a>'
+  size_pattern: '<span[^>]*class=["'']size["''][^>]*>([^<]+)</span>'
+  time_pattern: '<span[^>]*class=["'']time["''][^>]*>([^<]+)</span>'
+  watermark_pattern: '有水印|TC|TS|枪版|抢先版'
+  # magnet_in_feed: true          # [仅 RSS 模式] 优先直接从 RSS 提取磁力/电驴，免拉详情页
+
+# ---------- 详情页规则（选填；不填也会自动匹配标准 magnet / ed2k） ----------
+detail:
+  infohash_pattern: '特征码[：:]\s*([0-9a-fA-F]{40})'
+  title_pattern: '<h1[^>]*class=["'']title["''][^>]*>(.*?)</h1>'
+  release_title_pattern: '<div[^>]*class=["'']release-name["''][^>]*>(.*?)</div>'
+  year_pattern: '年份[：:]\s*((?:19|20)\d{2})'
+  size_pattern: '大小[：:]\s*([0-9.]+\s*(?:TB|GB|MB|GiB|MiB))'
+  media_type_movie_pattern: '分类[：:]\s*电影|Movie'
+  media_type_tv_pattern: '分类[：:]\s*(?:剧集|电视剧|动漫|番剧)|TV'
+  clean_edition_pattern: '无水印|纯净版'
+
+# ---------- 站内搜索规则（选填；配置后自动接入「聚合搜片 / 补齐 / 换源」） ----------
+# search:
+#   path: /search?q={query}       # GET 用 {query} 占位；POST 填表单提交地址
+#   method: get                   # get（默认）或 post（POST 可加 post_body: { keyboard: '{query}' }）
+#   mode: html                    # 默认跟随顶层 mode；也可设 rss
+#   # 若搜索结果页结构与 listing 不同可按需覆盖：
+#   # item_split: '<div class="search-item">'
+#   # link_pattern: '<a[^>]+href=["''](?P<url>/detail/(?P<id>\d+)\.html)["''][^>]*>(?P<title>.*?)</a>'
+#   # poster_pattern: '<img[^>]+(?:data-src|src)=["'']([^"'']+)["'']'
+#   # overview_pattern: 'class="[^"]*desc[^"]*"[^>]*>(.*?)</div>'
+#   # genres_pattern: 'class="[^"]*tag[^"]*"[^>]*>(.*?)</span>'
+#   # 若站点为「搜索 → 作品页 → 多条子下载页」二层结构，可额外填写：
+#   # work_url_template: '/detail/{id}.html'
+#   # sub_item_split: 'class="row-item"'
+#   # sub_link_pattern: '<a[^>]+href=["''](?P<url>/tdown/(?P<id>\d+)\.html)["''][^>]*>(?P<title>.*?)</a>'
+#   # sub_size_pattern: '\[([0-9.]+\s*(?:GB|MB|TB))\]'
+#   # sub_watermark_pattern: '\[水印\]'

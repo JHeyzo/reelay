@@ -127,7 +127,7 @@ function SourceCard({ index, source, defaults, aliases, catalog, collapsible, ex
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             <Field label="Telegram 频道 / 群组 / Bot" className="md:col-span-2 xl:col-span-3" hint={bots.length > 1 ? `这 ${bots.length} 个频道共用这张卡片的设置。` : undefined}>
               <ListInput
-                id={`source-${index}`} placeholder="@resource_bot、btbtla 或 yysub；多个用逗号分开，共用这张卡片的设置"
+                id={`source-${index}`} placeholder="@resource_bot 或资源站 ID；多个用逗号分开，共用这张卡片的设置"
                 value={bots} onChange={list => onChange({ bot: botValue(list) })}
               />
             </Field>

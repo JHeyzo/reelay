@@ -10,7 +10,7 @@ const MODE_OPTIONS: Array<{ value: ChannelOverrideMode; label: string; hint: str
   { value: 'auto', label: '自动入库', hint: '准的直接转存到 115' },
 ];
 
-/** 统一网页渠道（BT影视 / YYSUB）的「处理方式 + 保存目录」快捷配置卡，点选即刻保存生效。 */
+/** 网页资源站或外部资源插件的「处理方式 + 保存目录」快捷配置卡，点选即刻保存生效。 */
 export function ChannelQuickRuleCard({
   channelKey,
   channelLabel,

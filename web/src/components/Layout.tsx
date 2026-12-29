@@ -66,7 +66,7 @@ interface NavEntry {
 const PRIMARY_NAV: NavEntry[] = [
   { path: '/dashboard', label: '审片', icon: Film, badge: 'pending', keywords: 'dashboard inbox 审片 待处理 审核 确认 首页' },
   { path: '/library', label: '影库', icon: LibraryBig, badge: 'failed', keywords: 'library subscriptions tasks storage 影库 影视库 追剧 订阅 记录 115 网盘 目录' },
-  { path: '/config', label: '设置', icon: Settings2, keywords: 'settings config 设置 渠道 预设 代理 telegram 115 tmdb btbtla yysub' },
+  { path: '/config', label: '设置', icon: Settings2, keywords: 'settings config 设置 渠道 预设 代理 telegram 115 tmdb 资源站 插件' },
 ];
 
 const COMMAND_PAGES: NavEntry[] = [

@@ -2,8 +2,7 @@
 
 - 数据目录（Docker 为 ``/app/data/sites/*.yaml``）独立于仓库代码与镜像，拉取新版本永不覆盖；
 - 支持 ``mode: rss``（RSS 2.0 / Atom / Torznab / Jackett / Prowlarr）与 ``mode: html``（静态网页正则规则）；
-- 示例模板见仓库根目录 ``sites/custom_site.yaml.example`` 与 ``sites/rss_site.yaml.example``，
-  可直接交给 AI 按目标站点页面结构自动生成 YAML。
+- 示例模板见仓库根目录 ``sites/site.yaml.example``，支持按需修改或交给 AI 按目标站点结构生成。
 """
 from __future__ import annotations
 

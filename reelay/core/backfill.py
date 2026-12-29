@@ -3,7 +3,7 @@
 设计原则：
 - 点「追剧」本身不自动扫老集；仅在用户手动点击「一键补齐」或为某部剧单独开启「每日漏集自动补」时执行；
 - 缺集以 TMDB 已播集号减去当前已入库集号（含外部影视库）为准，绝不重复下载已入库集，也不搜未播集；
-- 复用统一搜片接口（YYSUB + 已启用的可搜索网页/YAML 站）与 release.compare 版本偏好，磁力优先做公网
+- 复用统一搜片接口（已启用的可搜索网页/YAML 站与外部资源插件）与 release.compare 版本偏好，磁力优先做公网
   Tracker 活种探活，避开 0 活种死链；
 - 缺集 >= 3 且命中完整覆盖这些缺集的整季合集包时优先提交合集包，否则按集择优并分批提交，保护 115 配额。
 """
@@ -416,7 +416,7 @@ async def run_backfill(
 
     available_sources = [s for s in await service.media_sources() if s.get("enabled")]
     if not available_sources:
-        raise ValueError("当前没有可用的搜索来源，请先在「设置」中配置 YYSUB Cookie 或启用网页资源站")
+        raise ValueError("当前没有可用的搜索来源，请先在「设置 → 网页资源站」中启用支持搜索的站点或安装外部资源插件")
 
     queries = [str(sub["title"]).strip()]
     if info["original_title"] and info["original_title"].lower() != queries[0].lower():

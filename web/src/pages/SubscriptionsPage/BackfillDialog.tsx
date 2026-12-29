@@ -201,7 +201,7 @@ export function BackfillDialog({
               可用搜索源：
               {preview.sources.length
                 ? preview.sources.map((s) => s.label).join('、')
-                : <span className="text-destructive-ink">暂无可用搜索源（请先配置 YYSUB 或网页资源站）</span>}
+                : <span className="text-destructive-ink">暂无可用搜索源（请先在「设置 → 网页资源站」中启用支持搜索的站点或导入外部插件）</span>}
             </div>
           </div>
         ) : null}

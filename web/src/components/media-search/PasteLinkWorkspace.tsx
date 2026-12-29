@@ -16,9 +16,6 @@ import type { SubmitDialogReplaceTask } from '@/lib/submitDialog';
 import type { ILinkPreviewResult, ILinkSubmitOverrides, ITaskDetail } from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
 
-const YYSUB_URL_RE = /yysub\.(?:cc|net)\/resource\/(?:list\/)?(\d+)/i;
-const BTBTLA_DETAIL_URL_RE = /btbtla\.com\/detail\/(\d+)\.html/i;
-
 const LINK_KIND_LABELS: Record<ILinkPreviewResult['link_kind'], string> = {
   p115: '115 分享',
   ed2k: '电驴链接',
@@ -74,7 +71,6 @@ export interface PasteLinkWorkspaceProps {
   replaceTask?: SubmitDialogReplaceTask;
   busy: boolean;
   onBusyChange: (busy: boolean) => void;
-  onOpenWebResource: (source: 'yysub' | 'btbtla', resourceId: string) => void;
   onSubmitted?: (task: ITaskDetail) => void;
   onClose: () => void;
   onFooterChange: (node: React.ReactNode) => void;
@@ -90,7 +86,6 @@ export function PasteLinkWorkspace({
   replaceTask,
   busy,
   onBusyChange,
-  onOpenWebResource,
   onSubmitted,
   onClose,
   onFooterChange,
@@ -142,17 +137,6 @@ export function PasteLinkWorkspace({
     if (!trimmed) {
       setPreview(null);
       setPreviewError('');
-      return;
-    }
-    // 若粘贴的是 YYSUB / BT影视 作品详情链接，直接无缝跳转进该作品的选版本/选集页
-    const yyMatch = YYSUB_URL_RE.exec(trimmed);
-    if (yyMatch) {
-      onOpenWebResource('yysub', yyMatch[1]);
-      return;
-    }
-    const btMatch = BTBTLA_DETAIL_URL_RE.exec(trimmed);
-    if (btMatch) {
-      onOpenWebResource('btbtla', btMatch[1]);
       return;
     }
 
@@ -232,16 +216,6 @@ export function PasteLinkWorkspace({
   const handleSubmit = async (autoApprove: boolean) => {
     const trimmed = text.trim();
     if (!trimmed || busy) return;
-    const yyMatch = YYSUB_URL_RE.exec(trimmed);
-    if (yyMatch) {
-      onOpenWebResource('yysub', yyMatch[1]);
-      return;
-    }
-    const btMatch = BTBTLA_DETAIL_URL_RE.exec(trimmed);
-    if (btMatch) {
-      onOpenWebResource('btbtla', btMatch[1]);
-      return;
-    }
 
     onBusyChange(true);
     try {

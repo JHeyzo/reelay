@@ -164,7 +164,7 @@ class _ResultCache:
 
 
 def _structured_parse(ctx: PipelineContext) -> ParsedResource | None:
-    """结构化资源渠道（如 BT影视、YYSUB）已自带精确片名/季集/画质，直接组合正则链接抽取，避免误走 AI 降级。"""
+    """结构化资源渠道（如网页资源站或外部插件）已自带精确片名/季集/画质，直接组合正则链接抽取，避免误走 AI 降级。"""
     structured = (ctx.raw.extra or {}).get("structured_media")
     if not isinstance(structured, dict):
         return None

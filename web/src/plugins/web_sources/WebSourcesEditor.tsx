@@ -1,6 +1,6 @@
 import {
-  AlertTriangle, CheckCircle2, ChevronDown, Clock3, Copy, ExternalLink, FileCode2,
-  FlaskConical, Globe, Link2, Loader2, Pencil, Plug, Plus, RefreshCw, RotateCcw,
+  AlertTriangle, CheckCircle2, ChevronDown, Clock3, ExternalLink, FileCode2,
+  FlaskConical, Globe, Link2, Loader2, Pencil, Plug, RefreshCw, RotateCcw,
   Save, Search, Trash2, Upload,
 } from 'lucide-react';
 import { useRef, useState, type ChangeEvent, type DragEvent } from 'react';
@@ -95,7 +95,7 @@ interface YamlTemplateItem {
 interface YamlTemplatesResp {
   sites_dir: string;
   templates: YamlTemplateItem[];
-  examples: { html: string; rss: string };
+  examples?: { default?: string };
   yaml_errors: Array<{ file: string; error: string }>;
 }
 
@@ -141,55 +141,6 @@ interface FetchResp {
   errors: Record<string, string>;
 }
 
-const FALLBACK_RSS_YAML = `id: my_rss_site
-label: 我的 RSS 订阅源
-description: 定时拉取 RSS 订阅并提取磁力链
-base_url: https://example.com
-mode: rss
-default_enabled: true
-default_poll_enabled: false
-default_search_enabled: true
-proxy_mode: inherit
-default_media_types: [movie, tv]
-listing:
-  path: /rss.xml
-  magnet_in_feed: true
-  watermark_pattern: 'TC|TS|CAM|枪版|预告'
-search:
-  path: /rss.xml?q={query}
-  mode: rss
-`;
-
-const FALLBACK_HTML_YAML = `id: my_html_site
-label: 我的网页资源站
-description: 定时抓取静态网页并提取磁力链
-base_url: https://example.com
-mode: html
-default_enabled: true
-default_poll_enabled: false
-default_search_enabled: true
-proxy_mode: inherit
-default_media_types: [movie, tv]
-listing:
-  path: /latest.html
-  item_split: '<tr class="row">'
-  link_pattern: '<a[^>]+href=["''](?P<url>/detail/(?P<id>\\d+)\\.html)["''][^>]*>(?P<title>.*?)</a>'
-detail:
-  infohash_pattern: '特征码[：:]\\s*([0-9a-fA-F]{40})'
-  title_pattern: '<h1[^>]*>(.*?)</h1>'
-search:
-  path: /search?q={query}
-  mode: html
-`;
-
-const AI_CONFIG_PROMPT = `请参考下面这份 Reelay 通用资源站 YAML 模板，结合我随后发给你的网站列表页与详情页 HTML（或 RSS 片段），生成一份可以直接上传或粘贴到 Reelay 的纯 YAML 配置：
-1. 保留所有必填字段（id / label / base_url / mode / listing.path），输出合法 YAML；
-2. 重要语法：所有包含 \\d / \\s / \\. 等反斜杠的正则表达式必须用单引号 '...' 包裹（内部单引号写 ''），严禁用双引号 "..."，否则 YAML 解析会报转义错误；
-3. 如果目标站点提供 RSS / Atom / Torznab（含 Nyaa 的 <nyaa:infoHash>），优先生成 mode: rss 版本；
-4. HTML 模式中 listing.item_split 是纯字符串字面量分隔符（不是正则），不把握时可省略；listing.link_pattern 必须包含命名捕获组 (?P<url>...) 和 (?P<title>...)，尽量包含 (?P<id>...)；
-5. 如果站点支持站内搜索，请顺带填写 search.path（GET 用 {query} 占位；若搜索表单是 POST，写 method: post 和 post_body 字段映射；若搜索进入作品页再列子下载页，可用 sub_item_split / sub_link_pattern）；
-6. 可选字段：proxy_mode（inherit / proxy / direct）、default_poll_enabled（是否默认参与定时轮询）、default_search_enabled（是否参与聚合搜片）。`;
-
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const MAX_YAML_BYTES = 64_000;
 
@@ -206,17 +157,15 @@ interface SiteEditorForm {
   uploadedName: string | null;
 }
 
-/** 网页资源源（web_sources）重构版配置编辑器：紧凑卡片 + 独立弹窗 + 单站 Dry-Run 测试 + 仓库链接一键导入。 */
+/** 网页资源源（web_sources）精简配置编辑器：拉取仓库 / 上传文件 + 紧凑站点卡片 + 单站 Dry-Run 测试。 */
 export function WebSourcesEditor({
   section,
   setSection,
-  initialAddOpen = false,
   initialImportOpen = false,
   hasRepoToken = false,
   onConfigMutated,
   onOpenExternalPlugin,
 }: PluginEditorProps & {
-  initialAddOpen?: boolean;
   initialImportOpen?: boolean;
   hasRepoToken?: boolean;
   onConfigMutated?: () => void;
@@ -247,22 +196,7 @@ export function WebSourcesEditor({
   const [showStatusPanel, setShowStatusPanel] = useState(false);
 
   // 1) 独立编辑弹窗状态
-  const [editor, setEditor] = useState<SiteEditorForm | null>(() =>
-    initialAddOpen
-      ? {
-          editingId: null,
-          label: '新增自定义资源站',
-          baseUrl: '',
-          defaultUrl: '',
-          mediaTypes: ['movie', 'tv'],
-          pollEnabled: false,
-          searchEnabled: true,
-          proxyMode: 'inherit',
-          yamlDraft: FALLBACK_RSS_YAML,
-          uploadedName: null,
-        }
-      : null,
-  );
+  const [editor, setEditor] = useState<SiteEditorForm | null>(null);
   const [editorSaving, setEditorSaving] = useState(false);
   const [editorDragging, setEditorDragging] = useState(false);
   const [editorTesting, setEditorTesting] = useState(false);
@@ -317,26 +251,6 @@ export function WebSourcesEditor({
       const sites = obj(cur.sites);
       const prev = obj(sites[siteId]);
       return { ...cur, sites: { ...sites, [siteId]: { ...prev, ...patch } } };
-    });
-  };
-
-  const openNewSiteModal = (kind: 'rss' | 'html' = 'rss') => {
-    const sample = kind === 'html'
-      ? (yamlData?.examples?.html || FALLBACK_HTML_YAML)
-      : (yamlData?.examples?.rss || FALLBACK_RSS_YAML);
-    setEditorTestResult(null);
-    setEditorTestQuery('');
-    setEditor({
-      editingId: null,
-      label: '新增资源站',
-      baseUrl: '',
-      defaultUrl: '',
-      mediaTypes: ['movie', 'tv'],
-      pollEnabled: false,
-      searchEnabled: true,
-      proxyMode: 'inherit',
-      yamlDraft: sample,
-      uploadedName: null,
     });
   };
 
@@ -627,17 +541,6 @@ export function WebSourcesEditor({
     }
   };
 
-  const handleCopyAiPrompt = async () => {
-    const sample = yamlData?.examples?.html || FALLBACK_HTML_YAML;
-    const bundle = `${AI_CONFIG_PROMPT}\n\n\`\`\`yaml\n${sample.trim()}\n\`\`\``;
-    try {
-      await navigator.clipboard.writeText(bundle);
-      toast.success('已复制 AI 提示词与配置示例');
-    } catch {
-      toast.error('剪贴板写入失败，请点「新建站点」后手动复制示例');
-    }
-  };
-
   const handleFetchNow = async () => {
     setFetching(true);
     try {
@@ -705,7 +608,7 @@ export function WebSourcesEditor({
       <div className="space-y-3">
         <EditorHeading
           title={`已接入的网页资源站${sites.length ? `（${sites.length}）` : ''}`}
-          description="支持直接填入私仓 / ZIP / YAML 链接一键导入，或上传本地 .yaml / .zip / .py 文件（存于 data/，升级镜像不覆盖）。"
+          description="支持直接拉取资源仓库，或上传本地 .yaml / .zip / .py 文件（存于 data/，升级镜像不覆盖）。"
           action={(
             <div className="flex flex-wrap items-center gap-1.5">
               <Button
@@ -718,7 +621,7 @@ export function WebSourcesEditor({
                 }}
               >
                 <Link2 className="size-3.5" />
-                链接导入
+                拉取仓库
               </Button>
               {savedRepoUrl ? (
                 <Button
@@ -730,7 +633,7 @@ export function WebSourcesEditor({
                   title={`从已记住的源仓同步：${savedRepoUrl}`}
                 >
                   <RefreshCw className={cn('size-3.5', importingUrl && 'animate-spin')} />
-                  同步源仓
+                  同步
                 </Button>
               ) : null}
               <Button
@@ -743,20 +646,6 @@ export function WebSourcesEditor({
               >
                 <Upload className="size-3.5" />
                 {uploadingFile ? '导入中…' : '上传文件'}
-              </Button>
-              <Button type="button" size="sm" variant="outline" onClick={() => openNewSiteModal('rss')}>
-                <Plus className="size-3.5" />
-                新建 YAML
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                onClick={() => void handleCopyAiPrompt()}
-                title="复制 AI 提示词，让 AI 帮你生成站点 YAML"
-              >
-                <Copy className="size-3.5" />
-                AI 提示词
               </Button>
             </div>
           )}
@@ -780,17 +669,17 @@ export function WebSourcesEditor({
             <div className="space-y-1">
               <div className="text-sm font-medium text-foreground">尚未添加任何网页资源站</div>
               <p className="text-xs text-muted-foreground">
-                主程序不内置特定站点。你可以点「链接导入」一键拉取你的资源源仓库（自动同步 YAML 站点和外部插件），或直接上传单个 `.yaml` 文件。
+                可直接拉取 GitHub 资源仓库（自动导入 YAML 站点与外部插件），或上传本地文件。
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2">
               <Button type="button" size="sm" onClick={() => setImportOpen(true)}>
                 <Link2 className="size-3.5" />
-                链接导入资源仓
+                拉取仓库
               </Button>
               <Button type="button" size="sm" variant="outline" onClick={() => fileInputRef.current?.click()}>
                 <Upload className="size-3.5" />
-                上传 .yaml / .zip
+                上传文件
               </Button>
             </div>
           </div>
@@ -1281,26 +1170,6 @@ export function WebSourcesEditor({
                       </span>
                     ) : null}
                   </div>
-                  <div className="flex flex-wrap items-center gap-1">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 px-2 text-[11px]"
-                      onClick={() => setEditor((cur) => (cur ? { ...cur, yamlDraft: yamlData?.examples?.rss || FALLBACK_RSS_YAML } : cur))}
-                    >
-                      RSS 示例
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 px-2 text-[11px]"
-                      onClick={() => setEditor((cur) => (cur ? { ...cur, yamlDraft: yamlData?.examples?.html || FALLBACK_HTML_YAML } : cur))}
-                    >
-                      HTML 示例
-                    </Button>
-                  </div>
                 </div>
                 <Textarea
                   value={editor.yamlDraft}
@@ -1416,21 +1285,21 @@ export function WebSourcesEditor({
         </DialogContent>
       </Dialog>
 
-      {/* ========== 弹窗 3：外部资源仓库 / 链接一键导入 ========== */}
+      {/* ========== 弹窗 3：拉取资源仓库 / 链接导入 ========== */}
       <Dialog open={importOpen} onOpenChange={setImportOpen}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader className="text-left">
             <DialogTitle className="flex items-center gap-2 text-base">
               <Link2 className="size-4 text-primary-ink" />
-              <span>链接导入资源站 / 插件仓</span>
+              <span>拉取资源仓库</span>
             </DialogTitle>
             <DialogDescription className="text-xs leading-5">
-              支持 GitHub 仓库链接（自动导入仓库内的 <code className="font-mono">sites/*.yaml</code> 与 <code className="font-mono">plugins/*</code>）、ZIP 归档链接或单个 Raw 文件链接。
+              填入 GitHub 仓库链接（自动导入 <code className="font-mono">sites/*.yaml</code> 与 <code className="font-mono">plugins/*</code>），也兼容 ZIP 或单文件 Raw 链接。
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3.5">
             <div className="space-y-1">
-              <label className="text-xs font-medium">仓库或文件链接</label>
+              <label className="text-xs font-medium">仓库链接</label>
               <Input
                 value={importUrl}
                 onChange={(e) => setImportUrl(e.target.value)}
@@ -1462,7 +1331,7 @@ export function WebSourcesEditor({
               <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-card px-3 py-2">
                 <div>
                   <div className="text-xs font-medium">记住此链接与令牌</div>
-                  <div className="text-[11px] text-muted-foreground">令牌存入 secrets.json，后续可点「同步源仓」一键更新</div>
+                  <div className="text-[11px] text-muted-foreground">令牌存入 secrets.json，后续可点「同步」一键更新</div>
                 </div>
                 <Switch checked={importRemember} onCheckedChange={setImportRemember} />
               </div>
@@ -1474,7 +1343,7 @@ export function WebSourcesEditor({
             </Button>
             <Button type="button" size="sm" disabled={importingUrl || !importUrl.trim()} onClick={() => void handleImportUrl()}>
               {importingUrl ? <Loader2 className="size-3.5 animate-spin" /> : <Link2 className="size-3.5" />}
-              {importingUrl ? '拉取导入中…' : '立即导入'}
+              {importingUrl ? '拉取中…' : '立即拉取'}
             </Button>
           </DialogFooter>
         </DialogContent>

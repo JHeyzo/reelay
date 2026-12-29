@@ -24,8 +24,6 @@ import type { SubmitDialogOwnedEpisodes, SubmitDialogReplaceTask } from '@/lib/s
 import type { ITaskDetail } from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
 
-const YYSUB_URL_RE = /yysub\.(?:cc|net)\/resource\/(?:list\/)?(\d+)/i;
-const BTBTLA_DETAIL_URL_RE = /btbtla\.com\/detail\/(\d+)\.html/i;
 const DIRECT_LINK_RE = /(?:magnet:\?|ed2k:\/\/|115(?:cdn)?\.com\/s\/|anxia\.com\/s\/)/i;
 const DV_TOKEN_RE = /(?:^|[^A-Za-z0-9])(?:DV|DoVi|Dolby[ .]?Vision)(?=$|[^A-Za-z0-9])|杜比视界/i;
 const HDR_COMPAT_RE = /(?:^|[^A-Za-z0-9])(?:HDR10\+|HDR10Plus|HDR10|HDR|HLG)(?=$|[^A-Za-z0-9])/i;
@@ -219,18 +217,6 @@ export function SearchWorkspace({
     if (!trimmed) return;
     if (DIRECT_LINK_RE.test(trimmed)) {
       onSwitchToPaste(trimmed);
-      return;
-    }
-    const yyMatch = YYSUB_URL_RE.exec(trimmed);
-    if (yyMatch) {
-      setSource('yysub');
-      void openResource('yysub', yyMatch[1]);
-      return;
-    }
-    const btMatch = BTBTLA_DETAIL_URL_RE.exec(trimmed);
-    if (btMatch) {
-      setSource('btbtla');
-      void openResource('btbtla', btMatch[1]);
       return;
     }
 
@@ -999,10 +985,10 @@ export function SearchWorkspace({
                 <AlertTriangle className="size-3.5 shrink-0" />
                 {resolveSourceLabel(srcKey, sourceLabelMap)}：{st.note}
               </span>
-              {srcKey === 'yysub' && st.note.includes('Cookie') ? (
+              {st.note.includes('Cookie') ? (
                 <button
                   type="button"
-                  onClick={() => { onClose(); navigate('/settings?tab=sources'); }}
+                  onClick={() => { onClose(); navigate(`/settings?section=ext:${srcKey}`); }}
                   className="shrink-0 underline underline-offset-2"
                 >
                   去配置

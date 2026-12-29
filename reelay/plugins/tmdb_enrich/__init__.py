@@ -164,7 +164,7 @@ class TmdbEnrich:
         timeout = runtime.get("tmdb.timeout", 10)
         hit, candidates = None, []
         unknown = p.media_type is None
-        # S00 且无正片集数（如 YYSUB 电影/特别篇）按非分集处理，允许先查电影再查剧集
+        # S00 且无正片集数（如电影/特别篇条目）按非分集处理，允许先查电影再查剧集
         has_positive_ep = bool(p.episodes) or (p.season is not None and p.season > 0)
         kinds = search_kinds(p.media_type, has_positive_ep)
         imdb_id = str(

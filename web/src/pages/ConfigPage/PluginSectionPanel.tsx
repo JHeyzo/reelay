@@ -1,4 +1,4 @@
-/** 在设置页内直接承载高频插件（文件重命名整理、本地库去重、BT影视、日报与其余插件），避免用户去「更多 → 扩展插件」翻找。 */
+/** 在设置页内直接承载高频插件（文件重命名整理、本地库去重、网页资源站、日报与其余插件），避免用户去「更多 → 扩展插件」翻找。 */
 import { ArrowRight, FolderSync, Globe, HardDrive, Puzzle } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Panel } from '@/components/app/Panel';
@@ -31,18 +31,16 @@ function usePluginSection(config: Obj, saved: Obj, update: (key: string, value: 
   return { section, savedSection, enabled, setSection };
 }
 
-/** 设置 → 资源渠道 → 网页资源站（自定义 RSS / HTML 站点抓取与仓库链接导入） */
-export function BtbtlaSettingsSection({
+/** 设置 → 资源渠道 → 网页资源站（拉取资源仓库或上传自定义 YAML / 插件） */
+export function WebSourcesSettingsSection({
   config,
   saved,
   update,
-  initialAddOpen = false,
   initialImportOpen = false,
   hasRepoToken = false,
   onConfigMutated,
   onOpenExternalPlugin,
 }: PluginSectionProps & {
-  initialAddOpen?: boolean;
   initialImportOpen?: boolean;
   hasRepoToken?: boolean;
   onConfigMutated?: () => void;
@@ -52,8 +50,8 @@ export function BtbtlaSettingsSection({
   return (
     <Panel
       icon={Globe}
-      title="网页资源站与源包导入"
-      description="支持直接从仓库链接导入或上传自定义 YAML 站点与外部资源插件，定时抓取与聚合搜片独立控制。"
+      title="网页资源站"
+      description="拉取资源仓库或上传本地 .yaml / .zip / .py 文件，支持按站独立控制抓取、搜片与代理。"
       actions={(
         <div className="flex items-center gap-2 text-xs">
           <span className="text-muted-foreground">{enabled ? '已开启' : '已关闭'}</span>
@@ -70,7 +68,6 @@ export function BtbtlaSettingsSection({
         section={section}
         savedSection={savedSection}
         setSection={setSection}
-        initialAddOpen={initialAddOpen}
         initialImportOpen={initialImportOpen}
         hasRepoToken={hasRepoToken}
         onConfigMutated={onConfigMutated}

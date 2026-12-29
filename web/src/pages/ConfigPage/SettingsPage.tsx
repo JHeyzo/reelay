@@ -43,7 +43,7 @@ const BasicTab = lazyWithRetry(() => import('./BasicTab').then((m) => ({ default
 const ChannelQuickRuleCard = lazyWithRetry(() => import('./ChannelQuickRuleCard').then((m) => ({ default: m.ChannelQuickRuleCard })));
 const ExternalPluginPanel = lazyWithRetry(() => import('./ExternalPluginPanel').then((m) => ({ default: m.ExternalPluginPanel })));
 const MediaServerCard = lazyWithRetry(() => import('./MediaServerCard').then((m) => ({ default: m.MediaServerCard })));
-const BtbtlaSettingsSection = lazyWithRetry(() => import('./PluginSectionPanel').then((m) => ({ default: m.BtbtlaSettingsSection })));
+const WebSourcesSettingsSection = lazyWithRetry(() => import('./PluginSectionPanel').then((m) => ({ default: m.WebSourcesSettingsSection })));
 const LocalLibrarySettingsSection = lazyWithRetry(() => import('./PluginSectionPanel').then((m) => ({ default: m.LocalLibrarySettingsSection })));
 const MorePluginsSection = lazyWithRetry(() => import('./PluginSectionPanel').then((m) => ({ default: m.MorePluginsSection })));
 const OrganizerSettingsSection = lazyWithRetry(() => import('./PluginSectionPanel').then((m) => ({ default: m.OrganizerSettingsSection })));
@@ -249,7 +249,6 @@ export default function SettingsPage() {
 
   const [tgSub, setTgSub] = useState<'rules' | 'account'>('rules');
   const [organizerSub, setOrganizerSub] = useState<'rename' | 'local'>('rename');
-  const [openAddWebSite, setOpenAddWebSite] = useState(false);
   const [openImportWebSite, setOpenImportWebSite] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
 
@@ -265,7 +264,6 @@ export default function SettingsPage() {
 
   const selectSection = (id: SettingsSectionId | null) => {
     if (id !== 'channel_bt') {
-      setOpenAddWebSite(false);
       setOpenImportWebSite(false);
     }
     const next = new URLSearchParams(searchParams);
@@ -316,7 +314,7 @@ export default function SettingsPage() {
   };
 
   /** 即时开关网页资源站（只操作 plugins.web_sources.enabled）。 */
-  const toggleBtbtla = async (enabled: boolean) => {
+  const toggleWebSources = async (enabled: boolean) => {
     if (!data || busy) return;
     if (dirty) {
       toast.info('请先保存当前未保存的修改再拨动快捷开关。');
@@ -459,11 +457,10 @@ export default function SettingsPage() {
       case 'channel_bt':
         return (
           <div className="space-y-4">
-            <BtbtlaSettingsSection
+            <WebSourcesSettingsSection
               config={config}
               saved={data.config}
               update={update}
-              initialAddOpen={openAddWebSite}
               initialImportOpen={openImportWebSite}
               hasRepoToken={Boolean(data.secrets.source_repo_token?.set)}
               onConfigMutated={() => void draft.reload()}
@@ -668,7 +665,7 @@ export default function SettingsPage() {
                     <div className="flex items-center gap-3 px-3.5 py-3">
                       <button
                         type="button"
-                        onClick={() => { setOpenAddWebSite(false); setOpenImportWebSite(false); selectSection('channel_bt'); }}
+                        onClick={() => { setOpenImportWebSite(false); selectSection('channel_bt'); }}
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                       >
                         <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/12 text-primary-ink">
@@ -681,7 +678,7 @@ export default function SettingsPage() {
                               ? (wsCounts.total > 0
                                   ? `已开启 · ${wsCounts.enabled} 个站点${wsCounts.total > wsCounts.enabled ? `（共 ${wsCounts.total}）` : ''}`
                                   : '已开启 · 尚未添加站点')
-                              : (wsCounts.total > 0 ? `已关闭 · 已配置 ${wsCounts.total} 个站点` : '支持自定义 YAML 站点与仓库链接导入')}
+                              : (wsCounts.total > 0 ? `已关闭 · 已配置 ${wsCounts.total} 个站点` : '拉取资源仓库或上传自定义 YAML / 插件')}
                           </div>
                         </div>
                       </button>
@@ -689,7 +686,7 @@ export default function SettingsPage() {
                         checked={btEnabled}
                         disabled={busy}
                         aria-label="开启或关闭网页资源站"
-                        onCheckedChange={(v) => void toggleBtbtla(v)}
+                        onCheckedChange={(v) => void toggleWebSources(v)}
                       />
                     </div>
 
@@ -737,11 +734,11 @@ export default function SettingsPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => { setOpenAddWebSite(false); setOpenImportWebSite(true); selectSection('channel_bt'); }}
+                        onClick={() => { setOpenImportWebSite(true); selectSection('channel_bt'); }}
                         className="press flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium text-primary-ink transition-colors hover:bg-accent/40"
                       >
                         <Link2 className="size-3.5" />
-                        <span>导入资源源</span>
+                        <span>拉取资源仓</span>
                       </button>
                     </div>
                   </div>

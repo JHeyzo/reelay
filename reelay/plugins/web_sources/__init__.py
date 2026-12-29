@@ -1218,24 +1218,14 @@ class WebSourcesPlugin:
                     "content": content,
                 })
 
-        examples_dir = paths.PROJECT_ROOT / "sites"
-        html_example = ""
-        rss_example = ""
-        for fname, key in (("custom_site.yaml.example", "html"), ("rss_site.yaml.example", "rss")):
-            fpath = examples_dir / fname
-            if fpath.is_file():
-                text = fpath.read_text(encoding="utf-8", errors="replace")
-                if key == "html":
-                    html_example = text
-                else:
-                    rss_example = text
+        example_path = paths.PROJECT_ROOT / "sites" / "site.yaml.example"
+        example_text = example_path.read_text(encoding="utf-8", errors="replace") if example_path.is_file() else ""
 
         return {
             "sites_dir": str(directory),
             "templates": templates,
             "examples": {
-                "html": html_example,
-                "rss": rss_example,
+                "default": example_text,
             },
             "yaml_errors": yaml_load_errors(),
         }

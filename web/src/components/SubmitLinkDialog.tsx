@@ -1,6 +1,6 @@
 import { Link2, Search } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import type { ConcreteMediaSource, MediaSearchSource } from '@/api/search';
+import type { MediaSearchSource } from '@/api/search';
 import { Sheet } from '@/components/app/Sheet';
 import { PasteLinkWorkspace } from '@/components/media-search/PasteLinkWorkspace';
 import { SearchWorkspace } from '@/components/media-search/SearchWorkspace';
@@ -42,7 +42,6 @@ export function SubmitLinkDialog({
   const [dir, setDir] = useState('');
   const [busy, setBusy] = useState(false);
   const [footer, setFooter] = useState<ReactNode>(null);
-  const [pendingRes, setPendingRes] = useState<{ source: ConcreteMediaSource; id: string; seq: number } | null>(null);
   const [lastOpenKey, setLastOpenKey] = useState('');
 
   // 每次重新打开工作台时按入口意图重置默认 Tab（在渲染期同步轻量对齐，不触发额外 effect 级联）
@@ -122,7 +121,7 @@ export function SubmitLinkDialog({
           replaceTask={replaceTask}
           busy={busy}
           onBusyChange={setBusy}
-          pendingOpenResource={pendingRes}
+          pendingOpenResource={null}
           onSwitchToPaste={(pasted) => {
             setPasteText(pasted);
             setTab('paste');
@@ -142,10 +141,6 @@ export function SubmitLinkDialog({
           replaceTask={replaceTask}
           busy={busy}
           onBusyChange={setBusy}
-          onOpenWebResource={(src, rid) => {
-            setTab('search');
-            setPendingRes({ source: src, id: rid, seq: Date.now() });
-          }}
           onSubmitted={onSubmitted}
           onClose={() => onOpenChange(false)}
           onFooterChange={setFooter}

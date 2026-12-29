@@ -860,13 +860,12 @@ detail:
         from reelay.plugins.web_sources import WebSourcesPlugin
         from reelay.plugins.web_sources.adapters import YamlSiteAdapter
 
-        # 1) 仓库内置两份示例 YAML 必须可直接解析且通过 YamlSiteAdapter 校验
-        for fname in ("custom_site.yaml.example", "rss_site.yaml.example"):
-            fpath = paths.PROJECT_ROOT / "sites" / fname
-            self.assertTrue(fpath.is_file(), f"缺少示例文件 {fname}")
-            raw = yaml.safe_load(fpath.read_text(encoding="utf-8"))
-            adapter = YamlSiteAdapter(raw)
-            self.assertTrue(adapter.site_id)
+        # 1) 仓库内置示例 YAML 必须可直接解析且通过 YamlSiteAdapter 校验
+        fpath = paths.PROJECT_ROOT / "sites" / "site.yaml.example"
+        self.assertTrue(fpath.is_file(), "缺少示例文件 site.yaml.example")
+        raw = yaml.safe_load(fpath.read_text(encoding="utf-8"))
+        adapter = YamlSiteAdapter(raw)
+        self.assertTrue(adapter.site_id)
 
         # 2) save_yaml_template 自动剥离 UTF-8 BOM 和 AI 常见的 ```yaml 代码块围栏，并对双引号转义错误给出单引号提示
         plugin = WebSourcesPlugin()

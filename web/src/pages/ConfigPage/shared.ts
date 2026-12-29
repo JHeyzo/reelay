@@ -141,7 +141,6 @@ export const URL_SECRETS: Array<{ path: string; secret: string; label: string }>
   { path: 'llm.base_url', secret: 'llm_api_key', label: 'AI 服务' },
   { path: 'tmdb.base_url', secret: 'tmdb_api_key', label: 'TMDB' },
   { path: 'proxy.url', secret: 'proxy_password', label: '网络代理' },
-  { path: 'yysub.base_url', secret: 'yysub_cookie', label: 'YYSUB' },
   { path: 'media_server.base_url', secret: 'media_server_api_key', label: 'Jellyfin / Emby' },
   { path: 'downstream.moviepilot_base_url', secret: 'moviepilot_api_token', label: 'MoviePilot' },
 ];
