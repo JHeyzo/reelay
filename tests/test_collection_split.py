@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import yaml
+
 from reelay.core import collection_split, tmdb
 from reelay.core.bootstrap import open_service
 from reelay.core.contracts import ParsedResource, PipelineContext, RawMessage, TaskState
@@ -343,6 +345,124 @@ class CollectionSplitEndToEndTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(502, drive.nodes)
                     self.assertIn("哈利·波特与魔法石", drive.nodes[501]["name"])
                     self.assertIn("哈利·波特与密室", drive.nodes[502]["name"])
+            finally:
+                svc.store.close()
+
+    async def test_share_collection_failed_task_preview_split_and_single_select(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            cfg_path = data / "config.yaml"
+            cfg_path.write_text(
+                yaml.safe_dump(
+                    {
+                        "system": {
+                            "save_dirs": {"电影": "100", "默认": "100"},
+                            "defaults": {"storage": "p115", "save_to": "默认", "parser": "regex"},
+                            "tmdb": {"language": "zh-CN"},
+                        },
+                        "plugins": {"organizer": {"enabled": True, "layout": "category"}},
+                    },
+                    allow_unicode=True,
+                ),
+                encoding="utf-8",
+            )
+            svc = open_service(data)
+            try:
+                share_videos = [
+                    {"id": "801", "name": "终结者2：审判日 Terminator 2 - Judgment Day (1991) 2160p DTSHD-MA.iso", "size": 70_000_000_000},
+                    {"id": "802", "name": "终结者6：黑暗命运 Terminator - Dark Fate (2019) 2160p TrueHD Atmos.iso", "size": 65_000_000_000},
+                ]
+
+                class _FakeShareStorage:
+                    name = "p115"
+
+                    async def list_share_videos(self, _ctx):
+                        return list(share_videos)
+
+                fake_storage = _FakeShareStorage()
+                svc.pipeline.services.storage_for = lambda _ctx: fake_storage
+                svc.pipeline.reg.get_provider = lambda kind, name: fake_storage if kind == "storage" else None
+
+                parent = PipelineContext(
+                    raw=RawMessage(source="@QukanMovie", msg_id="term-1", text="终结者系列电影合集 115分享"),
+                    task_id="parent-term",
+                    save_dir_alias="电影",
+                    save_dir_cid="100",
+                )
+                parent.state = TaskState.FAILED
+                parent.parsed = ParsedResource(
+                    is_media=True,
+                    media_type="movie",
+                    title="终结者系列电影合集",
+                    year=1984,
+                    resolution="2160p",
+                    share_code="sw3termpack",
+                    receive_code="abcd",
+                )
+                svc.store.save_task(parent, error="转存前校验未通过，需人工处理：电影分享包含 2 个正片候选")
+
+                tmdb_map = {
+                    280: {"id": 280, "title": "终结者2：审判日", "original_title": "Terminator 2: Judgment Day", "year": 1991, "genre_ids": [28, 878], "origin_country": ["US"]},
+                    290859: {"id": 290859, "title": "终结者：黑暗命运", "original_title": "Terminator: Dark Fate", "year": 2019, "genre_ids": [28, 878], "origin_country": ["US"]},
+                }
+
+                def fake_best_match(kind, title, year, *, language, timeout):
+                    if "2" in title or "审判日" in title:
+                        return {"id": 280, "title": "终结者2：审判日", "_kind": "movie", "_score": 0.95}, []
+                    if "黑暗命运" in title or "dark fate" in title.lower():
+                        return {"id": 290859, "title": "终结者：黑暗命运", "_kind": "movie", "_score": 0.95}, []
+                    return None, []
+
+                with (
+                    mock.patch.object(tmdb, "api_key", return_value="fake-key"),
+                    mock.patch.object(tmdb, "best_match", side_effect=fake_best_match),
+                    mock.patch.object(tmdb, "movie_snapshot", side_effect=lambda mid, **kw: dict(tmdb_map[int(mid)])),
+                ):
+                    preview = await svc.preview_split_collection("parent-term")
+                    self.assertEqual(preview["mode"], "share")
+                    self.assertEqual(preview["total"], 2)
+                    self.assertEqual(preview["matched_count"], 2)
+
+                    res = await svc.split_collection_files(
+                        "parent-term",
+                        [
+                            {"file_id": "801", "file_name": share_videos[0]["name"], "title": "终结者2：审判日", "year": 1991, "tmdbid": 280},
+                            {"file_id": "802", "file_name": share_videos[1]["name"], "title": "终结者：黑暗命运", "year": 2019, "tmdbid": 290859},
+                        ],
+                    )
+                    self.assertTrue(res["ok"])
+                    self.assertEqual(res["created_count"], 2)
+                    updated_parent = svc.store.get_task("parent-term")
+                    assert updated_parent is not None
+                    self.assertEqual(updated_parent.state, TaskState.SKIPPED)
+
+                    c1 = svc.store.get_task(res["children"][0]["task_id"])
+                    c2 = svc.store.get_task(res["children"][1]["task_id"])
+                    assert c1 is not None and c2 is not None
+                    self.assertEqual(c1.state, TaskState.QUEUED)
+                    self.assertEqual(c2.state, TaskState.QUEUED)
+                    self.assertEqual((c1.parsed.share_code, c1.parsed.receive_code), ("sw3termpack", "abcd"))
+                    self.assertEqual(c1.meta["storage"]["selection_hints"], {"movie_file": share_videos[0]["name"], "user_selected": True})
+                    # 两个子任务去重分享键互不碰撞
+                    self.assertNotEqual(svc.pipeline._share_dedup_code(c1), svc.pipeline._share_dedup_code(c2))
+
+                # 再测对 FAILED 115 分享直接单选一个文件
+                single = PipelineContext(
+                    raw=RawMessage(source="@QukanMovie", msg_id="term-2", text="终结者合集"),
+                    task_id="single-term",
+                    save_dir_alias="电影",
+                    save_dir_cid="100",
+                )
+                single.state = TaskState.FAILED
+                single.parsed = ParsedResource(
+                    is_media=True, media_type="movie", title="终结者", share_code="sw3term2", receive_code="1234",
+                )
+                svc.store.save_task(single, error="电影分享包含 2 个正片候选")
+                await svc.select_task_file("single-term", share_videos[0]["name"])
+                after = svc.store.get_task("single-term")
+                assert after is not None
+                self.assertEqual(after.state, TaskState.QUEUED)
+                self.assertEqual(after.meta["storage"]["selection_hints"], {"movie_file": share_videos[0]["name"], "user_selected": True})
             finally:
                 svc.store.close()
 

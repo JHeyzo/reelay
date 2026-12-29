@@ -310,11 +310,18 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
   const conflict = can('resolve_conflict') ? meta.organize?.pending_conflict : undefined;
   const reorganize = () => (conflict ? setChoosing(true) : void run('reorganize'));
 
-  // 多正片候选列表：优先用后端结构化 manual_candidates，历史旧任务自动从报错文案「需人工选择：A、B」兜底解析
+  const isShareCollection = Boolean(
+    parsed?.share_code
+    && !(Array.isArray((meta.storage as { landed?: unknown[] } | undefined)?.landed)
+      && ((meta.storage as { landed?: unknown[] }).landed?.length ?? 0) > 0),
+  );
+  // 多正片候选列表：支持待人工暂存任务与转存前校验拦截的 115 分享多候选任务（含历史 failed 任务兜底解析）
   const manualCandidates: Array<{ name: string; size?: number | null }> = (() => {
-    if (!detail || detail.state !== 'need_manual') return [];
+    if (!detail) return [];
+    const eligibleState = detail.state === 'need_manual' || (detail.state === 'failed' && isShareCollection);
+    if (!eligibleState) return [];
     if (detail.manual_candidates?.length) return detail.manual_candidates;
-    const rawErr = detail.error ?? '';
+    const rawErr = (detail.error ?? '').split(/[（(]AI\s*方案未通过校验/)[0];
     const m = rawErr.match(/需人工选择[：:]\s*(.+)$/);
     if (!m) return [];
     return m[1]
@@ -749,10 +756,14 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
             isMovie ? (
               <div className="rounded-xl border border-primary/40 bg-primary/8 p-3.5 space-y-3">
                 <div className="space-y-0.5">
-                  <p className="text-[13px] font-semibold text-foreground">115 已下载完成 · 请选择处理方式</p>
+                  <p className="text-[13px] font-semibold text-foreground">
+                    {isShareCollection ? '115 分享包含多部电影 · 请选择处理方式' : '115 已下载完成 · 请选择处理方式'}
+                  </p>
                   <p className="text-xs text-muted-foreground">
                     {manualCandidates.length >= 2
-                      ? '如果是多部电影合集，推荐直接拆分入库（零重下）；若只是同一部电影的多个版本，点下方单条「选这个」即可。'
+                      ? (isShareCollection
+                        ? '如果是多部电影合集，推荐点「按多部电影拆分入库」勾选需要的影片按部转存；若只需其中一部，点下方单条「选这个」即可。'
+                        : '如果是多部电影合集，推荐直接拆分入库（零重下）；若只是同一部电影的多个版本，点下方单条「选这个」即可。')
                       : '点击下方文件，后台会立刻按你选的版本完成核验并整理入库（推荐优先选 `.mkv`）。'}
                   </p>
                 </div>
@@ -760,10 +771,12 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
                   <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-primary/45 bg-card/90 px-3 py-2.5">
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <p className="text-xs font-semibold text-foreground">
-                        这是多部电影合集？（共 {manualCandidates.length} 个视频）
+                        这是多部电影合集？（已检出 {manualCandidates.length} 个候选）
                       </p>
                       <p className="text-[11px] text-muted-foreground">
-                        逐一识别每部电影的 TMDB 规范名并原地分目录整理，已下载文件不用重下
+                        {isShareCollection
+                          ? '实时列出分享内全部电影并匹配 TMDB 规范名，勾选需要的按部单独转存整理'
+                          : '逐一识别每部电影的 TMDB 规范名并原地分目录整理，已下载文件不用重下'}
                       </p>
                     </div>
                     <Button
@@ -1039,6 +1052,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
       open={splitOpen && Boolean(detail)}
       taskId={detail?.task_id ?? null}
       parentTitle={parsed?.title ?? undefined}
+      isShare={isShareCollection}
       onClose={() => setSplitOpen(false)}
       onCompleted={() => {
         setSplitOpen(false);

@@ -570,6 +570,25 @@ class TaskOpsMixin(ServiceBase):
         ctx.log("管理端请求只读核验转存，不重发转存请求")
         self._update(ctx, expected=TaskState.NEED_MANUAL)
 
+    def _require_split_source(self, task_id: str) -> tuple[PipelineContext, str]:
+        """校验任务是否支持多正片选文件/按多部电影拆分：返回 (ctx, 'staged' | 'share')。"""
+        ctx = self._require_context(task_id)
+        storage = ctx.ns("storage")
+        if (
+            ctx.state == TaskState.NEED_MANUAL
+            and storage.get("phase") == "receiving"
+            and storage.get("manifest")
+        ):
+            return ctx, "staged"
+        if (
+            ctx.state in (TaskState.NEED_MANUAL, TaskState.FAILED)
+            and ctx.parsed
+            and (ctx.parsed.share_code or "").strip()
+            and not storage.get("landed")
+        ):
+            return ctx, "share"
+        raise ConflictError("只有待核验的暂存合集任务或待处理的 115 分享合集任务支持此操作")
+
     async def select_task_file(
         self,
         task_id: str,
@@ -577,25 +596,31 @@ class TaskOpsMixin(ServiceBase):
         *,
         keep_files: list[str] | None = None,
     ) -> None:
-        """网页端在多个正片候选中选定保留文件后，保存选择并立即排队核验整理入库。"""
+        """网页端在多个正片候选中选定保留文件后，保存选择并立即排队核验/转存整理入库。"""
         kept = list(dict.fromkeys(str(n).strip() for n in (keep_files or []) if str(n or "").strip()))
         chosen = (movie_file or "").strip()
         if not kept and not chosen:
             raise ValueError("请至少选择一个要保留的正片文件")
-        ctx = self._require_unknown_transfer(task_id)
+        ctx, mode = self._require_split_source(task_id)
+        prev_state = ctx.state
         storage = ctx.ns("storage")
         if kept:
             storage["selection_hints"] = {"keep_files": kept, "user_selected": True}
-            note = f"管理端选定保留 {len(kept)} 个视频文件，开始核验并整理入库"
+            note = f"管理端选定保留 {len(kept)} 个视频文件，开始{'按选定文件转存' if mode == 'share' else '核验'}并整理入库"
         else:
             storage["selection_hints"] = {"movie_file": chosen, "user_selected": True}
-            note = f"管理端选定正片文件「{chosen}」，开始核验并整理入库"
+            note = f"管理端选定正片文件「{chosen}」，开始{'按选定文件转存' if mode == 'share' else '核验'}并整理入库"
         storage.pop("manual_selection_needed", None)
         storage.pop("accept_partial", None)
         storage.pop("abandon", None)
+        if mode == "share":
+            storage.pop("manifest", None)
+            storage.pop("phase", None)
+            ctx.ns("task")["retry_from"] = TaskState.QUEUED.value
+            ctx.ns("task")["approved_by_user"] = True
         ctx.state = TaskState.QUEUED
         ctx.log(note)
-        self._update(ctx, expected=TaskState.NEED_MANUAL)
+        self._update(ctx, expected=prev_state, reset_retries=(mode == "share"))
 
     @staticmethod
     def _natural_sort_key(name: str) -> list[Any]:
@@ -607,11 +632,21 @@ class TaskOpsMixin(ServiceBase):
         ctx: PipelineContext,
         *,
         allow_fallback_candidates: bool = False,
+        source_mode: str = "staged",
     ) -> list[dict[str, Any]]:
-        """获取待拆分任务的暂存视频列表（优先直接实盘扫描暂存目录，保证老任务也能拿到真实文件 ID）。"""
+        """获取待拆分任务的视频列表：staged 扫 115 暂存目录，share 只读拉取 115 分享视频清单。"""
         storage = self.pipeline.services.storage_for(ctx)
         videos: list[dict[str, Any]] = []
-        if hasattr(storage, "list_staged_videos"):
+        if source_mode == "share":
+            if hasattr(storage, "list_share_videos"):
+                try:
+                    with self.pipeline.scope(ctx):
+                        videos = await storage.list_share_videos(ctx)
+                except Exception as exc:  # noqa: BLE001
+                    if not allow_fallback_candidates:
+                        raise ValueError(f"读取 115 分享视频清单失败，请稍后重试：{exc}") from None
+                    log.warning("预览 115 分享合集拆分时读取分享失败，暂用缓存候选列表：%s", exc)
+        elif hasattr(storage, "list_staged_videos"):
             try:
                 with self.pipeline.scope(ctx):
                     videos = await storage.list_staged_videos(ctx)
@@ -707,12 +742,16 @@ class TaskOpsMixin(ServiceBase):
         overrides: dict[str, dict[str, Any]] | None = None,
         only_files: list[str] | None = None,
     ) -> dict[str, Any]:
-        """扫描已下载到 115 暂存目录的合集视频，并发解析文件名与 TMDB 电影元数据，返回给网页端预览确认。"""
+        """扫描待拆分合集视频（已落盘暂存目录或 115 分享清单），并发解析文件名与 TMDB 电影元数据，返回给网页端预览确认。"""
         self.pipeline.reload_config()
-        ctx = self._require_unknown_transfer(task_id)
-        videos = await self._staged_videos_for_split(ctx, allow_fallback_candidates=True)
+        ctx, mode = self._require_split_source(task_id)
+        videos = await self._staged_videos_for_split(ctx, allow_fallback_candidates=True, source_mode=mode)
         if not videos:
-            raise ValueError("暂存目录里没有可拆分的视频文件，请先点击「核验」确认文件状态")
+            raise ValueError(
+                "115 分享内没有可拆分的视频文件，请确认分享是否有效"
+                if mode == "share"
+                else "暂存目录里没有可拆分的视频文件，请先点击「核验」确认文件状态"
+            )
 
         wanted_set = {str(name).strip() for name in (only_files or []) if str(name).strip()}
         if wanted_set:
@@ -797,25 +836,31 @@ class TaskOpsMixin(ServiceBase):
         results = await asyncio.gather(*(_identify_one(v) for v in videos))
         return {
             "task_id": task_id,
+            "mode": mode,
             "total": len(results),
             "matched_count": sum(1 for r in results if r["matched"]),
             "items": list(results),
         }
 
     async def split_collection_files(self, task_id: str, items: list[dict[str, Any]]) -> dict[str, Any]:
-        """将已下载到 115 暂存目录的多部电影合集拆分为独立 STORED 子任务，零重下原地整理入库并关闭父任务。"""
+        """将多部电影合集拆分为独立子任务（暂存合集零重下原地整理；115 分享合集按勾选单文件独立转存整理）并关闭父任务。"""
         self.pipeline.reload_config()
         if not isinstance(items, list) or not items:
             raise ValueError("请至少勾选一部要拆分入库的电影")
-        ctx = self._require_unknown_transfer(task_id)
+        ctx, mode = self._require_split_source(task_id)
+        prev_state = ctx.state
         parent_storage = ctx.ns("storage")
-        parent_manifest = parent_storage.get("manifest")
-        if not isinstance(parent_manifest, dict) or parent_manifest.get("staging_cid") in (None, ""):
+        parent_manifest = parent_storage.get("manifest") if mode == "staged" else None
+        if mode == "staged" and (not isinstance(parent_manifest, dict) or parent_manifest.get("staging_cid") in (None, "")):
             raise ConflictError("该任务缺少暂存目录信息，无法拆分入库")
 
-        staged_videos = await self._staged_videos_for_split(ctx, allow_fallback_candidates=False)
+        staged_videos = await self._staged_videos_for_split(ctx, allow_fallback_candidates=False, source_mode=mode)
         if not staged_videos:
-            raise ValueError("115 暂存目录内未找到可拆分的视频文件，请先核验文件状态")
+            raise ValueError(
+                "115 分享内未找到可拆分的视频文件，请确认分享是否有效"
+                if mode == "share"
+                else "115 暂存目录内未找到可拆分的视频文件，请先核验文件状态"
+            )
 
         by_id = {str(v["id"]): v for v in staged_videos if v.get("id") is not None}
         by_name = {str(v["name"]): v for v in staged_videos if v.get("name")}
@@ -831,7 +876,7 @@ class TaskOpsMixin(ServiceBase):
             if file_rec is None and fname:
                 file_rec = by_name.get(fname)
             if file_rec is None or file_rec.get("id") is None:
-                raise ValueError(f"在 115 暂存目录中未找到文件「{fname or fid}」，请刷新预览后重试")
+                raise ValueError(f"未找到文件「{fname or fid}」，请刷新预览后重试")
             key = str(file_rec["id"])
             if key in seen_file_ids:
                 continue
@@ -847,6 +892,8 @@ class TaskOpsMixin(ServiceBase):
             provider_name = str(parent_storage.get("provider") or runtime.storage_name(ctx, self.pipeline.task_config(ctx)) or "p115")
 
         parent_code = (ctx.parsed.link_code() if ctx.parsed else None) or f"task:{ctx.task_id}"
+        parent_share_code = (ctx.parsed.share_code if ctx.parsed else None) or ""
+        parent_receive_code = ctx.parsed.receive_code if ctx.parsed else None
         sem = asyncio.Semaphore(4)
 
         async def _prepare_child_meta(raw_item: dict[str, Any], file_rec: dict[str, Any]) -> dict[str, Any]:
@@ -929,7 +976,7 @@ class TaskOpsMixin(ServiceBase):
             fname = str(file_rec.get("name") or "")
             final_title = str(meta.get("title") or meta.get("guessed_title") or "").strip()
             final_year = meta.get("year")
-            child_share_code = f"{parent_code}#split:{fid}"
+            child_share_code = parent_share_code if mode == "share" else f"{parent_code}#split:{fid}"
 
             raw_fields: dict[str, Any] = {}
             if meta.get("tmdbid"):
@@ -959,6 +1006,7 @@ class TaskOpsMixin(ServiceBase):
                 genre_ids=list(meta.get("genre_ids") or []),
                 origin_country=list(meta.get("origin_country") or []),
                 share_code=child_share_code,
+                receive_code=parent_receive_code if mode == "share" else None,
                 raw_fields=raw_fields,
             )
             routed = await self._route_movie_target(ctx, child_parsed)
@@ -967,7 +1015,7 @@ class TaskOpsMixin(ServiceBase):
                 source=ctx.raw.source,
                 msg_id=f"split-{ctx.task_id}-{fid}",
                 text=f"合集拆分：{final_title or fname}" + (f" ({final_year})" if final_year else "") + f"\n文件：{fname}",
-                urls=[],
+                urls=list(ctx.raw.urls) if mode == "share" else [],
                 extra={
                     "split_from": ctx.task_id,
                     "split_file_id": fid,
@@ -1000,49 +1048,65 @@ class TaskOpsMixin(ServiceBase):
             if routed.get("note"):
                 lib_ns["note"] = routed["note"]
 
-            to_cid_val: int | str = int(routed["cid"]) if str(routed["cid"]).isdecimal() else routed["cid"]
-            child_manifest = {
-                "to_cid": to_cid_val,
-                "staging_cid": parent_manifest["staging_cid"],
-                "staging_parent_cid": parent_manifest.get("staging_parent_cid"),
-                "files": [file_rec],
-                "episodes": [],
-                "season": None,
-                "pairs": [],
-            }
             child_storage = child_ctx.ns("storage")
             child_storage["provider"] = provider_name
-            child_storage["phase"] = "stored"
-            child_storage["manifest"] = child_manifest
-            child_storage["landed"] = [file_rec]
-            child_storage["identity"] = {
-                "provider": provider_name,
-                "cid": routed["cid"],
-                "share_code": child_share_code,
-                "work": works.of(child_parsed, child_ctx.meta.get("tmdb")),
-                "title": child_parsed.title,
-                "season": None,
-                "episodes": [],
-                "pairs": [],
-            }
-            child_storage["pending_dedup_commit"] = True
-            child_ctx.result = {"storage_verified": True, "verified": False, "via": "collection_split"}
-
             child_task_ns = child_ctx.ns("task")
             child_task_ns["approved_by_user"] = True
-            child_task_ns["retry_from"] = TaskState.STORED.value
             child_task_ns["split_from"] = ctx.task_id
 
-            if final_title:
-                child_ctx.state = TaskState.STORED
-                child_ctx.log(
-                    f"从合集任务 {ctx.task_id} 拆分创建（零重下）：文件「{fname}」→「{final_title}」"
-                    + (f" ({final_year})" if final_year else "")
-                    + f"，目标位置：{routed['preview']}，已排队原地整理入库"
-                )
+            if mode == "share":
+                # 115 分享合集：按单文件精准选定后直接排队独立转存 + 整理，互不撞去重锁
+                child_storage["split_file_id"] = fid
+                child_storage["selection_hints"] = {"movie_file": fname, "user_selected": True}
+                child_task_ns["retry_from"] = TaskState.QUEUED.value
+                if final_title:
+                    child_ctx.state = TaskState.QUEUED
+                    child_ctx.log(
+                        f"从 115 分享合集 {ctx.task_id} 拆分创建：文件「{fname}」→「{final_title}」"
+                        + (f" ({final_year})" if final_year else "")
+                        + f"，目标位置：{routed['preview']}，已排队按单文件转存并整理"
+                    )
+                else:
+                    child_ctx.state = TaskState.NEED_MANUAL
+                    child_ctx.log(f"从 115 分享合集 {ctx.task_id} 拆分创建：文件「{fname}」缺少片名，请补充片名后重试")
             else:
-                child_ctx.state = TaskState.NEED_MANUAL
-                child_ctx.log(f"从合集任务 {ctx.task_id} 拆分创建：文件「{fname}」缺少片名，请补充片名后重新整理")
+                assert parent_manifest is not None
+                to_cid_val: int | str = int(routed["cid"]) if str(routed["cid"]).isdecimal() else routed["cid"]
+                child_manifest = {
+                    "to_cid": to_cid_val,
+                    "staging_cid": parent_manifest["staging_cid"],
+                    "staging_parent_cid": parent_manifest.get("staging_parent_cid"),
+                    "files": [file_rec],
+                    "episodes": [],
+                    "season": None,
+                    "pairs": [],
+                }
+                child_storage["phase"] = "stored"
+                child_storage["manifest"] = child_manifest
+                child_storage["landed"] = [file_rec]
+                child_storage["identity"] = {
+                    "provider": provider_name,
+                    "cid": routed["cid"],
+                    "share_code": child_share_code,
+                    "work": works.of(child_parsed, child_ctx.meta.get("tmdb")),
+                    "title": child_parsed.title,
+                    "season": None,
+                    "episodes": [],
+                    "pairs": [],
+                }
+                child_storage["pending_dedup_commit"] = True
+                child_ctx.result = {"storage_verified": True, "verified": False, "via": "collection_split"}
+                child_task_ns["retry_from"] = TaskState.STORED.value
+                if final_title:
+                    child_ctx.state = TaskState.STORED
+                    child_ctx.log(
+                        f"从合集任务 {ctx.task_id} 拆分创建（零重下）：文件「{fname}」→「{final_title}」"
+                        + (f" ({final_year})" if final_year else "")
+                        + f"，目标位置：{routed['preview']}，已排队原地整理入库"
+                    )
+                else:
+                    child_ctx.state = TaskState.NEED_MANUAL
+                    child_ctx.log(f"从合集任务 {ctx.task_id} 拆分创建：文件「{fname}」缺少片名，请补充片名后重新整理")
 
             # 用户主动勾选拆分入库：若该电影此前在「不再接收」中，自动移出
             blocked = ignored.match(self.store.ignored_works(), child_parsed, child_ctx.meta.get("tmdb", {}))
@@ -1065,11 +1129,12 @@ class TaskOpsMixin(ServiceBase):
                 }
             )
 
-        # 清理父任务的云下载记录（不删暂存目录中的已下载文件，由最后一部子电影整理完后自动清理）
-        storage_provider = self.pipeline.services.storage_for(ctx)
-        if hasattr(storage_provider, "drop_cloud_records"):
-            with self.pipeline.scope(ctx):
-                await storage_provider.drop_cloud_records(ctx)
+        if mode == "staged":
+            # 清理父任务的云下载记录（不删暂存目录中的已下载文件，由最后一部子电影整理完后自动清理）
+            storage_provider = self.pipeline.services.storage_for(ctx)
+            if hasattr(storage_provider, "drop_cloud_records"):
+                with self.pipeline.scope(ctx):
+                    await storage_provider.drop_cloud_records(ctx)
 
         for key in ("manual_candidates", "manual_selection_needed", "auto_recheck", "selection_hints", "abandon"):
             parent_storage.pop(key, None)
@@ -1078,8 +1143,11 @@ class TaskOpsMixin(ServiceBase):
         titles_preview = "、".join(c["title"] or c["file_name"] for c in created_summary[:4])
         more = f" 等 {len(created_summary)} 部" if len(created_summary) > 4 else ""
         ctx.state = TaskState.SKIPPED
-        ctx.log(f"已按多部电影拆分为 {len(created_summary)} 个独立入库任务（零重下）：{titles_preview}{more}")
-        self._update(ctx, expected=TaskState.NEED_MANUAL)
+        ctx.log(
+            f"已按多部电影拆分为 {len(created_summary)} 个独立{' 115 分享转存' if mode == 'share' else '（零重下）入库'}任务："
+            f"{titles_preview}{more}"
+        )
+        self._update(ctx, expected=prev_state)
         self.store.release_resource(ctx.task_id)
 
         return {

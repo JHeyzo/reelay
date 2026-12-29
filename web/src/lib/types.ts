@@ -437,6 +437,7 @@ export interface ISplitPreviewItem {
 
 export interface ISplitPreviewResponse {
   task_id: string;
+  mode?: 'staged' | 'share';
   total: number;
   matched_count: number;
   items: ISplitPreviewItem[];

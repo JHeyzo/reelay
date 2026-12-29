@@ -460,7 +460,10 @@ class ShareStorage(ai.UsesAI):  # 转人工前的 AI 兜底
                                    upgrade_check=ctx.ns('storage').get('upgrade_check'))
 
     async def select(self, ctx: PipelineContext, listing: list[dict]) -> dict:
-        """按规则确定转存文件；规则无法确定时先让 AI 给出方案，方案经同一套规则校验，不过再转人工。"""
+        """按规则确定转存文件；有用户显式 selection_hints 时直接按用户选择校验，否则规则无法确定时再由 AI 辅助。"""
+        user_hints = ctx.ns('storage').get('selection_hints')
+        if isinstance(user_hints, dict) and user_hints:
+            return self._select(ctx, listing, user_hints)
         try:
             return self._select(ctx, listing)
         except NeedsManual as exc:

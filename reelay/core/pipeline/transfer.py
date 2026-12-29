@@ -102,6 +102,14 @@ class _TransferMixin(_DeliveryMixin):
         target = (ctx.meta.get("supersede") or {}).get("target_task_id")
         return {str(target)} if target else None
 
+    @staticmethod
+    def _share_dedup_code(ctx: PipelineContext) -> str | None:
+        code = ctx.parsed.link_code() if ctx.parsed else None
+        if not code:
+            return None
+        split_fid = str((ctx.meta.get("storage") or {}).get("split_file_id") or "").strip()
+        return f"{code}#split:{split_fid}" if split_fid else code
+
     async def _prepare_transfer(self, ctx: PipelineContext, storage, provider_name: str) -> bool:
         """第一次执行：前置 Hook、占位、去重，列出分享并把清单落库。返回 False 表示这次不发送（任务已落库）。"""
         ns = ctx.ns("storage")
@@ -112,14 +120,14 @@ class _TransferMixin(_DeliveryMixin):
         self._resolve_directory(ctx, storage=storage, provider_name=provider_name)
         # 没有任何可转存链接时不能构造 "...:None" 资源键去占位（正常决策层已拦截无链接消息；
         # 这里兜底人工修正把链接清空的边界）：确定性失败、不自动重试，交回人工修正。
-        code = ctx.parsed.link_code() if ctx.parsed else None
+        code = self._share_dedup_code(ctx)
         if not code:
             await self._fail(ctx, "缺少可转存的分享、电驴或磁力链接，请修正识别结果",
                              retry_from=TaskState.QUEUED, auto_retry=False)
             return False
         ctx.state = TaskState.SAVING
         ns["phase"] = "preparing"
-        # 资源键：分享码、电驴哈希摘要或第三方存储 Provider 链接键（见 ParsedResource.link_code）
+        # 资源键：分享码、电驴哈希摘要或第三方存储 Provider 链接键（合集拆分子任务附带 #split:<file_id> 互不阻塞）
         key = f"{storage.name}:{ctx.save_dir_cid}:{code}"
         # 先按消息提示的集数占位，尽早串行化同一集的不同分享；清单确定后再按实际集数占位。
         if not self.store.claim_resource(
@@ -130,8 +138,7 @@ class _TransferMixin(_DeliveryMixin):
             self.store.save_task(ctx)  # 移到轮询末尾，避免等待资源的任务阻塞新任务
             return False
         # 剧集分享链接常在追更中原地增加新集：剧集按集去重，其他按分享去重。
-        if not self._episodic(ctx) and self.store.saved_share(
-                ctx.parsed.link_code(), ctx.save_dir_cid, provider_name):
+        if not self._episodic(ctx) and self.store.saved_share(code, ctx.save_dir_cid, provider_name):
             ctx.state = TaskState.SKIPPED
             ctx.log("执行前去重命中，分享已转存到该目录")
             self.store.save_task(ctx)
@@ -177,7 +184,7 @@ class _TransferMixin(_DeliveryMixin):
         # work 是作品身份（TMDB ID、规范片名与年份）：同名的不同作品不会互相当成已入库
         ns["identity"] = {
             "provider": provider_name,
-            "cid": ctx.save_dir_cid, "share_code": ctx.parsed.link_code(),
+            "cid": ctx.save_dir_cid, "share_code": code,
             "title": ctx.parsed.title, "season": ctx.parsed.season,
             "episodes": list(ctx.parsed.episodes), "work": works.of(ctx.parsed, ctx.meta.get("tmdb")),
         }
@@ -1113,7 +1120,7 @@ class _TransferMixin(_DeliveryMixin):
         ext_patch: dict = {}
         clear_approval = False
         if not manifest.get("episodes"):
-            if self.store.saved_share(ctx.parsed.link_code(), ctx.save_dir_cid, provider_name):
+            if self.store.saved_share(self._share_dedup_code(ctx), ctx.save_dir_cid, provider_name):
                 verdict_action, reason = "skip", "分享已转存到该目录"
             else:
                 movie_verdict = self._movie_dedup_action(ctx, from_manifest=True, provider_name=provider_name)

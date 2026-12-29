@@ -18,6 +18,7 @@ interface CollectionSplitSheetProps {
   open: boolean;
   taskId: string | null;
   parentTitle?: string;
+  isShare?: boolean;
   onClose: () => void;
   onCompleted?: () => void;
 }
@@ -50,10 +51,12 @@ export function CollectionSplitSheet({
   open,
   taskId,
   parentTitle,
+  isShare = false,
   onClose,
   onCompleted,
 }: CollectionSplitSheetProps) {
   const [rows, setRows] = useState<EditableSplitRow[]>([]);
+  const [splitMode, setSplitMode] = useState<'staged' | 'share'>(isShare ? 'share' : 'staged');
   const [loadError, setLoadError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
@@ -73,17 +76,18 @@ export function CollectionSplitSheet({
         if (cancelled) return;
         setLoadError('');
         setSubmitError('');
+        setSplitMode(res.mode ?? (isShare ? 'share' : 'staged'));
         setRows((res.items ?? []).map((item) => toRow(item)));
         setLoadedTaskKey(key);
       })
       .catch((err) => {
         if (cancelled) return;
-        setLoadError(errorMessage(err, '扫描暂存目录并识别合集失败'));
+        setLoadError(errorMessage(err, isShare ? '读取 115 分享视频清单并识别合集失败' : '扫描暂存目录并识别合集失败'));
         setRows([]);
         setLoadedTaskKey(key);
       });
     return () => { cancelled = true; };
-  }, [open, taskId, reloadSeq]);
+  }, [open, taskId, reloadSeq, isShare]);
 
   const loading = Boolean(open && taskId && loadedTaskKey !== `${taskId}:${reloadSeq}`);
 
@@ -208,7 +212,9 @@ export function CollectionSplitSheet({
           ) : null}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-[11px] text-muted-foreground">
-              零重下原地移动 · 全部移完后自动清理暂存目录
+              {(splitMode === 'share' || isShare)
+                ? '仅转存你勾选的电影 · 每部独立转存进 115 并自动分类命名'
+                : '零重下原地移动 · 全部移完后自动清理暂存目录'}
             </p>
             <div className="flex items-center gap-2">
               <Button variant="outline" size="sm" disabled={submitting} onClick={onClose}>
@@ -220,7 +226,8 @@ export function CollectionSplitSheet({
                 onClick={() => void confirmSplit()}
               >
                 {submitting ? <Loader2 className="size-3.5 animate-spin" /> : <Layers className="size-3.5" />}
-                确认拆分入库{selectedRows.length > 0 ? `（${selectedRows.length} 部）` : ''}
+                {(splitMode === 'share' || isShare) ? '拆分并转存入库' : '确认拆分入库'}
+                {selectedRows.length > 0 ? `（${selectedRows.length} 部）` : ''}
               </Button>
             </div>
           </div>
@@ -232,7 +239,11 @@ export function CollectionSplitSheet({
           <div className="space-y-3 py-2">
             <div className="flex items-center gap-2 rounded-lg border border-primary/25 bg-primary/6 px-3.5 py-2.5 text-xs text-foreground">
               <Loader2 className="size-4 shrink-0 animate-spin text-primary-ink" />
-              <span>正在扫描 115 暂存目录视频文件并批量匹配 TMDB 规范片名…</span>
+              <span>
+                {(splitMode === 'share' || isShare)
+                  ? '正在读取 115 分享视频清单并批量匹配 TMDB 规范片名…'
+                  : '正在扫描 115 暂存目录视频文件并批量匹配 TMDB 规范片名…'}
+              </span>
             </div>
             {[0, 1, 2, 3].map((idx) => (
               <div key={idx} className="flex gap-3 rounded-xl border border-border/70 p-3">
@@ -253,7 +264,7 @@ export function CollectionSplitSheet({
           />
         ) : rows.length === 0 ? (
           <div className="rounded-xl border border-border/80 bg-card/60 px-4 py-8 text-center text-sm text-muted-foreground">
-            暂存目录中未发现可拆分的视频文件。
+            {(splitMode === 'share' || isShare) ? '该 115 分享中未发现可拆分的视频文件。' : '暂存目录中未发现可拆分的视频文件。'}
           </div>
         ) : (
           <>

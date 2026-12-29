@@ -464,7 +464,23 @@ class P115Storage(ShareStorage):
         self._require_client()
         if ctx.parsed.share_code:
             listing, share_subs = await run_blocking(self._list_share_media_sync, ctx)
-            selection = await self.select(ctx, listing)
+            storage_ns = ctx.ns('storage')
+            try:
+                selection = await self.select(ctx, listing)
+            except NeedsManual:
+                storage_ns['manual_candidates'] = [
+                    {
+                        **({'id': str(v['id'])} if v.get('id') is not None else {}),
+                        'name': str(v.get('name') or ''),
+                        'size': v.get('size') if type(v.get('size')) is int else None,
+                    }
+                    for v in listing[:50]
+                    if v.get('name')
+                ]
+                storage_ns['manual_selection_needed'] = True
+                raise
+            storage_ns.pop('manual_candidates', None)
+            storage_ns.pop('manual_selection_needed', None)
             matched_subs = match_subtitles_to_videos(selection['files'], share_subs)
             if matched_subs:
                 used_names = {f['name'] for f in selection['files']}
@@ -558,6 +574,12 @@ class P115Storage(ShareStorage):
     def _list_staged_videos_sync(self, stage: int) -> list[dict[str, Any]]:
         client = self._require_client()
         return self._collect_staged_videos(client, stage)
+
+    async def list_share_videos(self, ctx: PipelineContext) -> list[dict[str, Any]]:
+        """只读列出 115 分享内的全部视频文件（含分享内文件 ID 与体积），供 115 分享合集拆分预览与执行。"""
+        if not ctx.parsed or not ctx.parsed.share_code:
+            return []
+        return await run_blocking(self._list_share_sync, ctx)
 
     async def drop_cloud_records(self, ctx: PipelineContext) -> None:
         """仅清理云下载任务记录（绝不删除暂存目录里的已下载视频），供合集拆分成子电影任务后收尾。"""
