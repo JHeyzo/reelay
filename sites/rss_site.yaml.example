@@ -9,7 +9,8 @@
 #
 # ⚠️ 注意事项：
 #   - 正则字段若含 \d / \s / \. 请务必使用单引号 '...'，不要用双引号 "..."；
-#   - 当前提取 magnet / ed2k / 40位 infohash，不支持纯 .torrent 文件下载或需要过盾的页面。
+#   - 原生自动识别 magnet、ed2k、Nyaa 的 <nyaa:infoHash>/<nyaa:size> 以及 Torznab 的 infohash/magneturl/size 属性；
+#     不支持纯 .torrent 文件下载（无 infoHash 时）或需要过 Cloudflare 盾的页面。
 #
 # 🤖 懒得自己改？直接把本文件和你的 RSS 链接（或前 20 行 XML）发给 AI，让它替你填好保存即可。
 # ==============================================================================

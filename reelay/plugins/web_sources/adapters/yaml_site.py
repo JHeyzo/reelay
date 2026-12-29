@@ -200,13 +200,25 @@ class YamlSiteAdapter(SiteAdapter):
             field_name="detail.clean_edition_pattern",
         )
 
-        # 可选：站内搜索规则（配置 search.path 后自动接入管理台「聚合搜片 / 换源重搜」）
+        # 可选：站内搜索规则（配置 search.path 后自动接入管理台「聚合搜片 / 换源重搜」，支持 GET 与 POST 表单）
         search = spec.get("search") if isinstance(spec.get("search"), dict) else {}
         self.search_path = str(search.get("path") or search.get("url") or "").strip()
         search_mode = str(search.get("mode") or mode).strip().lower()
         if self.search_path and search_mode not in ("rss", "html"):
             raise ValueError(f"站点 {site_id} 的 search.mode 必须是 rss 或 html")
         self.search_mode = search_mode
+        search_method = str(search.get("method") or "get").strip().lower()
+        if self.search_path and search_method not in ("get", "post"):
+            raise ValueError(f"站点 {site_id} 的 search.method 必须是 get 或 post")
+        self.search_method = search_method
+        raw_post_body = search.get("post_body")
+        if raw_post_body is None:
+            raw_post_body = search.get("body")
+        if raw_post_body is None:
+            raw_post_body = search.get("data")
+        if raw_post_body is not None and not isinstance(raw_post_body, (dict, str)):
+            raise ValueError(f"站点 {site_id} 的 search.post_body 必须是键值对对象或表单字符串")
+        self.search_post_body: dict[str, Any] | str | None = raw_post_body
         self.search_item_split = str(search.get("item_split")) if search.get("item_split") is not None else self.item_split
         self.search_link_re = (
             _compile_optional(search.get("link_pattern"), field_name="search.link_pattern")
@@ -244,6 +256,39 @@ class YamlSiteAdapter(SiteAdapter):
         if re.match(r"^https?://", path, re.I):
             return path
         return base_url.rstrip("/") + "/" + path.lstrip("/")
+
+    def build_search_request(self, base_url: str, query: str) -> tuple[str, str, str | None]:
+        """构造站内搜索请求 ``(method, url, body)``，兼容 GET 与 POST 表单。"""
+        clean_q = (query or "").strip()
+        if self.search_method != "post":
+            return "GET", self.build_search_url(base_url, clean_q), None
+
+        raw_path = self.search_path
+        encoded_form = urllib.parse.quote_plus(clean_q)
+        body: str | None = None
+        if isinstance(self.search_post_body, dict):
+            pairs = [
+                (str(k), str(v).replace("{query}", clean_q))
+                for k, v in self.search_post_body.items()
+                if k and v is not None
+            ]
+            body = urllib.parse.urlencode(pairs)
+        elif isinstance(self.search_post_body, str):
+            body = self.search_post_body.replace("{query}", encoded_form)
+        elif "?" in raw_path:
+            # 未单独写 post_body 但 path 带查询参数时，自动把参数部分拆作 POST 表单体
+            path_part, qs_part = raw_path.split("?", 1)
+            raw_path = path_part
+            body = qs_part.replace("{query}", encoded_form)
+        else:
+            body = urllib.parse.urlencode({"q": clean_q})
+
+        if "{query}" in raw_path:
+            raw_path = raw_path.replace("{query}", urllib.parse.quote(clean_q))
+        url = raw_path if re.match(r"^https?://", raw_path, re.I) else (
+            base_url.rstrip("/") + "/" + raw_path.lstrip("/")
+        )
+        return "POST", url, body
 
     def build_headers(self) -> dict[str, str]:
         headers = dict(self.custom_headers)
@@ -350,6 +395,9 @@ class YamlSiteAdapter(SiteAdapter):
             link = _child_text(node, "link")
             enclosure_url = ""
             enclosure_len = ""
+            rss_infohash = ""
+            rss_magnet_attr = ""
+            rss_size_raw = ""
             for child in node:
                 tag = _local_tag(child.tag)
                 if tag == "link" and not link:
@@ -359,25 +407,61 @@ class YamlSiteAdapter(SiteAdapter):
                 elif tag == "enclosure":
                     enclosure_url = (child.attrib.get("url") or "").strip()
                     enclosure_len = (child.attrib.get("length") or "").strip()
+                elif tag == "infohash" and not rss_infohash:
+                    val = (child.text or "").strip()
+                    if val:
+                        rss_infohash = val
+                elif tag in ("size", "contentlength") and not rss_size_raw:
+                    val = (child.text or "").strip()
+                    if val:
+                        rss_size_raw = val
+                elif tag == "attr":
+                    attr_name = str(child.attrib.get("name") or "").strip().lower()
+                    attr_val = str(child.attrib.get("value") or "").strip()
+                    if not attr_val:
+                        continue
+                    if attr_name == "infohash" and not rss_infohash:
+                        rss_infohash = attr_val
+                    elif attr_name == "magneturl" and not rss_magnet_attr:
+                        rss_magnet_attr = attr_val
+                    elif attr_name == "size" and not rss_size_raw:
+                        rss_size_raw = attr_val
 
             guid = _child_text(node, "guid", "id")
             desc = _child_text(node, "description", "summary", "content")
             pub = _child_text(node, "pubdate", "published", "updated")
-            detail_url = urllib.parse.urljoin(base_url.rstrip("/") + "/", link) if link else ""
+            # Nyaa 等站点的 <link> 指向 .torrent 下载地址而 <guid> 才是详情页 URL：优先用详情页链接避免后续抓二进制文件
+            effective_link = link
+            if (
+                link
+                and re.search(r"\.torrent(?:[?#].*)?$", link, re.I)
+                and guid
+                and re.match(r"^https?://", guid, re.I)
+            ):
+                effective_link = guid
+            detail_url = urllib.parse.urljoin(base_url.rstrip("/") + "/", effective_link) if effective_link else ""
             entry_id = _entry_id_from(guid, detail_url, raw_title)
             if entry_id in seen:
                 continue
             seen.add(entry_id)
 
-            blob = "\n".join(p for p in (enclosure_url, link, desc) if p)
+            blob = "\n".join(p for p in (rss_magnet_attr, enclosure_url, link, desc) if p)
             magnet, ed2k = _extract_links(
                 blob,
                 magnet_re=self.magnet_re,
                 ed2k_re=self.ed2k_re,
                 infohash_re=self.infohash_re,
             )
+            if not magnet and rss_infohash and re.fullmatch(r"[0-9a-fA-F]{40}|[A-Za-z2-7]{32}", rss_infohash):
+                magnet = f"magnet:?xt=urn:btih:{rss_infohash.lower()}"
 
             size_text = _first_match(eff_size_re, desc)
+            if not size_text and rss_size_raw:
+                if rss_size_raw.isdigit() and int(rss_size_raw) > 0:
+                    mb = int(rss_size_raw) / (1024 * 1024)
+                    size_text = f"{mb / 1024:.2f} GB" if mb >= 1024 else f"{mb:.0f} MB"
+                else:
+                    size_text = rss_size_raw
             if not size_text and enclosure_len.isdigit() and int(enclosure_len) > 0:
                 mb = int(enclosure_len) / (1024 * 1024)
                 size_text = f"{mb / 1024:.2f} GB" if mb >= 1024 else f"{mb:.0f} MB"

@@ -12,9 +12,9 @@
 #      （正则内部出现单引号写成两个单引号 ''），严禁用双引号 "..."，否则 YAML 解析会报转义错！
 #   2. 【item_split 不是正则】listing.item_split 是纯字符串字面量分隔符（Python str.split），
 #      并且会丢弃第一段前缀；如果页面 HTML 属性不固定，留空即可，直接靠 link_pattern 全页匹配。
-#   3. 【能力边界】本引擎支持静态 HTML（GET）与 RSS/Atom/Torznab，自动提取 magnet / ed2k / 40位 infohash；
-#      暂不支持 JS 动态渲染（SPA）、POST 搜索表单、Cloudflare 盾人机验证、纯 .torrent 下载或 115 分享链接。
-#   4. 【接入聚合搜片】如果网站支持 GET 搜索，记得填写底部 search.path（含 {query}），
+#   3. 【能力边界】本引擎支持静态 HTML 与 RSS/Atom/Torznab（自动提取 magnet / ed2k / 40位 infohash 及 Nyaa/Torznab infoHash），
+#      搜索支持 GET 与 POST 表单；暂不支持 JS 动态渲染（SPA）、Cloudflare 盾人机验证、纯 .torrent 附件或 115 分享链接。
+#   4. 【接入聚合搜片】如果网站支持 GET 或 POST 搜索，记得填写底部 search.path（POST 表单加 method: post 与 post_body），
 #      填完后该站点会自动出现在「聚合搜片 / 换源重搜」弹窗中。
 #
 # ------------------------------------------------------------------------------
@@ -27,7 +27,7 @@
 #   - 如果网站本身有 RSS / Atom 订阅地址，优先给我 mode: rss 的精简版；
 #   - listing.item_split 是纯字符串字面量（不是正则），不把握可省略；
 #   - listing.link_pattern 必须包含命名捕获组 (?P<url>...)、(?P<title>...)，尽量包含 (?P<id>...)；
-#   - 如果网站支持 GET 搜索，请顺带填写 search.path（用 {query} 代表关键词）；
+#   - 如果网站支持站内搜索，请顺带填写 search.path（GET 用 {query} 占位；若为 POST 表单请写 method: post 和 post_body）；
 #   - 详情页默认会自动提取标准 magnet:?xt=urn:btih:... 和 ed2k:// 链接，只有页面只给 40 位 infohash 或格式特殊时才填 detail.infohash_pattern / detail.magnet_pattern。」
 # ==============================================================================
 
@@ -127,8 +127,14 @@ detail:
 # 站内搜索规则（选填；配置后该站点自动出现在「聚合搜片 / 换源重搜」弹窗中）
 # ==============================================================================
 # search:
-#   # [必填] 搜索路径，用 {query} 代表 URL 编码后的搜索关键词；支持相对路径或完整 URL
+#   # [必填] 搜索路径：GET 时用 {query} 占位；POST 时填表单提交地址（如 /e/search/index.php）
 #   path: /search?q={query}
+#   # [选填] 请求方式：get（默认）或 post
+#   # method: post
+#   # [选填，仅 method: post] POST 表单字段映射（或字符串 'keyboard={query}&show=title'）
+#   # post_body:
+#   #   keyboard: '{query}'
+#   #   show: title
 #   # [选填] 搜索结果页格式（html 或 rss，默认跟随顶层 mode）
 #   # mode: html
 #   # [选填] 若搜索结果页结构与 listing 不同，可按需覆盖下列字段；留空则自动复用 listing 规则

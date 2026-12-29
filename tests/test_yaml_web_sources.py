@@ -863,6 +863,118 @@ detail:
                     plugin.save_yaml_template({"content": bad_quotes})
                 self.assertIn("单引号", str(ctx.exception))
 
+    def test_rss_nyaa_torznab_infohash_and_post_search(self):
+        from unittest.mock import patch
+        from reelay.plugins.web_sources import WebSourcesPlugin
+        from reelay.plugins.web_sources.adapters import YamlSiteAdapter
+
+        # 1) Nyaa RSS: <nyaa:infoHash> + <nyaa:size> + .torrent link 回退 guid 详情页
+        nyaa = YamlSiteAdapter({
+            "id": "nyaa_anime",
+            "label": "Nyaa",
+            "base_url": "https://nyaa.si",
+            "mode": "rss",
+            "listing": {"path": "/?page=rss&c=1_0"},
+            "search": {"path": "/?page=rss&c=1_0&q={query}", "mode": "rss"},
+        })
+        nyaa_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:nyaa="https://nyaa.si/xmlns/nyaa">
+  <channel>
+    <item>
+      <title>[ANi] Frieren S01E01 - 1080P.mkv</title>
+      <link>https://nyaa.si/download/1888001.torrent</link>
+      <guid isPermaLink="true">https://nyaa.si/view/1888001</guid>
+      <nyaa:infoHash>0123456789ABCDEF0123456789ABCDEF01234567</nyaa:infoHash>
+      <nyaa:size>1.4 GiB</nyaa:size>
+      <description><![CDATA[<a href="https://nyaa.si/view/1888001">#1888001</a>]]></description>
+    </item>
+  </channel>
+</rss>"""
+        entries = nyaa.parse_listing(nyaa_xml, "https://nyaa.si")
+        self.assertEqual(len(entries), 1)
+        e0 = entries[0]
+        self.assertEqual(e0.entry_id, "1888001")
+        self.assertEqual(e0.detail_url, "https://nyaa.si/view/1888001")
+        self.assertEqual(e0.size_text, "1.4 GiB")
+        self.assertEqual(e0.extra["magnet"], "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567")
+
+        # 2) Torznab RSS: <torznab:attr name="infohash" / "size">
+        tz_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+  <channel>
+    <item>
+      <title>Dune.Part.Two.2024.2160p.mkv</title>
+      <link>https://idx.example/dl/55.torrent</link>
+      <guid>https://idx.example/view/55</guid>
+      <torznab:attr name="infohash" value="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" />
+      <torznab:attr name="size" value="2147483648" />
+    </item>
+  </channel>
+</rss>"""
+        tz_entries = nyaa.parse_listing(tz_xml, "https://idx.example")
+        self.assertEqual(len(tz_entries), 1)
+        self.assertEqual(tz_entries[0].extra["magnet"], "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        self.assertEqual(tz_entries[0].size_text, "2.00 GB")
+
+        # 3) POST 表单搜索（dict post_body 与 query-in-path 两种写法均支持）
+        post_dict_adapter = YamlSiteAdapter({
+            "id": "demo_post",
+            "label": "POST 测试站",
+            "base_url": "https://www.example.org",
+            "mode": "html",
+            "listing": {
+                "path": "/movie/",
+                "link_pattern": r'<a[^>]+href=["\'](?P<url>/movie/(?P<id>\d+)\.html)["\'][^>]*>(?P<title>.*?)</a>',
+            },
+            "search": {
+                "path": "/e/search/index.php",
+                "method": "post",
+                "post_body": {"keyboard": "{query}", "show": "title", "tempid": "1", "classid": "1,2"},
+            },
+        })
+        method, url, body = post_dict_adapter.build_search_request("https://www.example.org", "星际穿越")
+        self.assertEqual(method, "POST")
+        self.assertEqual(url, "https://www.example.org/e/search/index.php")
+        self.assertIn("show=title", body or "")
+        self.assertIn("classid=1%2C2", body or "")
+
+        post_qs_adapter = YamlSiteAdapter({
+            "id": "demo_post_qs",
+            "label": "POST 简写站",
+            "base_url": "https://www.example.org",
+            "mode": "html",
+            "listing": {
+                "path": "/movie/",
+                "link_pattern": r'<a[^>]+href=["\'](?P<url>/movie/(?P<id>\d+)\.html)["\'][^>]*>(?P<title>.*?)</a>',
+            },
+            "search": {
+                "path": "/e/search/index.php?keyboard={query}&show=title&classid=1,2",
+                "method": "post",
+            },
+        })
+        m2, u2, b2 = post_qs_adapter.build_search_request("https://www.example.org", "Dune")
+        self.assertEqual((m2, u2, b2), ("POST", "https://www.example.org/e/search/index.php", "keyboard=Dune&show=title&classid=1,2"))
+
+        # 验证 WebSourcesPlugin.search_site 透传 method="POST" 与 body
+        calls: list[tuple[str, str, str | None]] = []
+
+        def fake_fetcher(req_url, *, method="GET", body=None, **_kw):
+            calls.append((method, req_url, body))
+            return '<a href="/movie/7788.html">星际穿越 2014 2160p</a>'
+
+        plugin = WebSourcesPlugin()
+        plugin._fetcher = fake_fetcher
+        with (
+            patch("reelay.plugins.web_sources.all_adapters", return_value={"demo_post": post_dict_adapter}),
+            patch.object(plugin, "_effective_config", return_value={"sites": {"demo_post": {"enabled": True, "base_url": "https://www.example.org"}}}),
+        ):
+            hits = plugin.search_site("demo_post", "星际穿越")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "POST")
+        self.assertEqual(calls[0][1], "https://www.example.org/e/search/index.php")
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["id"], "7788")
+
 
 if __name__ == "__main__":
     unittest.main()

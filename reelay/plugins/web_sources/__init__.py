@@ -529,14 +529,30 @@ class WebSourcesPlugin:
         timeout: float,
         use_proxy: bool,
         root_cfg: dict[str, Any],
+        method: str = "GET",
+        body: str | None = None,
     ) -> str:
         extra_headers = adapter.build_headers() if hasattr(adapter, "build_headers") else None
+        req_method = (method or "GET").strip().upper()
+        kwargs: dict[str, Any] = {
+            "timeout": timeout,
+            "use_proxy": use_proxy,
+            "cfg": root_cfg,
+        }
         if extra_headers:
-            try:
-                return self._fetcher(url, timeout=timeout, use_proxy=use_proxy, cfg=root_cfg, extra_headers=extra_headers)
-            except TypeError:
-                pass
-        return self._fetcher(url, timeout=timeout, use_proxy=use_proxy, cfg=root_cfg)
+            kwargs["extra_headers"] = extra_headers
+        if req_method != "GET" or body is not None:
+            kwargs["method"] = req_method
+            kwargs["body"] = body
+        try:
+            return self._fetcher(url, **kwargs)
+        except TypeError:
+            # 兼容测试替身 fetcher 不接受 extra_headers / method / body
+            kwargs.pop("extra_headers", None)
+            if req_method == "GET" and body is None:
+                kwargs.pop("method", None)
+                kwargs.pop("body", None)
+            return self._fetcher(url, **kwargs)
 
     def list_searchable_sites(self) -> list[dict[str, Any]]:
         """列出所有支持站内搜索的网页资源站（内置 + 配有 search.path 的自定义 YAML 模板）。"""
@@ -566,8 +582,16 @@ class WebSourcesPlugin:
         if isinstance(adapter, YamlSiteAdapter):
             if not adapter.supports_search:
                 raise ValueError(f"站点「{adapter.label}」未配置 search.path，暂不支持站内搜索")
-            url = adapter.build_search_url(base_url, query)
-            html_text = self._fetch_for_adapter(adapter, url, timeout=min(timeout, 8.0), use_proxy=use_proxy, root_cfg=root_cfg)
+            method, url, body = adapter.build_search_request(base_url, query)
+            html_text = self._fetch_for_adapter(
+                adapter,
+                url,
+                timeout=min(timeout, 8.0),
+                use_proxy=use_proxy,
+                root_cfg=root_cfg,
+                method=method,
+                body=body,
+            )
             return list(adapter.parse_search(html_text, base_url))
 
         parse_search = getattr(adapter, "parse_search", None)

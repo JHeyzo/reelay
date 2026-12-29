@@ -111,10 +111,10 @@ detail:
 const AI_CONFIG_PROMPT = `请参考下面这份 Reelay 通用资源站 YAML 模板，结合我随后发给你的网站列表页与详情页 HTML（或 RSS 片段），生成一份可以直接上传或粘贴到 Reelay 的纯 YAML 配置：
 1. 保留所有必填字段（id / label / base_url / mode / listing.path），输出合法 YAML；
 2. 重要语法：所有包含 \\d / \\s / \\. 等反斜杠的正则表达式必须用单引号 '...' 包裹（内部单引号写 ''），严禁用双引号 "..."，否则 YAML 解析会报转义错误；
-3. 如果目标站点提供 RSS / Atom / Torznab，优先生成 mode: rss 版本；
+3. 如果目标站点提供 RSS / Atom / Torznab（含 Nyaa 的 <nyaa:infoHash>），优先生成 mode: rss 版本；
 4. HTML 模式中 listing.item_split 是纯字符串字面量分隔符（不是正则），不把握时可省略；listing.link_pattern 必须包含命名捕获组 (?P<url>...) 和 (?P<title>...)，尽量包含 (?P<id>...)；
-5. 如果站点支持 GET 搜索，请顺带填写 search.path（用 {query} 代表关键词），这样该站点会自动接入「聚合搜片 / 换源重搜」；
-6. 能力边界：支持静态 HTML（GET）与 RSS/Atom/Torznab，自动提取 magnet:?xt=urn:btih:...、ed2k:// 链接或 40 位 infohash；暂不支持 JS 动态渲染（SPA）、POST 搜索表单、Cloudflare 盾验证或 115 分享链接。`;
+5. 如果站点支持站内搜索，请顺带填写 search.path（GET 用 {query} 占位；若搜索表单是 POST，写 method: post 和 post_body 字段映射），这样该站点会自动接入「聚合搜片 / 换源重搜」；
+6. 能力边界：支持静态 HTML 与 RSS/Atom/Torznab，自动提取 magnet / ed2k / 40 位 infohash；暂不支持 JS 动态渲染（SPA）、Cloudflare 盾人机验证、纯 .torrent 附件或 115 分享链接。`;
 
 interface FetchResp {
   ok: boolean;
