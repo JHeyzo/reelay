@@ -157,10 +157,14 @@ def router(service) -> APIRouter:
         body = payload if isinstance(payload, dict) else {}
         overrides = body.get("overrides") if isinstance(body.get("overrides"), dict) else None
         only_files = body.get("only_files") if isinstance(body.get("only_files"), list) else None
+        scan_only = bool(body.get("scan_only"))
+        force_refresh = bool(body.get("force_refresh"))
         return await service.preview_split_collection(
             task_id,
             overrides=overrides,
             only_files=only_files,
+            scan_only=scan_only,
+            force_refresh=force_refresh,
         )
 
     @api.post("/api/tasks/{task_id}/split-collection")

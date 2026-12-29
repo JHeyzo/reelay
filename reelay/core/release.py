@@ -21,7 +21,7 @@ HDR_FORMATS = ("hdr10", "hdr10plus", "dolby_vision", "hlg")
 SOURCES = ("remux", "bluray", "web-dl", "webrip", "hdtv", "dvd")
 CODECS = ("h265", "h264", "av1")
 PACKAGING = ("single", "batch", "season", "complete")
-HDR_PREFERENCES = ("any", "prefer", "avoid")
+HDR_PREFERENCES = ("any", "prefer", "avoid_dv", "avoid")
 
 LABELS = {
     "chs": "简体中字", "cht": "繁体中字", "eng": "英字", "jpn": "日字", "kor": "韩字",
@@ -160,6 +160,12 @@ DEFAULT_PREFERENCES: dict[str, Any] = {"prefer_subtitles": ["chs", "cht"], "pref
                                        "prefer_sources": []}
 
 
+def is_pure_dolby_vision(rel: dict[str, Any] | None) -> bool:
+    """是否为单层纯杜比视界（含 dolby_vision 但无 HDR10/HDR10+/HLG 兼容层，非 DV 设备播放易发绿/黑屏）。"""
+    hdrs = set((rel or {}).get("hdr") or [])
+    return "dolby_vision" in hdrs and not (hdrs & {"hdr10", "hdr10plus", "hlg"})
+
+
 def validate_preferences(prefs: Any) -> None:
     if not isinstance(prefs, dict) or set(prefs) - set(DEFAULT_PREFERENCES):
         raise ValueError(f"release 只支持 {'、'.join(DEFAULT_PREFERENCES)}")
@@ -169,7 +175,7 @@ def validate_preferences(prefs: Any) -> None:
         if type(items) is not list or any(item not in allowed for item in items) or len(set(items)) != len(items):
             raise ValueError(f"release.{key} 只能包含 {'、'.join(allowed)}，且不能重复（顺序即优先级）")
     if prefs.get("hdr", "any") not in HDR_PREFERENCES:
-        raise ValueError("release.hdr 必须为 any、prefer 或 avoid")
+        raise ValueError("release.hdr 必须为 any、prefer、avoid_dv 或 avoid")
 
 
 def _rank_in(values: list[str], preferred: list[str]) -> int | None:
@@ -204,8 +210,11 @@ def compare(a: dict, b: dict, prefs: dict | None = None, *, strict: bool = False
     steps = []
     if prefs["prefer_subtitles"]:
         steps.append(ranked("subtitles", prefs["prefer_subtitles"]))
+    if prefs["hdr"] == "avoid_dv":
+        # 明确避开纯杜比视界（Profile 5 易发绿/黑屏）：可正常播放的 HDR10/HDR+DV/SDR 优先于纯 DV，即使清晰度更高
+        steps.append((not is_pure_dolby_vision(ra), not is_pure_dolby_vision(rb)))
     steps.append((_resolution(a), _resolution(b)))
-    if prefs["hdr"] != "any":
+    if prefs["hdr"] in ("prefer", "avoid"):
         want = prefs["hdr"] == "prefer"
         steps.append(tuple((bool(r.get("hdr")) == want) if (r.get("hdr") or not strict) else None for r in (ra, rb)))
     if prefs["prefer_audio"]:

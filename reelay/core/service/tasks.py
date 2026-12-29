@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 import uuid
 from dataclasses import asdict
 from typing import Any
@@ -633,8 +634,21 @@ class TaskOpsMixin(ServiceBase):
         *,
         allow_fallback_candidates: bool = False,
         source_mode: str = "staged",
+        use_cache: bool = False,
+        force_refresh: bool = False,
     ) -> list[dict[str, Any]]:
-        """获取待拆分任务的视频列表：staged 扫 115 暂存目录，share 只读拉取 115 分享视频清单。"""
+        """获取待拆分任务的视频列表：staged 扫 115 暂存目录，share 只读拉取 115 分享视频清单（支持 5 分钟短期缓存避免分批重扫）。"""
+        cache = getattr(self, "_split_videos_cache", None)
+        if cache is None:
+            cache = {}
+            self._split_videos_cache = cache
+        cache_key = (str(ctx.task_id), source_mode)
+        now_mono = time.monotonic()
+        if use_cache and not force_refresh:
+            cached = cache.get(cache_key)
+            if cached and now_mono - cached[0] < 300.0:
+                return [dict(v) for v in cached[1]]
+
         storage = self.pipeline.services.storage_for(ctx)
         videos: list[dict[str, Any]] = []
         if source_mode == "share":
@@ -662,7 +676,7 @@ class TaskOpsMixin(ServiceBase):
                     drive = storage.library()
 
                     def _walk_library(cid: Any, depth: int = 0) -> list[dict[str, Any]]:
-                        if depth > 4:
+                        if depth > 6:
                             return []
                         found: list[dict[str, Any]] = []
                         for entry in drive.iterdir(cid):
@@ -702,6 +716,10 @@ class TaskOpsMixin(ServiceBase):
 
         videos = [v for v in videos if v.get("name")]
         videos.sort(key=lambda v: self._natural_sort_key(str(v.get("name") or "")))
+        if videos:
+            if len(cache) > 64:
+                cache.clear()
+            cache[cache_key] = (now_mono, [dict(v) for v in videos])
         return videos
 
     async def _route_movie_target(
@@ -741,11 +759,20 @@ class TaskOpsMixin(ServiceBase):
         *,
         overrides: dict[str, dict[str, Any]] | None = None,
         only_files: list[str] | None = None,
+        scan_only: bool = False,
+        force_refresh: bool = False,
     ) -> dict[str, Any]:
-        """扫描待拆分合集视频（已落盘暂存目录或 115 分享清单），并发解析文件名与 TMDB 电影元数据，返回给网页端预览确认。"""
+        """扫描待拆分合集视频（已落盘暂存目录或 115 分享清单），支持两段式快速清单 + 分批并发 TMDB 补全。"""
         self.pipeline.reload_config()
         ctx, mode = self._require_split_source(task_id)
-        videos = await self._staged_videos_for_split(ctx, allow_fallback_candidates=True, source_mode=mode)
+        wanted_set = {str(name).strip() for name in (only_files or []) if str(name).strip()}
+        videos = await self._staged_videos_for_split(
+            ctx,
+            allow_fallback_candidates=True,
+            source_mode=mode,
+            use_cache=bool(wanted_set) or (not force_refresh),
+            force_refresh=force_refresh,
+        )
         if not videos:
             raise ValueError(
                 "115 分享内没有可拆分的视频文件，请确认分享是否有效"
@@ -753,7 +780,6 @@ class TaskOpsMixin(ServiceBase):
                 else "暂存目录里没有可拆分的视频文件，请先点击「核验」确认文件状态"
             )
 
-        wanted_set = {str(name).strip() for name in (only_files or []) if str(name).strip()}
         if wanted_set:
             videos = [v for v in videos if str(v.get("name") or "") in wanted_set]
             if not videos:
@@ -764,10 +790,11 @@ class TaskOpsMixin(ServiceBase):
             language = str(runtime.get("tmdb.language", "zh-CN") or "zh-CN")
             timeout = float(runtime.get("tmdb.timeout", 10) or 10)
 
-        sem = asyncio.Semaphore(4)
+        sem = asyncio.Semaphore(6)
 
         async def _identify_one(video: dict[str, Any]) -> dict[str, Any]:
             fname = str(video.get("name") or "")
+            hint_name = str(video.get("hint_name") or "").strip() or None
             ov = override_map.get(fname) if isinstance(override_map.get(fname), dict) else {}
             title_ov = str(ov.get("title") or "").strip() or None
             raw_year = ov.get("year")
@@ -790,12 +817,17 @@ class TaskOpsMixin(ServiceBase):
                         title_override=title_ov,
                         year_override=year_ov,
                         tmdbid_override=tmdb_ov,
+                        hint_name=hint_name,
+                        skip_tmdb=scan_only,
                         language=language,
                         timeout=timeout,
                     )
 
-            async with sem:
-                info = await asyncio.to_thread(_run_sync)
+            if scan_only:
+                info = _run_sync()
+            else:
+                async with sem:
+                    info = await asyncio.to_thread(_run_sync)
 
             temp_parsed = ParsedResource(
                 is_media=True,
@@ -837,6 +869,7 @@ class TaskOpsMixin(ServiceBase):
         return {
             "task_id": task_id,
             "mode": mode,
+            "scan_only": scan_only,
             "total": len(results),
             "matched_count": sum(1 for r in results if r["matched"]),
             "items": list(results),
@@ -854,7 +887,12 @@ class TaskOpsMixin(ServiceBase):
         if mode == "staged" and (not isinstance(parent_manifest, dict) or parent_manifest.get("staging_cid") in (None, "")):
             raise ConflictError("该任务缺少暂存目录信息，无法拆分入库")
 
-        staged_videos = await self._staged_videos_for_split(ctx, allow_fallback_candidates=False, source_mode=mode)
+        staged_videos = await self._staged_videos_for_split(
+            ctx,
+            allow_fallback_candidates=False,
+            source_mode=mode,
+            use_cache=True,
+        )
         if not staged_videos:
             raise ValueError(
                 "115 分享内未找到可拆分的视频文件，请确认分享是否有效"

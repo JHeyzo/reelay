@@ -340,33 +340,42 @@ export function PipelineAlertStrip({
             {landing.length > 0 ? (
               <div className="space-y-1.5">
                 <div className="text-[11px] font-semibold text-muted-foreground">
-                  115 现存但 Jellyfin 未见（按 115 目录 + TMDB ID 精准核验）
+                  115 现存但 Jellyfin 未见（按 TMDB ID + 精确目录路径核验）
                 </div>
                 {landing.slice(0, 10).map((item) => (
-                  <div key={item.task_id} className="flex items-center justify-between gap-2 rounded-lg bg-secondary/60 px-2.5 py-1.5">
-                    <div className="min-w-0 truncate">
-                      <span className="font-medium text-foreground">{item.title}</span>
-                      {item.media_type === 'tv' && item.missing_episodes.length ? (
-                        <span className="ml-1.5 font-mono text-[11px] text-destructive-ink">
-                          {item.season ? `S${String(item.season).padStart(2, '0')} ` : ''}缺 {compactEpisodes(item.missing_episodes)}
-                        </span>
-                      ) : (
-                        <span className="ml-1.5 font-mono text-[11px] text-destructive-ink">未扫入</span>
-                      )}
+                  <div key={item.task_id} className="rounded-lg bg-secondary/60 px-2.5 py-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0 truncate">
+                        <span className="font-medium text-foreground">{item.title}</span>
+                        {item.reason === 'misclassified_as_movie' ? (
+                          <span className="ml-1.5 rounded bg-warn/15 px-1.5 py-0.5 text-[10px] font-medium text-warn-ink">
+                            误扫为电影/散装视频
+                          </span>
+                        ) : item.media_type === 'tv' && item.missing_episodes.length ? (
+                          <span className="ml-1.5 font-mono text-[11px] text-destructive-ink">
+                            {item.season ? `S${String(item.season).padStart(2, '0')} ` : ''}缺 {compactEpisodes(item.missing_episodes)}
+                          </span>
+                        ) : (
+                          <span className="ml-1.5 font-mono text-[11px] text-destructive-ink">未扫入</span>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span className="font-mono text-[11px] text-faint">已过 {formatMins(item.elapsed_min)}</span>
+                        <button
+                          type="button"
+                          title="忽略此条落地提醒"
+                          aria-label={`忽略 ${item.title}`}
+                          disabled={dismissingKey === item.task_id}
+                          onClick={() => void dismissOne(item)}
+                          className="press grid size-5 place-items-center rounded text-faint hover:bg-accent hover:text-foreground"
+                        >
+                          {dismissingKey === item.task_id ? <Loader2 className="size-3 animate-spin" /> : <X className="size-3" />}
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <span className="font-mono text-[11px] text-faint">已过 {formatMins(item.elapsed_min)}</span>
-                      <button
-                        type="button"
-                        title="忽略此条落地提醒"
-                        aria-label={`忽略 ${item.title}`}
-                        disabled={dismissingKey === item.task_id}
-                        onClick={() => void dismissOne(item)}
-                        className="press grid size-5 place-items-center rounded text-faint hover:bg-accent hover:text-foreground"
-                      >
-                        {dismissingKey === item.task_id ? <Loader2 className="size-3 animate-spin" /> : <X className="size-3" />}
-                      </button>
-                    </div>
+                    {item.reason_detail ? (
+                      <div className="mt-0.5 text-[11px] text-muted-foreground">{item.reason_detail}</div>
+                    ) : null}
                   </div>
                 ))}
               </div>

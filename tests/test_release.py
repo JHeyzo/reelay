@@ -180,5 +180,62 @@ class TestVersionsAndAdvice(ServiceCase):
         self.assertEqual(await self.service.phrase_advice(["x"]), {})
 
 
+class TestAvoidDolbyVision(unittest.TestCase):
+    def test_avoid_dv_prefers_playable_hdr_and_sdr_over_pure_dv(self):
+        from reelay.core import backfill, release
+
+        release.validate_preferences({"hdr": "avoid_dv"})
+        dv_only = {"resolution": "2160p", "release": release.from_text("心诉[杜比视界版本].2160p.WEB-DL.H265.DV-DeePTV"), "size": 3_000_000_000}
+        hdr10 = {"resolution": "2160p", "release": release.from_text("心诉.2160p.WEB-DL.H265.HDR-DeePTV"), "size": 2_000_000_000}
+        hdr_dv = {"resolution": "2160p", "release": release.from_text("心诉.2160p.WEB-DL.H265.HDR.DV-MiniTV"), "size": 2_000_000_000}
+        sdr1080 = {"resolution": "1080p", "release": release.from_text("心诉.1080p.WEB-DL.H264"), "size": 1_000_000_000}
+
+        self.assertTrue(release.is_pure_dolby_vision(dv_only["release"]))
+        self.assertFalse(release.is_pure_dolby_vision(hdr10["release"]))
+        self.assertFalse(release.is_pure_dolby_vision(hdr_dv["release"]))
+        self.assertFalse(release.is_pure_dolby_vision(sdr1080["release"]))
+
+        prefs = {"hdr": "avoid_dv"}
+        self.assertEqual(release.compare(hdr10, dv_only, prefs), 1)
+        self.assertEqual(release.compare(hdr_dv, dv_only, prefs), 1)
+        self.assertEqual(release.compare(sdr1080, dv_only, prefs), 1)
+        self.assertEqual(release.compare(hdr10, dv_only, prefs, strict=True), 1)
+        self.assertEqual(release.compare(dv_only, hdr10, prefs, strict=True), -1)
+
+        picked = backfill.select_backfill_candidates(
+            [22],
+            [{
+                "source": "btbtla",
+                "id": "1001",
+                "items": [
+                    {
+                        "item_id": "dv1",
+                        "name": "心诉[杜比视界版本][第22集].2160p.WEB-DL.H265.DV-DeePTV",
+                        "resolution": "2160p",
+                        "season": 1,
+                        "episode": 22,
+                        "episodes": [22],
+                        "size": "2.68GB",
+                        "has_magnet": True,
+                    },
+                    {
+                        "item_id": "hdr1",
+                        "name": "心诉[第22集].2160p.WEB-DL.H265.HDR-DeePTV",
+                        "resolution": "2160p",
+                        "season": 1,
+                        "episode": 22,
+                        "episodes": [22],
+                        "size": "1.65GB",
+                        "has_magnet": True,
+                    },
+                ],
+            }],
+            season=1,
+            prefs=prefs,
+        )
+        self.assertEqual(len(picked), 1)
+        self.assertEqual(picked[0]["item_id"], "hdr1")
+
+
 if __name__ == "__main__":
     unittest.main()

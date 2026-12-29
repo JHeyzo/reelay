@@ -387,6 +387,36 @@ class TestMagnetCloudDownload(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(item["share"]["kind"], "magnet")
         self.assertEqual(item["preview"], "Example.Show.2026.S01E05.2160p.WEB-DL.H265.mkv")
 
+    async def test_magnet_pack_auto_skips_already_owned_episodes_and_cleans_staging(self):
+        # 1. 先真实入库心诉 S01E21-E23（写入真实 dedup 表与 115 目录）
+        first_hash = "1" * 40
+        self.cloud.magnet_payloads[first_hash] = [
+            ("Sentencing.S01E21.2160p.mkv", 1000, "Sentencing.First"),
+            ("Sentencing.S01E22.2160p.mkv", 1000, "Sentencing.First"),
+            ("Sentencing.S01E23.2160p.mkv", 1000, "Sentencing.First"),
+        ]
+        first_links = parse_magnet(f"magnet:?xt=urn:btih:{first_hash}&dn=Sentencing.S01E21-E23.2160p", [])
+        first_done = await self.execute(self.task(title="心诉", media_type="tv", season=1, episodes=[21, 22, 23], links=first_links))
+        self.assertEqual(first_done.state, TaskState.DONE)
+
+        # 2. 缺 E24 时提交 21-24 多集包：应自动跳过已入库的 E21-E23、仅整理 E24，并自动清理暂存目录
+        self.cloud.magnet_payloads[HEX_HASH_2] = [
+            ("Sentencing.S01E21.2160p.mkv", 1000, "Sentencing.Pack"),
+            ("Sentencing.S01E22.2160p.mkv", 1000, "Sentencing.Pack"),
+            ("Sentencing.S01E23.2160p.mkv", 1000, "Sentencing.Pack"),
+            ("Sentencing.S01E24.2160p.mkv", 1000, "Sentencing.Pack"),
+        ]
+        pack_links = parse_magnet(f"magnet:?xt=urn:btih:{HEX_HASH_2}&dn=Sentencing.S01E21-E24.2160p", [])
+        ctx = self.task(title="心诉", media_type="tv", season=1, episodes=[21, 22, 23, 24], links=pack_links)
+        done = await self.execute(ctx)
+        self.assertEqual(done.state, TaskState.DONE)
+        manifest = done.ns("storage")["manifest"]
+        self.assertEqual(manifest["episodes"], [24])
+        self.assertEqual(manifest["pairs"], [[1, 24]])
+        self.assertEqual(len(manifest.get("skipped_duplicate_ids") or []), 3)
+        # Organizer 已将 E24 移入媒体库，且识别到暂存目录里只剩跳过的 E21-E23，自动清理了暂存目录
+        self.assertNotIn(manifest["staging_cid"], self.cloud.items)
+
 
 if __name__ == "__main__":
     unittest.main()

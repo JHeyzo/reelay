@@ -290,35 +290,61 @@ class _TransferMixin(_DeliveryMixin):
         ns = ctx.ns("storage")
         auto_recheck = ns.pop("auto_recheck_run", False)  # 这一轮是 Worker 的后台自动复查
         sending = ns["phase"] == "ready"
+        provider_name = runtime.storage_name(ctx, self.task_config(ctx))
+        is_magnet_manifest = (ns.get("manifest") or {}).get("cloud_kind") == "magnet"
+        injected_magnet_dedup = False
+        if is_magnet_manifest and ctx.parsed and ctx.parsed.title and not ns.get("selection_hints"):
+            try:
+                ext_view = self.external_library_view(ctx) if self._episodic(ctx) else None
+                work = (ns.get("identity") or {}).get("work") or works.of(ctx.parsed, ctx.meta.get("tmdb"))
+                stored_eps = self._stored_episode_pairs(
+                    ctx, work, ctx.save_dir_cid, provider_name,
+                    ext_series=ext_view["series"] if ext_view is not None else None,
+                )
+                if stored_eps:
+                    ns["stored_episodes"] = stored_eps
+                    injected_magnet_dedup = True
+                    baselines = self._episode_upgrade_baselines(
+                        ctx, work, provider_name=provider_name, cid=ctx.save_dir_cid, ext_view=ext_view,
+                    )
+                    if baselines:
+                        ns["upgrade_check"] = baselines
+            except Exception as exc:  # noqa: BLE001 - 去重基线获取失败不阻断磁力核验
+                log.debug("磁力核验准备已入库集基线失败（已忽略）：%s", exc)
         try:
-            if sending:
-                ns["phase"] = "receiving"
-                self.store.save_task(ctx)  # 必须在远端写请求之前提交
-                try:
+            try:
+                if sending:
+                    ns["phase"] = "receiving"
+                    self.store.save_task(ctx)  # 必须在远端写请求之前提交
+                    try:
+                        with self.scope(ctx):
+                            receipt = await storage.save(ctx)
+                    except StorageBusy:
+                        ns["phase"] = "ready"  # 只有 save() 自己抛 StorageBusy 才表示转存请求没有发出，回到发送前
+                        raise
+                    except TransferRejected:
+                        raise
+                    except Exception as error:
+                        ctx.log(f"转存请求没有确认结果（{type(error).__name__}），改为只读核验，不重发")
+                        if isinstance(error, TransferUncertain) and error.response:
+                            ctx.log(f"网盘对这次转存请求的回应：{error.response}")
+                        with self.scope(ctx):
+                            receipt = await storage.reconcile(ctx)
+                elif ns["phase"] == "receiving" and ns.get("accept_partial") and hasattr(storage, "reconcile_partial"):
                     with self.scope(ctx):
-                        receipt = await storage.save(ctx)
-                except StorageBusy:
-                    ns["phase"] = "ready"  # 只有 save() 自己抛 StorageBusy 才表示转存请求没有发出，回到发送前
-                    raise
-                except TransferRejected:
-                    raise
-                except Exception as error:
-                    ctx.log(f"转存请求没有确认结果（{type(error).__name__}），改为只读核验，不重发")
-                    if isinstance(error, TransferUncertain) and error.response:
-                        ctx.log(f"网盘对这次转存请求的回应：{error.response}")
+                        receipt = await storage.reconcile_partial(ctx)
+                    self._accept_partial(ctx, receipt)
+                elif ns["phase"] == "receiving":
                     with self.scope(ctx):
                         receipt = await storage.reconcile(ctx)
-            elif ns["phase"] == "receiving" and ns.get("accept_partial") and hasattr(storage, "reconcile_partial"):
-                with self.scope(ctx):
-                    receipt = await storage.reconcile_partial(ctx)
-                self._accept_partial(ctx, receipt)
-            elif ns["phase"] == "receiving":
-                with self.scope(ctx):
-                    receipt = await storage.reconcile(ctx)
-            else:
-                raise TransferUncertain("转存检查点状态异常，需人工核验")
-            if receipt.get("storage_verified") is not True or not receipt.get("landed"):
-                raise TransferUncertain("转存回执未确认全部文件落地")
+                else:
+                    raise TransferUncertain("转存检查点状态异常，需人工核验")
+                if receipt.get("storage_verified") is not True or not receipt.get("landed"):
+                    raise TransferUncertain("转存回执未确认全部文件落地")
+            finally:
+                if injected_magnet_dedup:
+                    ns.pop("stored_episodes", None)
+                    ns.pop("upgrade_check", None)
         except StorageBusy:
             # 转存已经发出（或是恢复后的核验），只是核验被挡下：保持 receiving，到点只核验，绝不重发
             raise

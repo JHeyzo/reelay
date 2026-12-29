@@ -440,9 +440,17 @@ class Organizer(_MediaLibrary):
         return True
 
     @staticmethod
-    def _stage_has_video(drive, stage_id: int | str, *, max_depth: int = 5, max_entries: int = 200) -> bool:
-        """递归检查暂存目录内是否仍残留视频文件；层级过深或条目过多时保守返回 True，绝不误删正片。"""
+    def _stage_has_video(
+        drive,
+        stage_id: int | str,
+        *,
+        max_depth: int = 5,
+        max_entries: int = 200,
+        ignored_video_ids: set[str] | None = None,
+    ) -> bool:
+        """递归检查暂存目录内是否仍残留未处理的视频文件；层级过深或条目过多时保守返回 True，绝不误删正片。"""
         seen = 0
+        ignored = ignored_video_ids or set()
 
         def walk(cid: int | str, depth: int) -> bool:
             nonlocal seen
@@ -456,15 +464,16 @@ class Organizer(_MediaLibrary):
                     if walk(entry["id"], depth + 1):
                         return True
                 elif is_video(str(entry.get("name") or "")):
-                    return True
+                    if str(entry.get("id") or "") not in ignored:
+                        return True
             return False
 
         return walk(stage_id, 0)
 
     def _cleanup(self, ctx: PipelineContext, drive) -> None:
         """整理成功后清理 .reelay-<task> 暂存目录：
-        - 目录为空，或仅剩磁力自带的空子目录 / .nfo / .txt / .jpg 等非视频杂项时，整目录移入回收站；
-        - 仍残留视频文件时保守保留，绝不误删未整理的正片；
+        - 目录为空，或仅剩磁力自带的非视频杂项 / 已明确跳过整理的多余重复集（skipped_duplicate_ids）时，整目录移入回收站；
+        - 仍残留其他未整理视频文件时保守保留，绝不误删正片；
         - 若统一暂存父目录 .reelay-tmp 随之变空，一并清理，保持媒体库根目录整洁。
         """
         manifest = ctx.ns("storage").get("manifest") or {}
@@ -472,9 +481,10 @@ class Organizer(_MediaLibrary):
         if stage is None or stage == "":
             return
         stage_id = _drive_id(stage)
+        skipped_dup_ids = {str(x) for x in (manifest.get("skipped_duplicate_ids") or []) if x is not None}
         try:
             top = drive.iterdir(stage_id)
-            if top and self._stage_has_video(drive, stage_id):
+            if top and self._stage_has_video(drive, stage_id, ignored_video_ids=skipped_dup_ids):
                 log.info("暂存目录仍含视频文件，保留：%s", stage_id)
                 return
             drive.delete([stage_id])

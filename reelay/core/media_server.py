@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -809,6 +810,62 @@ def _check_missing_against_storage_sync(
     return kept, absent_task_ids
 
 
+_SEASON_SEG_RE = re.compile(r"^(?:season\s*\d+|s\d{1,2}|specials|第\s*\d+\s*季)$", re.I)
+
+
+def _path_segments(path: str) -> list[str]:
+    return [seg.strip() for seg in re.split(r"[\\/]+", str(path or "").strip()) if seg.strip()]
+
+
+def _work_folder_from_dir(rel_or_abs_dir: str) -> str:
+    """从整理目标目录或 115 路径中提取作品级目录名（自动剥离末尾 Season XX / Specials）。"""
+    segs = _path_segments(rel_or_abs_dir)
+    while segs and _SEASON_SEG_RE.match(segs[-1]):
+        segs.pop()
+    return segs[-1] if segs else ""
+
+
+def _candidate_work_folders(ctx: Any, pan_dirs: list[str]) -> set[str]:
+    """收集任务对应的精确作品目录名（小写），用于 Jellyfin Path 精确兜底匹配与误扫诊断。"""
+    folders: set[str] = set()
+    plan = (ctx.meta.get("organize") or {}).get("plan") or []
+    if isinstance(plan, list):
+        for item in plan:
+            if not isinstance(item, dict):
+                continue
+            folder = _work_folder_from_dir(str(item.get("target_dir") or ""))
+            if len(folder) >= 2:
+                folders.add(folder.lower())
+    for pdir in pan_dirs or []:
+        folder = _work_folder_from_dir(str(pdir or ""))
+        if len(folder) >= 2:
+            folders.add(folder.lower())
+    return folders
+
+
+def _item_folder_keys(item: dict[str, Any], *, is_series: bool) -> set[str]:
+    """从 Jellyfin 条目的 Path 中提取可供精确比对的目录名（小写）。"""
+    segs = _path_segments(str(item.get("Path") or ""))
+    if not segs:
+        return set()
+    keys: set[str] = set()
+    if is_series:
+        # Series 的 Path 通常直接指向作品目录（如 /data/strm/动漫/西游记 (1999) [tmdbid=123]）
+        last = segs[-1]
+        if _SEASON_SEG_RE.match(last) and len(segs) >= 2:
+            keys.add(segs[-2].lower())
+        else:
+            keys.add(last.lower())
+        return keys
+    # Movie / Video 的 Path 通常是文件路径（如 .../西游记 (1999)/Season 01/西游记 - S01E52.strm）
+    dir_segs = segs[:-1] if "." in segs[-1] else segs
+    while dir_segs and _SEASON_SEG_RE.match(dir_segs[-1]):
+        dir_segs.pop()
+    if dir_segs:
+        keys.add(dir_segs[-1].lower())
+    return keys
+
+
 def _aggregate_missing_alerts(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """按 (tmdbid, media_type, season) 聚合告警，同剧同季多集缺口合并为一条，避免刷屏。"""
     grouped: dict[tuple[int, str, int | None], dict[str, Any]] = {}
@@ -822,6 +879,8 @@ def _aggregate_missing_alerts(items: list[dict[str, Any]]) -> list[dict[str, Any
         unique_eps = [ep for _, ep in unique_pairs] if unique_pairs else sorted(
             set([*(cur["missing_episodes"] if cur else []), *(item.get("missing_episodes") or [])])
         )
+        reason = item.get("reason") or (cur.get("reason") if cur else None)
+        reason_detail = item.get("reason_detail") or (cur.get("reason_detail") if cur else None)
         if cur is None:
             grouped[key] = {
                 "task_id": item["task_id"],
@@ -835,6 +894,8 @@ def _aggregate_missing_alerts(items: list[dict[str, Any]]) -> list[dict[str, Any
                 "pan_dirs": pan_dirs,
                 "saved_at": item["saved_at"],
                 "elapsed_min": item["elapsed_min"],
+                **({"reason": reason} if reason else {}),
+                **({"reason_detail": reason_detail} if reason_detail else {}),
             }
         else:
             cur["task_ids"] = task_ids
@@ -843,6 +904,10 @@ def _aggregate_missing_alerts(items: list[dict[str, Any]]) -> list[dict[str, Any
             cur["missing_pairs"] = [list(p) for p in unique_pairs]
             cur["saved_at"] = min(cur["saved_at"], item["saved_at"])
             cur["elapsed_min"] = max(cur["elapsed_min"], item["elapsed_min"])
+            if reason == "misclassified_as_movie" or (reason and not cur.get("reason")):
+                cur["reason"] = reason
+                if reason_detail:
+                    cur["reason_detail"] = reason_detail
     out = list(grouped.values())
     out.sort(key=lambda x: -x["elapsed_min"])
     return out
@@ -856,11 +921,12 @@ async def verify_landing_with_store(
     now: float | None = None,
     drive_resolver: Any = None,
 ) -> dict[str, Any]:
-    """按 tmdbid + 季集号精准核验近期 115 已入库任务是否已出现在 Jellyfin / Emby 中。
+    """按 tmdbid + 精确作品目录路径 + 季集号核验近期 115 已入库任务是否已出现在 Jellyfin / Emby 中。
 
     核验原则：
-    - 严格只按 ProviderIds.Tmdb 匹配，绝不做标题模糊匹配；未绑定 tmdbid 的任务自动跳过；
-    - 先查 Jellyfin（零 115 请求），命中即标为已核验；
+    - 优先按 ProviderIds.Tmdb 精准匹配；未命中时按 115 整理目录名精确比对 Jellyfin Path（防刮削 ID 偏差误报，
+      绝不做标题模糊匹配）；
+    - 若剧集在 Series 中未见、但在 Movie/Video 中按作品目录路径命中，精准标注为「误扫为电影/散装视频」便于定位媒体库配置问题；
     - 仅对 Jellyfin 未见的候选项，若提供了 ``drive_resolver``，再核对 115 目标目录当前实际文件：
       只有「115 里实际仍在 + Jellyfin 里未见」才报缺；115 里已删除/移走的旧文件自动消警；
     - 同一部剧同一季的多条任务告警自动聚合成一条，并附带精确 115 目录供一键精准刷新使用。
@@ -903,6 +969,7 @@ async def verify_landing_with_store(
                 continue
             pairs = sorted(set(ctx.episode_pairs()))
             is_tv = bool(pairs) or p.media_type in ("tv", "anime")
+            pan_dirs = downstream.extract_pan_dirs(store, ctx)
             candidates.append({
                 "ctx": ctx,
                 "task_id": tid,
@@ -910,7 +977,8 @@ async def verify_landing_with_store(
                 "tmdbid": str(int(tmdb_id)),
                 "media_type": "tv" if is_tv else "movie",
                 "pairs": pairs,
-                "pan_dirs": downstream.extract_pan_dirs(store, ctx),
+                "pan_dirs": pan_dirs,
+                "work_folders": _candidate_work_folders(ctx, pan_dirs),
                 "saved_at": saved_at,
                 "elapsed_min": max(1, int((now_ts - saved_at) // 60)),
             })
@@ -938,32 +1006,43 @@ async def verify_landing_with_store(
         need_movie = any(c["media_type"] == "movie" for c in candidates)
 
         series_by_tmdb: dict[str, list[str]] = {}
+        series_by_folder: dict[str, list[str]] = {}
         if need_tv:
             series_payload = await _get_json(
                 f"{base_url}/Users/{user_id}/Items",
                 api_key=token,
                 server_type=server_type,
-                params={"IncludeItemTypes": "Series", "Recursive": "true", "Fields": "ProviderIds"},
+                params={"IncludeItemTypes": "Series", "Recursive": "true", "Fields": "ProviderIds,Path"},
                 proxy_url=via,
             )
             for item in (series_payload or {}).get("Items") or []:
+                sid = str(item.get("Id") or "").strip()
+                if not sid:
+                    continue
                 tmdb_key = _provider_tmdb_id(item)
-                if tmdb_key and item.get("Id"):
-                    series_by_tmdb.setdefault(tmdb_key, []).append(str(item["Id"]))
+                if tmdb_key:
+                    series_by_tmdb.setdefault(tmdb_key, []).append(sid)
+                for fkey in _item_folder_keys(item, is_series=True):
+                    if sid not in series_by_folder.setdefault(fkey, []):
+                        series_by_folder[fkey].append(sid)
 
         movie_tmdbs: set[str] = set()
+        movie_folders: set[str] = set()
+        movies_loaded = False
         if need_movie:
             movie_payload = await _get_json(
                 f"{base_url}/Users/{user_id}/Items",
                 api_key=token,
                 server_type=server_type,
-                params={"IncludeItemTypes": "Movie", "Recursive": "true", "Fields": "ProviderIds"},
+                params={"IncludeItemTypes": "Movie", "Recursive": "true", "Fields": "ProviderIds,Path"},
                 proxy_url=via,
             )
+            movies_loaded = True
             for item in (movie_payload or {}).get("Items") or []:
                 tmdb_key = _provider_tmdb_id(item)
                 if tmdb_key:
                     movie_tmdbs.add(tmdb_key)
+                movie_folders.update(_item_folder_keys(item, is_series=False))
 
         episodes_cache: dict[str, list[dict[str, Any]]] = {}
         raw_missing: list[dict[str, Any]] = []
@@ -971,7 +1050,8 @@ async def verify_landing_with_store(
 
         for cand in candidates:
             if cand["media_type"] == "movie":
-                if cand["tmdbid"] in movie_tmdbs:
+                folder_hit = bool(cand["work_folders"] and (cand["work_folders"] & movie_folders))
+                if cand["tmdbid"] in movie_tmdbs or folder_hit:
                     verified_ids.append(cand["task_id"])
                     verified_set.add(cand["task_id"])
                     newly_verified += 1
@@ -987,12 +1067,20 @@ async def verify_landing_with_store(
                         "missing_episodes": [],
                         "missing_pairs": [],
                         "pan_dirs": cand["pan_dirs"],
+                        "work_folders": cand["work_folders"],
                         "saved_at": cand["saved_at"],
                         "elapsed_min": cand["elapsed_min"],
+                        "reason": "not_found",
                     })
                 continue
 
-            sids = series_by_tmdb.get(cand["tmdbid"]) or []
+            sids = list(series_by_tmdb.get(cand["tmdbid"]) or [])
+            if not sids and cand["work_folders"]:
+                for fkey in cand["work_folders"]:
+                    for sid in series_by_folder.get(fkey) or []:
+                        if sid not in sids:
+                            sids.append(sid)
+
             if not sids:
                 seasons = sorted({s for s, _ in cand["pairs"]})
                 raw_missing.append({
@@ -1006,8 +1094,10 @@ async def verify_landing_with_store(
                     "missing_episodes": [ep for _, ep in cand["pairs"]],
                     "missing_pairs": [list(p) for p in cand["pairs"]],
                     "pan_dirs": cand["pan_dirs"],
+                    "work_folders": cand["work_folders"],
                     "saved_at": cand["saved_at"],
                     "elapsed_min": cand["elapsed_min"],
+                    "reason": "not_found",
                 })
                 continue
 
@@ -1051,9 +1141,36 @@ async def verify_landing_with_store(
                     "missing_episodes": [ep for _, ep in unseen_pairs],
                     "missing_pairs": [list(p) for p in unseen_pairs],
                     "pan_dirs": cand["pan_dirs"],
+                    "work_folders": cand["work_folders"],
                     "saved_at": cand["saved_at"],
                     "elapsed_min": cand["elapsed_min"],
+                    "reason": "missing_episodes",
                 })
+
+        # 针对 Series 里完全未见的剧集，探测是否被 Jellyfin 误扫成了 Movie/Video（如剧集放进电影库或二级分类层级过深）
+        unmatched_tv = [
+            item for item in raw_missing
+            if item["media_type"] == "tv" and item.get("reason") == "not_found" and item.get("work_folders")
+        ]
+        if unmatched_tv:
+            video_folders = set(movie_folders)
+            try:
+                probe_types = "Video" if movies_loaded else "Movie,Video"
+                extra_payload = await _get_json(
+                    f"{base_url}/Users/{user_id}/Items",
+                    api_key=token,
+                    server_type=server_type,
+                    params={"IncludeItemTypes": probe_types, "Recursive": "true", "Fields": "Path"},
+                    proxy_url=via,
+                )
+                for item in (extra_payload or {}).get("Items") or []:
+                    video_folders.update(_item_folder_keys(item, is_series=False))
+            except Exception as exc:  # noqa: BLE001 - 诊断探测失败不影响主核验结果
+                log.debug("落地核验：探测误扫为电影/视频条目失败（已忽略）：%s", exc)
+            for item in unmatched_tv:
+                if item["work_folders"] & video_folders:
+                    item["reason"] = "misclassified_as_movie"
+                    item["reason_detail"] = "Jellyfin 误扫为电影/散装视频，请检查媒体库类型或目录层级"
 
         absent_ids: list[str] = []
         if raw_missing and drive_resolver is not None:

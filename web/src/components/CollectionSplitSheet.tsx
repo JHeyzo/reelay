@@ -30,13 +30,20 @@ interface EditableSplitRow extends ISplitPreviewItem {
   rematching?: boolean;
 }
 
-function toRow(item: ISplitPreviewItem, prevSelected?: boolean): EditableSplitRow {
+const TMDB_BATCH_SIZE = 8;
+
+function toRow(
+  item: ISplitPreviewItem,
+  prevSelected?: boolean,
+  opts?: { keepCollapsed?: boolean },
+): EditableSplitRow {
+  const keepCollapsed = Boolean(opts?.keepCollapsed);
   return {
     ...item,
     selected: prevSelected ?? item.selected,
     draftTitle: item.title || item.guessed_title || '',
     draftYear: item.year ? String(item.year) : (item.guessed_year ? String(item.guessed_year) : ''),
-    editing: !item.matched && !item.is_extra,
+    editing: keepCollapsed ? false : (!item.matched && !item.is_extra),
     rematching: false,
   };
 }
@@ -62,6 +69,7 @@ export function CollectionSplitSheet({
   const [submitError, setSubmitError] = useState('');
   const [loadedTaskKey, setLoadedTaskKey] = useState<string | null>(null);
   const [reloadSeq, setReloadSeq] = useState(0);
+  const [enrichProgress, setEnrichProgress] = useState<{ done: number; total: number } | null>(null);
 
   const reloadPreview = () => {
     setReloadSeq((n) => n + 1);
@@ -71,21 +79,72 @@ export function CollectionSplitSheet({
     if (!open || !taskId) return;
     let cancelled = false;
     const key = `${taskId}:${reloadSeq}`;
-    taskApi.splitPreview(taskId)
-      .then((res) => {
+
+    const runTwoStage = async () => {
+      setEnrichProgress(null);
+      try {
+        // 第一阶段：只扫 115 视频清单 + 本地极速解析（免等全部 TMDB 请求，彻底防 60 秒超时）
+        const scanRes = await taskApi.splitPreview(taskId, {
+          scan_only: true,
+          force_refresh: reloadSeq > 0,
+        });
         if (cancelled) return;
         setLoadError('');
         setSubmitError('');
-        setSplitMode(res.mode ?? (isShare ? 'share' : 'staged'));
-        setRows((res.items ?? []).map((item) => toRow(item)));
+        setSplitMode(scanRes.mode ?? (isShare ? 'share' : 'staged'));
+        const scanned = scanRes.items ?? [];
+        const needTmdbNames = scanned.filter((it) => !it.is_extra).map((it) => it.file_name);
+        setRows(scanned.map((item) => toRow(item, undefined, { keepCollapsed: needTmdbNames.length > 0 })));
         setLoadedTaskKey(key);
-      })
-      .catch((err) => {
+
+        if (needTmdbNames.length === 0) return;
+
+        // 第二阶段：每批 8 部渐进式补全 TMDB，每批完成立即合并渲染，单批异常不阻断其余批次
+        setEnrichProgress({ done: 0, total: needTmdbNames.length });
+        let finished = 0;
+        for (let i = 0; i < needTmdbNames.length; i += TMDB_BATCH_SIZE) {
+          if (cancelled) return;
+          const batch = needTmdbNames.slice(i, i + TMDB_BATCH_SIZE);
+          const batchSet = new Set(batch);
+          setRows((prev) => prev.map((r) => (batchSet.has(r.file_name) ? { ...r, rematching: true } : r)));
+          try {
+            const batchRes = await taskApi.splitPreview(taskId, { only_files: batch });
+            if (cancelled) return;
+            const byName = new Map((batchRes.items ?? []).map((it) => [it.file_name, it]));
+            setRows((prev) =>
+              prev.map((r) => {
+                const updated = byName.get(r.file_name);
+                if (!updated) return batchSet.has(r.file_name) ? { ...r, rematching: false } : r;
+                // 若用户在识别期间已经手改过片名，保留其草稿不被覆盖
+                const userEdited = r.draftTitle.trim() !== (r.title || r.guessed_title || '').trim();
+                const merged = toRow(updated, r.selected);
+                return {
+                  ...merged,
+                  draftTitle: userEdited ? r.draftTitle : merged.draftTitle,
+                  draftYear: userEdited ? r.draftYear : merged.draftYear,
+                  editing: userEdited ? r.editing : (!updated.matched && !updated.is_extra),
+                  rematching: false,
+                };
+              }),
+            );
+          } catch {
+            if (cancelled) return;
+            setRows((prev) => prev.map((r) => (batchSet.has(r.file_name) ? { ...r, rematching: false } : r)));
+          }
+          finished = Math.min(needTmdbNames.length, i + batch.length);
+          if (!cancelled) setEnrichProgress({ done: finished, total: needTmdbNames.length });
+        }
+        if (!cancelled) setEnrichProgress(null);
+      } catch (err) {
         if (cancelled) return;
         setLoadError(errorMessage(err, isShare ? '读取 115 分享视频清单并识别合集失败' : '扫描暂存目录并识别合集失败'));
         setRows([]);
+        setEnrichProgress(null);
         setLoadedTaskKey(key);
-      });
+      }
+    };
+
+    void runTwoStage();
     return () => { cancelled = true; };
   }, [open, taskId, reloadSeq, isShare]);
 
@@ -182,7 +241,11 @@ export function CollectionSplitSheet({
         };
       });
       const res = await taskApi.splitCollection(taskId, payload);
-      toast.success(`已拆分为 ${res.created_count} 部独立电影，后台正在零重下原地整理入库`);
+      toast.success(
+        (splitMode === 'share' || isShare)
+          ? `已拆分为 ${res.created_count} 部独立电影，后台正在按勾选文件独立转存入库`
+          : `已拆分为 ${res.created_count} 部独立电影，后台正在零重下原地整理入库`,
+      );
       void refreshDashboard();
       onCompleted?.();
       onClose();
@@ -241,8 +304,8 @@ export function CollectionSplitSheet({
               <Loader2 className="size-4 shrink-0 animate-spin text-primary-ink" />
               <span>
                 {(splitMode === 'share' || isShare)
-                  ? '正在读取 115 分享视频清单并批量匹配 TMDB 规范片名…'
-                  : '正在扫描 115 暂存目录视频文件并批量匹配 TMDB 规范片名…'}
+                  ? '正在读取 115 分享视频清单（大包将自动分批识别，无需长时间等待）…'
+                  : '正在扫描 115 暂存目录视频清单（大包将自动分批识别）…'}
               </span>
             </div>
             {[0, 1, 2, 3].map((idx) => (
@@ -268,35 +331,54 @@ export function CollectionSplitSheet({
           </div>
         ) : (
           <>
-            {/* 顶部状态栏：匹配统计 + 全选 + 重扫 */}
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-card/70 px-3.5 py-2.5">
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-medium text-foreground">共 {rows.length} 个视频</span>
-                <span className="text-muted-foreground">·</span>
-                <span className={cn(
-                  'font-medium',
-                  matchedCount === rows.filter((r) => !r.is_extra).length ? 'text-ok-ink' : 'text-warn-ink',
-                )}>
-                  TMDB 已匹配 {matchedCount} 部
-                </span>
-                <span className="text-muted-foreground">·</span>
-                <span className="text-primary-ink font-medium">已选 {selectedRows.length} 部</span>
+            {/* 顶部状态栏：匹配统计 + 渐进进度 + 全选 + 重扫 */}
+            <div className="space-y-2 rounded-xl border border-border/80 bg-card/70 px-3.5 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-medium text-foreground">共 {rows.length} 个视频</span>
+                  <span className="text-muted-foreground">·</span>
+                  <span className={cn(
+                    'font-medium',
+                    matchedCount === rows.filter((r) => !r.is_extra).length ? 'text-ok-ink' : 'text-warn-ink',
+                  )}>
+                    TMDB 已匹配 {matchedCount} 部
+                  </span>
+                  <span className="text-muted-foreground">·</span>
+                  <span className="text-primary-ink font-medium">已选 {selectedRows.length} 部</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={toggleAll}>
+                    {allMainSelected ? '取消全选' : '全选正片'}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2 text-xs"
+                    disabled={loading || Boolean(enrichProgress)}
+                    onClick={reloadPreview}
+                  >
+                    <RefreshCw className="size-3" />
+                    重新识别
+                  </Button>
+                </div>
               </div>
-              <div className="flex items-center gap-1.5">
-                <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={toggleAll}>
-                  {allMainSelected ? '取消全选' : '全选正片'}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-7 px-2 text-xs"
-                  disabled={loading}
-                  onClick={reloadPreview}
-                >
-                  <RefreshCw className="size-3" />
-                  重新识别
-                </Button>
-              </div>
+              {enrichProgress ? (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Loader2 className="size-3 animate-spin text-primary-ink" />
+                      正在分批匹配 TMDB 规范片名与海报（可边看边勾选）…
+                    </span>
+                    <span className="font-mono text-foreground">{enrichProgress.done} / {enrichProgress.total}</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                    <div
+                      className="h-full rounded-full bg-primary transition-all duration-300"
+                      style={{ width: `${Math.round((enrichProgress.done / Math.max(1, enrichProgress.total)) * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              ) : null}
             </div>
 
             {missingTitleCount > 0 ? (

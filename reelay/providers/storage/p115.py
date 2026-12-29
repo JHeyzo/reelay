@@ -32,7 +32,7 @@ from ...core.contracts import (
     TransferUncertain,
 )
 from ...core.io import cancelled, run_blocking, wait_cancel
-from ...core.media import is_subtitle, is_video, match_subtitles_to_videos
+from ...core.media import is_subtitle, is_video, match_subtitles_to_videos, pairs_text, summarize_pairs
 from ...core.registry import register
 from .cloud import CLOUD_DONE, CLOUD_EXISTS, cloud_drop, cloud_results, cloud_tasks
 from .drive import (
@@ -53,6 +53,7 @@ from .selection import (
     describe_share,
     ed2k_listing,
     file_record,
+    file_resolution_rank,
     magnet_listing,
     share_root_facts,
     verified_files,
@@ -110,6 +111,45 @@ def _remember_refusal(manifest: dict, reason: str, *, busy: bool = False) -> Non
 def _forget_refusal(manifest: dict) -> None:
     for key in _REFUSAL_KEYS:
         manifest.pop(key, None)
+
+
+# 蓝光原盘辅助目录（不含正片视频，扫描大包时直接跳过，避免消耗 115 列表配额）
+_BDMV_SKIP_DIRS = frozenset({'certificate', 'playlist', 'clipinf', 'auxdata', 'backup', 'jar', 'meta'})
+
+
+def _collect_bdmv_main(
+    iterdir_fn,
+    bdmv_cid: Any,
+    *,
+    hint_name: str,
+    out_videos: list[dict],
+) -> None:
+    """蓝光原盘 BDMV 目录折叠：仅读取 STREAM 下体积最大的主正片 .m2ts，并附带父目录片名提示，避免几十个碎片文件淹没识别。"""
+    try:
+        children = list(iterdir_fn(bdmv_cid))
+    except Exception:  # noqa: BLE001 - 单支 BDMV 读取异常不中断整包扫描
+        return
+    stream_dir = next(
+        (c for c in children if (c.get('is_directory') or c.get('is_dir')) and str(c.get('name') or '').strip().lower() == 'stream'),
+        None,
+    )
+    if not stream_dir:
+        return
+    try:
+        stream_entries = list(iterdir_fn(stream_dir['id']))
+    except Exception:  # noqa: BLE001
+        return
+    candidates = [
+        item for item in stream_entries
+        if not (item.get('is_directory') or item.get('is_dir')) and is_video(str(item.get('name') or ''))
+    ]
+    if not candidates:
+        return
+    main = max(candidates, key=lambda x: int(x.get('size') or 0))
+    rec = file_record(main)
+    if hint_name:
+        rec['hint_name'] = hint_name
+    out_videos.append(rec)
 
 
 def _await_landing(verify, wait: float):
@@ -258,32 +298,43 @@ class P115Storage(ShareStorage):
         return {**described, **extra}
 
     def preview_share(self, share_code: str, receive_code: str | None = None) -> dict[str, Any]:
-        """只读读取 115 分享的根目录与视频清单（最多下探 2 层子目录），供粘贴裸 115 链接时自动识别片名与季集。"""
+        """只读读取 115 分享的根目录与视频清单（最多下探 2 层子目录且带时间预算），供粘贴裸 115 链接时快速识别。"""
         client = self._require_client()
+        deadline = time.monotonic() + 6.0
         problem, entries, _ = share_check(client, share_code, receive_code)
         if problem:
             return {'ok': False, 'unavailable': problem, 'root_names': [], 'files': [], 'total_size': 0}
 
-        root_names = [str(e.get('name') or '') for e in entries if e.get('name')][:10]
+        root_names = [str(e.get('name') or '') for e in entries if e.get('name')][:12]
         videos: list[dict[str, Any]] = []
         for e in entries:
             if not e.get('is_dir') and is_video(str(e.get('name') or '')):
                 videos.append({'name': str(e['name']), 'size': e.get('size') if type(e.get('size')) is int else None})
 
-        if not videos and any(e.get('is_dir') for e in entries):
+        if not videos and any(e.get('is_dir') for e in entries) and time.monotonic() < deadline:
             try:
                 share_fs = P115Share(client, share_code, receive_code)
                 top_items = share_fs.iterdir(0)
-                root_names = [str(x.get('name') or '') for x in top_items if x.get('name')][:10]
-                dir_items = [x for x in top_items if x.get('is_dir')][:2]
+                root_names = [str(x.get('name') or '') for x in top_items if x.get('name')][:12]
+                dir_items = [
+                    x for x in top_items
+                    if x.get('is_dir') and str(x.get('name') or '').strip().lower() not in _BDMV_SKIP_DIRS
+                ][:3]
                 for d in dir_items:
+                    if time.monotonic() >= deadline or len(videos) >= 24:
+                        break
                     for sub in share_fs.iterdir(int(d['id'])):
                         if not sub.get('is_dir') and is_video(str(sub.get('name') or '')):
                             videos.append({
                                 'name': str(sub['name']),
                                 'size': sub.get('size') if type(sub.get('size')) is int else None,
                             })
-                        elif sub.get('is_dir') and len(videos) < 30:
+                        elif (
+                            sub.get('is_dir')
+                            and len(videos) < 24
+                            and time.monotonic() < deadline
+                            and str(sub.get('name') or '').strip().lower() not in _BDMV_SKIP_DIRS
+                        ):
                             try:
                                 for leaf in share_fs.iterdir(int(sub['id'])):
                                     if not leaf.get('is_dir') and is_video(str(leaf.get('name') or '')):
@@ -291,14 +342,12 @@ class P115Storage(ShareStorage):
                                             'name': str(leaf['name']),
                                             'size': leaf.get('size') if type(leaf.get('size')) is int else None,
                                         })
-                                    if len(videos) >= 30:
+                                    if len(videos) >= 24:
                                         break
                             except Exception:  # noqa: BLE001
                                 pass
-                        if len(videos) >= 30:
+                        if len(videos) >= 24 or time.monotonic() >= deadline:
                             break
-                    if len(videos) >= 30:
-                        break
             except Exception as exc:  # noqa: BLE001 - 下探失败仍可用根目录名称做识别
                 log.debug('预览 115 分享下探子目录失败（保留根目录名）：%s', exc)
 
@@ -307,7 +356,7 @@ class P115Storage(ShareStorage):
             'ok': True,
             'unavailable': None,
             'root_names': root_names,
-            'files': videos[:30],
+            'files': videos[:24],
             'total_size': total_size,
         }
 
@@ -579,7 +628,7 @@ class P115Storage(ShareStorage):
         """只读列出 115 分享内的全部视频文件（含分享内文件 ID 与体积），供 115 分享合集拆分预览与执行。"""
         if not ctx.parsed or not ctx.parsed.share_code:
             return []
-        return await run_blocking(self._list_share_sync, ctx)
+        return await run_blocking(lambda: self._list_share_sync(ctx, lenient=True))
 
     async def drop_cloud_records(self, ctx: PipelineContext) -> None:
         """仅清理云下载任务记录（绝不删除暂存目录里的已下载视频），供合集拆分成子电影任务后收尾。"""
@@ -758,16 +807,16 @@ class P115Storage(ShareStorage):
             raise TransferRejected(refused, busy=busy)
         return self._reconcile_sync(manifest)
 
-    def _list_share_media_sync(self, ctx: PipelineContext) -> tuple[list[dict], list[dict]]:
+    def _list_share_media_sync(self, ctx: PipelineContext, *, lenient: bool = False) -> tuple[list[dict], list[dict]]:
         p = ctx.parsed
         client = self._require_client()
         problem = share_problem(client, p.share_code, p.receive_code)
         if problem:
             raise ShareUnavailable(problem)
-        return self._collect_share_media(P115Share(client, p.share_code, p.receive_code))
+        return self._collect_share_media(P115Share(client, p.share_code, p.receive_code), lenient=lenient)
 
-    def _list_share_sync(self, ctx: PipelineContext) -> list[dict]:
-        videos, _ = self._list_share_media_sync(ctx)
+    def _list_share_sync(self, ctx: PipelineContext, *, lenient: bool = False) -> list[dict]:
+        videos, _ = self._list_share_media_sync(ctx, lenient=lenient)
         return videos
 
     def _ensure_staging_root(self, client, parent: int) -> int:
@@ -1106,6 +1155,44 @@ class P115Storage(ShareStorage):
             raise TransferUncertain(f'115 云下载已完成，但无法自动筛选视频：{exc}') from None
         storage_ns.pop('manual_candidates', None)
         storage_ns.pop('manual_selection_needed', None)
+        # 多集磁力包（如 21-24 补 E24）：若同时含「已入库集」与「缺集」，自动只保留缺集（以及更高清晰度洗版集）进入整理，
+        # 多余的已入库集记入 skipped_duplicate_ids 供整理收尾安全移入回收站，避免刷冲突；若全部集都已在库（如人工洗 DV），保持原样交整理确认。
+        stored_eps_raw = storage_ns.get('stored_episodes') or []
+        upgrade_baselines = storage_ns.get('upgrade_check') or {}
+        if not user_hints and stored_eps_raw and selection.get('pairs') and len(selection.get('files') or []) > 1:
+            stored_set = {(int(s), int(ep)) for s, ep in stored_eps_raw}
+            kept_files: list[dict] = []
+            skipped_files: list[dict] = []
+            skipped_pairs: list[tuple[int, int]] = []
+            kept_pairs: list[tuple[int, int]] = []
+            for f in selection['files']:
+                fs, fep = f.get('season'), f.get('episode')
+                if type(fs) is int and type(fep) is int:
+                    pair = (fs, fep)
+                    base_r = int(upgrade_baselines.get(f'{fs}:{fep}') or 0)
+                    is_upgrade = base_r > 0 and file_resolution_rank(f) > base_r
+                    if pair in stored_set and not is_upgrade:
+                        skipped_files.append(f)
+                        skipped_pairs.append(pair)
+                        continue
+                    kept_pairs.append(pair)
+                kept_files.append(f)
+            if kept_files and skipped_files:
+                kept_pairs = sorted(set(kept_pairs))
+                new_season, new_episodes = summarize_pairs(kept_pairs)
+                selection = {
+                    'files': kept_files,
+                    'episodes': new_episodes,
+                    'season': new_season,
+                    'pairs': [list(p) for p in kept_pairs],
+                }
+                manifest['skipped_duplicate_ids'] = [
+                    str(f['id']) for f in skipped_files if f.get('id') is not None
+                ]
+                ctx.log(
+                    f'磁力多集包自动跳过已入库集 {pairs_text(sorted(set(skipped_pairs)), with_season=True)}，'
+                    f'仅整理缺集 {pairs_text(kept_pairs, with_season=True)}'
+                )
         manifest['files'] = selection['files']
         manifest['episodes'] = selection['episodes']
         manifest['season'] = selection['season']
@@ -1122,22 +1209,37 @@ class P115Storage(ShareStorage):
 
     @staticmethod
     def _collect_staged_media(
-        client, root: int, *, top: list[dict] | None = None, max_depth: int = 4,
+        client, root: int, *, top: list[dict] | None = None, max_depth: int = 6,
     ) -> tuple[list[dict], list[dict]]:
-        """递归收集暂存目录里的视频与外挂字幕文件（磁力资源常自带子目录、字幕与附加文件）。"""
+        """递归收集暂存目录里的视频与外挂字幕文件（兼容深层合集与蓝光原盘 BDMV/STREAM 折叠）。"""
         videos: list[dict] = []
         subtitles: list[dict] = []
 
-        def walk(entries: list[dict], depth: int) -> None:
+        def walk(entries: list[dict], depth: int, parent_name: str = '') -> None:
             for item in entries:
                 if item.get('is_directory') or item.get('is_dir'):
+                    dname = str(item.get('name') or '').strip()
+                    dlow = dname.lower()
+                    if dlow in _BDMV_SKIP_DIRS:
+                        continue
+                    if dlow == 'bdmv':
+                        _collect_bdmv_main(
+                            lambda cid: list_dir(client, int(cid)),
+                            int(item['id']),
+                            hint_name=parent_name,
+                            out_videos=videos,
+                        )
+                        continue
                     if depth >= max_depth:
                         raise TransferUncertain('磁力下载目录层级过深，无法自动核验视频清单，请核验')
-                    walk(list_dir(client, int(item['id'])), depth + 1)
+                    walk(list_dir(client, int(item['id'])), depth + 1, dname or parent_name)
                 else:
                     name = item.get('name', '')
                     if is_video(name):
-                        videos.append(file_record(item))
+                        rec = file_record(item)
+                        if parent_name:
+                            rec['hint_name'] = parent_name
+                        videos.append(rec)
                     elif is_subtitle(name):
                         subtitles.append(file_record(item))
 
@@ -1145,7 +1247,7 @@ class P115Storage(ShareStorage):
         return videos, subtitles
 
     @classmethod
-    def _collect_staged_videos(cls, client, root: int, *, top: list[dict] | None = None, max_depth: int = 4) -> list[dict]:
+    def _collect_staged_videos(cls, client, root: int, *, top: list[dict] | None = None, max_depth: int = 6) -> list[dict]:
         """兼容入口：只返回暂存目录里的视频文件列表。"""
         videos, _ = cls._collect_staged_media(client, root, top=top, max_depth=max_depth)
         return videos
@@ -1171,20 +1273,43 @@ class P115Storage(ShareStorage):
         return receipt
 
     @staticmethod
-    def _collect_share_media(share_fs, root: int = 0, max_depth: int = 3) -> tuple[list[dict], list[dict]]:
+    def _collect_share_media(
+        share_fs,
+        root: int = 0,
+        max_depth: int = 6,
+        *,
+        lenient: bool = False,
+    ) -> tuple[list[dict], list[dict]]:
         videos: list[dict] = []
         subtitles: list[dict] = []
 
-        def walk(cid, depth):
+        def walk(cid, depth, parent_name: str = ''):
             for item in share_fs.iterdir(cid):
                 if item.get('is_directory') or item.get('is_dir'):
+                    dname = str(item.get('name') or '').strip()
+                    dlow = dname.lower()
+                    if dlow in _BDMV_SKIP_DIRS:
+                        continue
+                    if dlow == 'bdmv':
+                        _collect_bdmv_main(
+                            share_fs.iterdir,
+                            item['id'],
+                            hint_name=parent_name,
+                            out_videos=videos,
+                        )
+                        continue
                     if depth >= max_depth:
+                        if lenient:
+                            continue
                         raise NeedsManual('分享目录过深，不能完整核验视频清单')
-                    walk(item['id'], depth + 1)
+                    walk(item['id'], depth + 1, dname or parent_name)
                 else:
                     name = item.get('name', '')
                     if is_video(name):
-                        videos.append(file_record(item))
+                        rec = file_record(item)
+                        if parent_name:
+                            rec['hint_name'] = parent_name
+                        videos.append(rec)
                     elif is_subtitle(name):
                         subtitles.append(file_record(item))
 
@@ -1192,6 +1317,6 @@ class P115Storage(ShareStorage):
         return videos, subtitles
 
     @classmethod
-    def _collect_share_videos(cls, share_fs, root: int = 0, max_depth: int = 3) -> list[dict]:
-        videos, _ = cls._collect_share_media(share_fs, root=root, max_depth=max_depth)
+    def _collect_share_videos(cls, share_fs, root: int = 0, max_depth: int = 6, *, lenient: bool = False) -> list[dict]:
+        videos, _ = cls._collect_share_media(share_fs, root=root, max_depth=max_depth, lenient=lenient)
         return videos

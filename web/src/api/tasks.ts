@@ -77,15 +77,17 @@ export const taskApi = {
   /** 在剧集多文件候选中选定要保留入库的多个文件并立即触发核验整理入库。 */
   selectFiles: (taskId: string, keepFiles: string[]) =>
     post<{ ok: boolean }>(`tasks/${taskId}/select-file`, { keep_files: keepFiles }),
-  /** 扫描合集暂存目录并批量匹配 TMDB 电影信息，返回拆分预览列表。 */
+  /** 扫描合集暂存目录/115分享并支持两段式分批匹配 TMDB 电影信息。 */
   splitPreview: (
     taskId: string,
     payload?: {
       overrides?: Record<string, { title?: string; year?: number | null; tmdbid?: number | null }>;
       only_files?: string[];
+      scan_only?: boolean;
+      force_refresh?: boolean;
     },
-  ) => post<ISplitPreviewResponse>(`tasks/${taskId}/split-preview`, payload ?? {}, 60_000),
-  /** 将勾选的合集电影文件拆分为独立子任务，零重下原地整理入库。 */
+  ) => post<ISplitPreviewResponse>(`tasks/${taskId}/split-preview`, payload ?? {}, 120_000),
+  /** 将勾选的合集电影文件拆分为独立子任务（暂存原地整理 / 分享独立转存）。 */
   splitCollection: (taskId: string, items: ISplitCollectionItemInput[]) =>
-    post<ISplitCollectionResult>(`tasks/${taskId}/split-collection`, { items }, 60_000),
+    post<ISplitCollectionResult>(`tasks/${taskId}/split-collection`, { items }, 120_000),
 };

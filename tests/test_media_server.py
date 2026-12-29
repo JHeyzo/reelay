@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -10,6 +11,7 @@ from unittest import mock
 from reelay.core import config, media_server, subscriptions
 from reelay.core.bootstrap import open_service
 from reelay.core.contracts import Decision, ParsedResource, PipelineContext, RawMessage, TaskState
+from reelay.core.store import Store
 
 
 def _ticks(minutes: float) -> int:
@@ -242,6 +244,109 @@ class MediaServerWatchTests(unittest.TestCase):
                 item_a3 = next(i for i in service.list_subscriptions()["items"] if i["id"] == sub_a["id"])
                 self.assertIsNone(item_a3["finished"])
                 self.assertIsNone(item_a3["watched"])
+            finally:
+                store.close()
+
+    def test_landing_verify_path_fallback_and_misclassified_movie_diagnosis(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(f"{tmp}/reelay.db")
+            try:
+                cfg = {
+                    "media_server": {
+                        "enabled": True,
+                        "type": "jellyfin",
+                        "base_url": "http://jf.local:8096",
+                        "user_id": "u1",
+                    },
+                    "downstream": {"verify_grace_min": 10},
+                }
+                now_ts = time.time()
+                # 任务 1：西游记 1999，Jellyfin 刮错了 TMDB ID 但 Series.Path 匹配精确作品目录且集数齐全 -> 应消警
+                ctx_ok = PipelineContext(
+                    raw=RawMessage(source="tg", msg_id="xyj-ok", text="西游记 1999"),
+                    task_id="t-xyj-ok",
+                    save_dir_alias="动漫",
+                    save_dir_cid="10",
+                )
+                ctx_ok.parsed = ParsedResource(
+                    is_media=True, media_type="anime", title="西游记", year=1999, season=1, episodes=[1, 2],
+                )
+                ctx_ok.meta["tmdb"] = {"tmdbid": 37483}
+                ctx_ok.meta["organize"] = {
+                    "plan": [
+                        {"target_dir": "国产动漫/西游记 (1999) [tmdbid=37483]/Season 01", "target_name": "西游记 - S01E01.mkv"},
+                        {"target_dir": "国产动漫/西游记 (1999) [tmdbid=37483]/Season 01", "target_name": "西游记 - S01E02.mkv"},
+                    ]
+                }
+                ctx_ok.state = TaskState.DONE
+                store.save_task(ctx_ok)
+
+                # 任务 2：另一部番剧被 Jellyfin 误扫进电影库（Movie/Video 路径命中，Series 未见）-> 应诊断 misclassified_as_movie
+                ctx_mis = PipelineContext(
+                    raw=RawMessage(source="tg", msg_id="xyj-mis", text="葫芦兄弟 1986"),
+                    task_id="t-hlx-mis",
+                    save_dir_alias="动漫",
+                    save_dir_cid="10",
+                )
+                ctx_mis.parsed = ParsedResource(
+                    is_media=True, media_type="anime", title="葫芦兄弟", year=1986, season=1, episodes=[1, 2],
+                )
+                ctx_mis.meta["tmdb"] = {"tmdbid": 99001}
+                ctx_mis.meta["organize"] = {
+                    "plan": [
+                        {"target_dir": "国产动漫/葫芦兄弟 (1986) [tmdbid=99001]/Season 01", "target_name": "葫芦兄弟 - S01E01.mkv"},
+                        {"target_dir": "国产动漫/葫芦兄弟 (1986) [tmdbid=99001]/Season 01", "target_name": "葫芦兄弟 - S01E02.mkv"},
+                    ]
+                }
+                ctx_mis.state = TaskState.DONE
+                store.save_task(ctx_mis)
+
+                async def fake_get_json(url, *, params=None, **_kwargs):
+                    params = params or {}
+                    if url.endswith("/Users/u1/Items"):
+                        inc = params.get("IncludeItemTypes")
+                        if inc == "Series":
+                            return {
+                                "Items": [
+                                    {
+                                        "Id": "ser-xyj",
+                                        "Name": "西游记",
+                                        "ProviderIds": {"Tmdb": "888888"},  # Jellyfin 刮了不同 TMDB ID
+                                        "Path": "/data/strm/动漫/国产动漫/西游记 (1999) [tmdbid=37483]",
+                                    }
+                                ]
+                            }
+                        if inc in ("Movie,Video", "Video"):
+                            return {
+                                "Items": [
+                                    {
+                                        "Id": "mov-hlx-1",
+                                        "Name": "葫芦兄弟 - S01E01",
+                                        "Path": "/data/strm/动漫/国产动漫/葫芦兄弟 (1986) [tmdbid=99001]/Season 01/葫芦兄弟 - S01E01.strm",
+                                    }
+                                ]
+                            }
+                    if url.endswith("/Shows/ser-xyj/Episodes"):
+                        return {
+                            "Items": [
+                                {"ParentIndexNumber": 1, "IndexNumber": 1},
+                                {"ParentIndexNumber": 1, "IndexNumber": 2},
+                            ]
+                        }
+                    return {"Items": []}
+
+                with mock.patch.object(media_server, "_get_json", side_effect=fake_get_json):
+                    res = asyncio.run(
+                        media_server.verify_landing_with_store(
+                            cfg, store, api_key="dummy-key", now=now_ts + 3600,
+                        )
+                    )
+                self.assertEqual(res["verified"], 1)
+                self.assertEqual(len(res["missing"]), 1)
+                alert = res["missing"][0]
+                self.assertEqual(alert["title"], "葫芦兄弟")
+                self.assertEqual(alert["reason"], "misclassified_as_movie")
+                self.assertIn("误扫为电影", alert["reason_detail"])
             finally:
                 store.close()
 

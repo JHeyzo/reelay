@@ -466,6 +466,119 @@ class CollectionSplitEndToEndTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 svc.store.close()
 
+    async def test_two_stage_scan_only_cache_and_bdmv_folding(self):
+        from reelay.providers.storage.p115 import P115Storage
+
+        # 1. 验证蓝光 BDMV 目录自动折叠：跳过 PLAYLIST/CLIPINF，只取 STREAM 下最大正片并附带父目录名提示
+        class _FakeBdmvShare:
+            tree = {
+                0: [{"id": 10, "name": "Terminator 2 (1991) 2160p", "is_dir": True}],
+                10: [
+                    {"id": 20, "name": "BDMV", "is_dir": True},
+                    {"id": 21, "name": "CERTIFICATE", "is_dir": True},
+                ],
+                20: [
+                    {"id": 30, "name": "STREAM", "is_dir": True},
+                    {"id": 31, "name": "PLAYLIST", "is_dir": True},
+                ],
+                30: [
+                    {"id": 40, "name": "00001.m2ts", "size": 500_000_000, "is_dir": False},
+                    {"id": 41, "name": "00002.m2ts", "size": 45_000_000_000, "is_dir": False},
+                ],
+            }
+
+            def iterdir(self, cid):
+                if cid in (21, 31):
+                    raise AssertionError(f"不应遍历 BDMV 辅助目录 {cid}")
+                return list(self.tree.get(cid, []))
+
+        videos, _ = P115Storage._collect_share_media(_FakeBdmvShare())
+        self.assertEqual(len(videos), 1)
+        self.assertEqual(videos[0]["name"], "00002.m2ts")
+        self.assertEqual(videos[0]["hint_name"], "Terminator 2 (1991) 2160p")
+        info = collection_split.identify_movie_file(
+            videos[0]["name"],
+            hint_name=videos[0]["hint_name"],
+            skip_tmdb=True,
+        )
+        self.assertEqual(info["guessed_title"], "Terminator 2")
+        self.assertEqual(info["guessed_year"], 1991)
+
+        # 2. 验证两段式预览：scan_only=True 零 TMDB 请求并缓存视频列表，后续分批 only_files 不重复扫 115
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / "config.yaml").write_text(
+                yaml.safe_dump(
+                    {
+                        "save_dirs": {"默认": "100", "电影": "100"},
+                        "defaults": {"storage": "p115", "save_to": "默认", "parser": "regex"},
+                        "tmdb": {"language": "zh-CN"},
+                        "plugins": {"organizer": {"enabled": True, "layout": "category"}},
+                    },
+                    allow_unicode=True,
+                ),
+                encoding="utf-8",
+            )
+            svc = open_service(data)
+            try:
+                share_videos = [
+                    {"id": "901", "name": "Terminator.2.1991.2160p.mkv", "size": 20 * 1024**3, "is_dir": False},
+                    {"id": "902", "name": "Terminator.2.Trailer.1080p.mkv", "size": 200 * 1024**2, "is_dir": False},
+                ]
+                list_mock = mock.AsyncMock(return_value=share_videos)
+
+                class _FakeShareStorage:
+                    name = "p115"
+                    list_share_videos = list_mock
+
+                fake_storage = _FakeShareStorage()
+                svc.pipeline.services.storage_for = lambda _ctx: fake_storage
+                svc.pipeline.reg.get_provider = lambda kind, name: fake_storage if kind == "storage" else None
+
+                parent = PipelineContext(
+                    raw=RawMessage(source="@QukanMovie", msg_id="big-1", text="合集"),
+                    task_id="parent-big",
+                    save_dir_alias="电影",
+                    save_dir_cid="100",
+                )
+                parent.state = TaskState.FAILED
+                parent.parsed = ParsedResource(
+                    is_media=True, media_type="movie", title="大合集", share_code="swbigpack", receive_code="1111",
+                )
+                svc.store.save_task(parent, error="电影分享包含 3 个正片候选")
+
+                tmdb_calls: list[str] = []
+
+                def fake_best_match(_kind, query, _year=None, **_kwargs):
+                    tmdb_calls.append(query)
+                    return ({"id": 280, "_score": 0.99}, [{"id": 280, "title": "终结者2：审判日", "year": 1991}])
+
+                def fake_snapshot(_mid, **_kwargs):
+                    return {"id": 280, "title": "终结者2：审判日", "original_title": "Terminator 2", "year": 1991}
+
+                with (
+                    mock.patch.object(tmdb, "api_key", return_value="fake-key"),
+                    mock.patch.object(tmdb, "best_match", side_effect=fake_best_match),
+                    mock.patch.object(tmdb, "movie_snapshot", side_effect=fake_snapshot),
+                ):
+                    stage1 = await svc.preview_split_collection("parent-big", scan_only=True)
+                    self.assertTrue(stage1["scan_only"])
+                    self.assertEqual(stage1["total"], 2)
+                    self.assertEqual(stage1["matched_count"], 0)
+                    self.assertEqual(tmdb_calls, [])
+                    self.assertEqual(list_mock.await_count, 1)
+
+                    stage2 = await svc.preview_split_collection(
+                        "parent-big",
+                        only_files=["Terminator.2.1991.2160p.mkv", "Terminator.2.Trailer.1080p.mkv"],
+                    )
+                    # 复用缓存：115 分享只扫了 1 次；花絮 Trailer 跳过 TMDB，只查了正片 1 次
+                    self.assertEqual(list_mock.await_count, 1)
+                    self.assertEqual(len(tmdb_calls), 1)
+                    self.assertEqual(stage2["matched_count"], 1)
+            finally:
+                svc.store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

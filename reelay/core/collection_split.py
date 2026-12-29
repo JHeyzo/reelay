@@ -156,20 +156,37 @@ def _tmdb_movie_lookup(
     return None, best_candidates
 
 
+_GENERIC_STREAM_RE = re.compile(r"^(?:\d{3,6}|disc\s*\d+|cd\s*\d+|track\s*\d+|title\s*\d+|movie|main)$", re.I)
+
+
 def identify_movie_file(
     filename: str,
     *,
     title_override: str | None = None,
     year_override: int | None = None,
     tmdbid_override: int | None = None,
+    hint_name: str | None = None,
+    skip_tmdb: bool = False,
     language: str = "zh-CN",
     timeout: float = 10.0,
 ) -> dict[str, Any]:
     """解析单个视频文件并补全 TMDB 电影元数据（纯同步函数，供线程池并发调用）。"""
     parsed = parse_movie_filename(filename)
+    # 蓝光原盘 STREAM/00001.m2ts 或纯数字文件名时，自动借用父目录名（hint_name）解析片名与年份
+    if hint_name and (not parsed["title"] or _GENERIC_STREAM_RE.match(parsed["title"].strip())):
+        hint_parsed = parse_movie_filename(hint_name)
+        if hint_parsed.get("title"):
+            parsed = {
+                **parsed,
+                "title": hint_parsed["title"],
+                "alt_title": hint_parsed.get("alt_title") or parsed.get("alt_title") or "",
+                "year": parsed.get("year") or hint_parsed.get("year"),
+                "resolution": parsed.get("resolution") or hint_parsed.get("resolution"),
+            }
     query_title = (title_override or "").strip() or parsed["title"]
     query_year = year_override if type(year_override) is int and 1900 <= year_override <= 2100 else parsed["year"]
     alt_query = "" if (title_override or "").strip() else parsed["alt_title"]
+    has_manual_override = bool((title_override or "").strip() or (type(tmdbid_override) is int and tmdbid_override > 0))
 
     result: dict[str, Any] = {
         "file_name": filename,
@@ -197,6 +214,15 @@ def identify_movie_file(
         "note": "",
         "error": None,
     }
+
+    if skip_tmdb:
+        if parsed["is_extra"]:
+            result["note"] = "疑似花絮/预告，已跳过自动匹配"
+        return result
+
+    if parsed["is_extra"] and not has_manual_override:
+        result["note"] = "疑似花絮/预告，默认不查 TMDB（如需入库可点右侧重查）"
+        return result
 
     if not tmdb.api_key():
         result["note"] = "未配置 TMDB Key，沿用文件名解析结果"

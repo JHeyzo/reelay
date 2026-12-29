@@ -84,6 +84,8 @@ export interface ILandingAlert {
   pan_dirs?: string[];
   saved_at: number;
   elapsed_min: number;
+  reason?: 'not_found' | 'missing_episodes' | 'misclassified_as_movie' | string;
+  reason_detail?: string;
 }
 
 export interface IStuckManualItem {
@@ -438,6 +440,7 @@ export interface ISplitPreviewItem {
 export interface ISplitPreviewResponse {
   task_id: string;
   mode?: 'staged' | 'share';
+  scan_only?: boolean;
   total: number;
   matched_count: number;
   items: ISplitPreviewItem[];

@@ -4,6 +4,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
+import { configApi } from '@/api/config';
 import {
   mediaSearchApi,
   type ConcreteMediaSource,
@@ -26,6 +27,31 @@ import { cn, errorMessage } from '@/lib/utils';
 const YYSUB_URL_RE = /yysub\.(?:cc|net)\/resource\/(?:list\/)?(\d+)/i;
 const BTBTLA_DETAIL_URL_RE = /btbtla\.com\/detail\/(\d+)\.html/i;
 const DIRECT_LINK_RE = /(?:magnet:\?|ed2k:\/\/|115(?:cdn)?\.com\/s\/|anxia\.com\/s\/)/i;
+const DV_TOKEN_RE = /(?:^|[^A-Za-z0-9])(?:DV|DoVi|Dolby[ .]?Vision)(?=$|[^A-Za-z0-9])|杜比视界/i;
+const HDR_COMPAT_RE = /(?:^|[^A-Za-z0-9])(?:HDR10\+|HDR10Plus|HDR10|HDR|HLG)(?=$|[^A-Za-z0-9])/i;
+
+export type HdrKind = 'pure_dv' | 'hdr_dv' | 'hdr' | 'sdr';
+
+function detectHdrKind(name: string): HdrKind {
+  const text = name || '';
+  const hasDv = DV_TOKEN_RE.test(text);
+  const hasHdr = HDR_COMPAT_RE.test(text);
+  if (hasDv && !hasHdr) return 'pure_dv';
+  if (hasDv && hasHdr) return 'hdr_dv';
+  if (hasHdr) return 'hdr';
+  return 'sdr';
+}
+
+function itemEpisodes(item: IMediaResource['items'][number]): number[] {
+  const raw = Array.isArray(item.episodes) && item.episodes.length > 0
+    ? item.episodes
+    : (item.episode != null ? [item.episode] : []);
+  const uniq = new Set<number>();
+  for (const ep of raw) {
+    if (typeof ep === 'number' && Number.isInteger(ep) && ep > 0) uniq.add(ep);
+  }
+  return [...uniq].sort((a, b) => a - b);
+}
 
 const FALLBACK_SOURCES: IMediaSearchSourceOption[] = [
   { id: 'btbtla', label: 'BT影视', custom: false, enabled: true },
@@ -125,6 +151,8 @@ export function SearchWorkspace({
   const [probing, setProbing] = useState(false);
   const [probeProgress, setProbeProgress] = useState<{ done: number; total: number } | null>(null);
   const [probeMap, setProbeMap] = useState<Record<string, IMediaProbeItem>>({});
+  const [avoidPureDv, setAvoidPureDv] = useState(false);
+  const [hidePureDv, setHidePureDv] = useState(false);
 
   const sourceLabelMap = useMemo(() => {
     const map: Record<string, string> = {};
@@ -137,7 +165,7 @@ export function SearchWorkspace({
     [saveDirs],
   );
 
-  // 加载可用资源站列表（含最新自定义 YAML 站点）
+  // 加载可用资源站列表（含最新自定义 YAML 站点）与版本偏好（是否避开纯杜比视界 DV）
   useEffect(() => {
     if (!open) return;
     let alive = true;
@@ -150,6 +178,18 @@ export function SearchWorkspace({
       })
       .catch(() => {
         if (alive) setSourcesLoaded(true);
+      });
+    configApi.get()
+      .then((resp) => {
+        if (!alive) return;
+        const rel = (resp.config?.release ?? {}) as Record<string, unknown>;
+        const hdrPref = String(rel.hdr ?? 'any');
+        const wantAvoid = hdrPref === 'avoid_dv' || hdrPref === 'avoid';
+        setAvoidPureDv(wantAvoid);
+        setHidePureDv(false);
+      })
+      .catch(() => {
+        // 读取配置失败不影响搜片主流程
       });
     return () => { alive = false; };
   }, [open]);
@@ -266,22 +306,42 @@ export function SearchWorkspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, active, sourcesLoaded, initialQuery, initialSource]);
 
-  const visibleItems = useMemo(() => {
+  const seasonScopedItems = useMemo(() => {
     if (!resource) return [];
-    const filtered = resource.items.filter((item) => {
+    return resource.items.filter((item) => {
       if (season !== null && item.season !== season) return false;
       if (resFilter && item.resolution !== resFilter) return false;
       return true;
     });
-    if (!Object.keys(probeMap).length) return filtered;
+  }, [resource, season, resFilter]);
+
+  const pureDvCount = useMemo(
+    () => seasonScopedItems.filter((it) => detectHdrKind(it.name) === 'pure_dv').length,
+    [seasonScopedItems],
+  );
+
+  const visibleItems = useMemo(() => {
+    const filtered = hidePureDv
+      ? seasonScopedItems.filter((it) => detectHdrKind(it.name) !== 'pure_dv')
+      : seasonScopedItems;
+    const hasProbes = Object.keys(probeMap).length > 0;
+    if (!hasProbes && !avoidPureDv) return filtered;
     return [...filtered].sort((a, b) => {
-      const pa = probeMap[a.item_id];
-      const pb = probeMap[b.item_id];
-      const sa = pa ? (pa.status === 'unknown' ? -1 : pa.seeders) : -2;
-      const sb = pb ? (pb.status === 'unknown' ? -1 : pb.seeders) : -2;
-      return sb - sa;
+      if (avoidPureDv) {
+        const da = detectHdrKind(a.name) === 'pure_dv' ? 1 : 0;
+        const db = detectHdrKind(b.name) === 'pure_dv' ? 1 : 0;
+        if (da !== db) return da - db;
+      }
+      if (hasProbes) {
+        const pa = probeMap[a.item_id];
+        const pb = probeMap[b.item_id];
+        const sa = pa ? (pa.status === 'unknown' ? -1 : pa.seeders) : -2;
+        const sb = pb ? (pb.status === 'unknown' ? -1 : pb.seeders) : -2;
+        if (sa !== sb) return sb - sa;
+      }
+      return 0;
     });
-  }, [resource, season, resFilter, probeMap]);
+  }, [seasonScopedItems, hidePureDv, probeMap, avoidPureDv]);
 
   const visibleMagnetIds = useMemo(
     () => visibleItems.filter((it) => it.has_magnet).map((it) => it.item_id),
@@ -292,13 +352,31 @@ export function SearchWorkspace({
     [visibleMagnetIds, probeMap],
   );
 
-  const isOwnedEpisode = (item: IMediaResource['items'][number]): boolean => {
-    if (!ownedEpisodes?.pairs.length || item.episode == null) return false;
-    return ownedEpisodes.pairs.some(([s, ep]) => {
-      if (ep !== item.episode) return false;
-      return s === null || item.season === null || s === item.season;
-    });
+  const episodeCoverage = (item: IMediaResource['items'][number]) => {
+    const eps = itemEpisodes(item);
+    if (!eps.length || !ownedEpisodes?.pairs.length) {
+      return { eps, ownedEps: [] as number[], missingEps: eps, allOwned: false, partial: false };
+    }
+    const ownedEps: number[] = [];
+    const missingEps: number[] = [];
+    for (const ep of eps) {
+      const hit = ownedEpisodes.pairs.some(([s, oep]) => {
+        if (oep !== ep) return false;
+        return s === null || item.season === null || s === item.season;
+      });
+      if (hit) ownedEps.push(ep);
+      else missingEps.push(ep);
+    }
+    return {
+      eps,
+      ownedEps,
+      missingEps,
+      allOwned: eps.length > 0 && missingEps.length === 0,
+      partial: eps.length > 1 && ownedEps.length > 0 && missingEps.length > 0,
+    };
   };
+
+  const isOwnedEpisode = (item: IMediaResource['items'][number]): boolean => episodeCoverage(item).allOwned;
 
   const ownedSummary = useMemo(() => {
     if (!ownedEpisodes?.pairs.length) return '';
@@ -315,6 +393,12 @@ export function SearchWorkspace({
       })
       .join(' · ');
   }, [ownedEpisodes]);
+
+  const ownedVisibleCount = useMemo(
+    () => visibleItems.filter((it) => isOwnedEpisode(it)).length,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [visibleItems, ownedEpisodes],
+  );
 
   const missingVisibleIds = useMemo(() => {
     const resScore = (res: string | null | undefined): number => {
@@ -335,36 +419,73 @@ export function SearchWorkspace({
               ? 10000 + Math.min(p.seeders, 9999)
               : 0)
         : 500;
+      const hdrKind = detectHdrKind(it.name);
+      // 开启「避开纯 DV」时，将单层杜比视界重罚到底，优先选可正常播放的 HDR10 / HDR+DV / SDR
+      const dvPenalty = avoidPureDv && hdrKind === 'pure_dv' ? -50000 : 0;
       const watermarkPenalty = it.has_watermark ? -500 : 0;
-      return aliveScore + resScore(it.resolution) * 100 + watermarkPenalty + (it.has_magnet ? 10 : 0);
+      return aliveScore + dvPenalty + resScore(it.resolution) * 100 + watermarkPenalty + (it.has_magnet ? 10 : 0);
     };
 
     const bestByEp = new Map<string, IMediaResource['items'][number]>();
-    const unkeyed: string[] = [];
+    const multiPacks: Array<{ item: IMediaResource['items'][number]; missingKeys: string[]; ownedCount: number; totalCount: number }> = [];
+    const unkeyed: IMediaResource['items'][number][] = [];
+
     for (const it of visibleItems) {
-      if (isOwnedEpisode(it)) continue;
-      if (it.episode != null) {
-        const key = `${it.season ?? 0}:${it.episode}`;
+      const cov = episodeCoverage(it);
+      if (cov.allOwned) continue;
+      if (cov.eps.length === 1) {
+        const key = `${it.season ?? 0}:${cov.eps[0]}`;
         const prev = bestByEp.get(key);
         if (!prev || rankItem(it) > rankItem(prev)) {
           bestByEp.set(key, it);
         }
+      } else if (cov.eps.length > 1) {
+        if (cov.missingEps.length > 0) {
+          multiPacks.push({
+            item: it,
+            missingKeys: cov.missingEps.map((ep) => `${it.season ?? 0}:${ep}`),
+            ownedCount: cov.ownedEps.length,
+            totalCount: cov.eps.length,
+          });
+        }
       } else {
-        unkeyed.push(it.item_id);
+        unkeyed.push(it);
       }
     }
-    if (bestByEp.size > 0) {
-      // 存在明确单集条目时，每缺集只勾最优 1 条，不混入整季包避免重复提交
-      return [...bestByEp.values()].map((it) => it.item_id);
+
+    const chosenIds: string[] = [...bestByEp.values()].map((it) => it.item_id);
+    const coveredKeys = new Set<string>(bestByEp.keys());
+
+    // 针对单集资源覆盖不到的缺集（例如只缺 E24 但站里只有 21-24 包），用贪心集合覆盖挑出多余集最少、质量最优的多集包
+    const remainingPacks = [...multiPacks];
+    while (remainingPacks.length > 0) {
+      let bestIdx = -1;
+      let bestScore = -Infinity;
+      for (let i = 0; i < remainingPacks.length; i += 1) {
+        const pack = remainingPacks[i];
+        const newlyCovered = pack.missingKeys.filter((k) => !coveredKeys.has(k));
+        if (newlyCovered.length === 0) continue;
+        // 优先覆盖更多未覆盖缺集，同时强烈倾向更少多余已入库集（21-24 优于 01-24），再按画质/活度/避 DV 决胜
+        const score = rankItem(pack.item) + newlyCovered.length * 4000 - pack.ownedCount * 300 - pack.totalCount * 10;
+        if (score > bestScore) {
+          bestScore = score;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx < 0) break;
+      const pickedPack = remainingPacks.splice(bestIdx, 1)[0];
+      chosenIds.push(pickedPack.item.item_id);
+      for (const k of pickedPack.missingKeys) coveredKeys.add(k);
     }
-    return unkeyed.slice(0, 1);
+
+    if (chosenIds.length > 0) return chosenIds;
+    // 影库已有本剧集数且列表里没有任何缺集时，不再强行塞入无集号条目
+    if (ownedVisibleCount > 0 || (ownedEpisodes?.pairs.length ?? 0) > 0) return [];
+    if (unkeyed.length === 0) return [];
+    const topUnkeyed = [...unkeyed].sort((a, b) => rankItem(b) - rankItem(a))[0];
+    return topUnkeyed ? [topUnkeyed.item_id] : [];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visibleItems, ownedEpisodes, probeMap]);
-  const ownedVisibleCount = useMemo(
-    () => visibleItems.filter((it) => isOwnedEpisode(it)).length,
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [visibleItems, ownedEpisodes],
-  );
+  }, [visibleItems, ownedEpisodes, probeMap, avoidPureDv, ownedVisibleCount]);
   const allVisiblePicked = visibleItems.length > 0 && visibleItems.every((it) => picked.has(it.item_id));
 
   const togglePick = (id: string) => {
@@ -645,6 +766,27 @@ export function SearchWorkspace({
                   {r}
                 </button>
               ))}
+              {pureDvCount > 0 ? (
+                <button
+                  type="button"
+                  title="单层杜比视界（DV）在非 DV 设备上易发绿或黑屏；点击切换是否隐藏纯 DV"
+                  onClick={() => {
+                    const nextHide = !hidePureDv;
+                    setHidePureDv(nextHide);
+                    if (nextHide) setAvoidPureDv(true);
+                  }}
+                  className={cn(
+                    'press rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors',
+                    hidePureDv
+                      ? 'border-warn/60 bg-warn/15 text-warn-ink'
+                      : avoidPureDv
+                        ? 'border-primary/50 bg-primary/10 text-primary-ink'
+                        : 'border-border/75 bg-card text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {hidePureDv ? `已隐藏纯 DV (${pureDvCount})` : `隐藏纯 DV (${pureDvCount})`}
+                </button>
+              ) : null}
             </div>
 
             <div className="flex items-center gap-1.5">
@@ -685,7 +827,9 @@ export function SearchWorkspace({
           <div className="space-y-1.5">
             {visibleItems.map((item) => {
               const checked = picked.has(item.item_id);
-              const owned = isOwnedEpisode(item);
+              const cov = episodeCoverage(item);
+              const owned = cov.allOwned;
+              const hdrKind = detectHdrKind(item.name);
               const probe = probeMap[item.item_id];
               return (
                 <button
@@ -712,11 +856,24 @@ export function SearchWorkspace({
                           {item.resolution}
                         </span>
                       ) : null}
+                      {hdrKind === 'pure_dv' ? (
+                        <span className="rounded bg-warn/15 px-1.5 py-0.5 font-medium text-warn-ink">
+                          纯 DV · 易发绿/黑屏
+                        </span>
+                      ) : hdrKind === 'hdr_dv' ? (
+                        <span className="rounded bg-secondary/80 px-1.5 py-0.5 font-mono text-foreground/85">HDR+DV</span>
+                      ) : hdrKind === 'hdr' ? (
+                        <span className="rounded bg-secondary/80 px-1.5 py-0.5 font-mono text-foreground/85">HDR</span>
+                      ) : null}
                       {item.size ? <span className="tabular-nums">{item.size}</span> : null}
                       {item.has_magnet ? <span className="rounded bg-secondary/80 px-1.5 py-0.5">磁力</span> : null}
                       {item.has_ed2k ? <span className="rounded bg-secondary/80 px-1.5 py-0.5">电驴</span> : null}
                       {owned ? (
                         <span className="rounded bg-ok/15 px-1.5 py-0.5 font-medium text-ok-ink">影库已有</span>
+                      ) : cov.partial ? (
+                        <span className="rounded bg-primary/15 px-1.5 py-0.5 font-medium text-primary-ink">
+                          含缺集 {compactEpisodes(cov.missingEps, 4)} · 入库自动跳过已有 {cov.ownedEps.length} 集
+                        </span>
                       ) : null}
                       {probe ? (
                         <span

@@ -58,7 +58,7 @@ _PROMPT = (
     "同一条件内各字段同时满足，字段值用英文逗号分隔表示「或」，不需要的字段填 null；"
     "filters.min_resolution 最低清晰度（480p/720p/1080p/2160p 或 null）。"
     "release 是同一集多个版本时的偏好（prefer_subtitles 字幕语言 chs/cht/eng/jpn/kor、prefer_audio 音轨 "
-    "mandarin/cantonese/english/japanese/korean、hdr any/prefer/avoid、prefer_sources 片源，列表顺序即优先级），"
+    "mandarin/cantonese/english/japanese/korean、hdr any/prefer/avoid_dv/avoid、prefer_sources 片源，列表顺序即优先级），"
     "不需要改时填 null。filters 必须给出改动后的完整内容：保留与要求无关的现有规则，只改用户提到的部分。"
     "无法用这些规则表达的要求写进 unsupported。summary 用一句话说明改了什么。只输出 JSON。"
 )
@@ -162,7 +162,12 @@ def diff(cfg: dict, candidate: dict, scope: str) -> list[dict]:
         old, new = cfg["release"].get(key), candidate["release"].get(key)
         if old != new:
             show = (lambda v: "、".join(release.LABELS.get(x, x) for x in v) or "不限") if isinstance(new, list) else (
-                lambda v: {"any": "不限", "prefer": "优先 HDR", "avoid": "避开 HDR"}.get(v, v))
+                lambda v: {
+                    "any": "不限",
+                    "prefer": "优先 HDR",
+                    "avoid_dv": "避开纯杜比视界（防发绿/黑屏）",
+                    "avoid": "避开 HDR",
+                }.get(v, v))
             changes.append({"section": "版本偏好", "kind": "change", "text": f"{name}：{show(old)} → {show(new)}"})
     return changes
 

@@ -181,7 +181,10 @@ export const RELEASE_OPTIONS: Record<'subtitles' | 'audio' | 'sources' | 'hdr', 
     { value: 'webrip', label: 'WEBRip' }, { value: 'hdtv', label: 'HDTV' }, { value: 'dvd', label: 'DVD' },
   ],
   hdr: [
-    { value: 'any', label: '不在意' }, { value: 'prefer', label: '优先 HDR / 杜比视界' }, { value: 'avoid', label: '避开 HDR（设备不支持）' },
+    { value: 'any', label: '不在意' },
+    { value: 'prefer', label: '优先 HDR / 杜比视界' },
+    { value: 'avoid_dv', label: '避开纯杜比视界（DV，防发绿/黑屏）' },
+    { value: 'avoid', label: '避开全部 HDR（设备不支持）' },
   ],
 };
 
