@@ -1,21 +1,22 @@
-/** 设置页精简导航配置：极简总控 + 4 大清晰分组，完整兼容全部旧版 URL 参数。 */
+/** 设置页精简导航配置：极简总控 + 4 大清晰分组，支持动态外部资源插件分组与兼容历史 URL 参数。 */
 import {
-  Clapperboard, FolderCog, Globe, HardDrive, Radio, SlidersHorizontal, Sparkles, Tv,
+  Clapperboard, FolderCog, Globe, HardDrive, Radio, SlidersHorizontal, Sparkles,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import type { ISecretStatus } from '@/lib/types';
+import type { IExtensionCatalog, ISecretStatus } from '@/lib/types';
 import { obj, text, type Obj } from '@/lib/values';
 import { countTelegramChannels } from './presets';
 
-export type SettingsSectionId =
+export type StaticSettingsSectionId =
   | 'channel_tg'
   | 'channel_bt'
-  | 'channel_yysub'
   | 'storage_115'
   | 'organizer'
   | 'media_server'
   | 'ai_proxy'
   | 'appearance_system';
+
+export type SettingsSectionId = StaticSettingsSectionId | `ext:${string}`;
 
 export interface SettingsNavItem {
   id: SettingsSectionId;
@@ -46,16 +47,9 @@ export const SETTINGS_GROUPS: SettingsNavGroup[] = [
       {
         id: 'channel_bt',
         label: '网页资源站',
-        subtitle: '自定义影视站抓取（RSS / HTML）',
+        subtitle: '自定义影视站与源仓链接导入',
         icon: Globe,
         dirtyPaths: ['plugins.web_sources', 'sources'],
-      },
-      {
-        id: 'channel_yysub',
-        label: 'YYSUB 字幕组',
-        subtitle: 'Cookie 巡检更新与清晰度偏好',
-        icon: Tv,
-        dirtyPaths: ['yysub', 'sources'],
       },
     ],
   },
@@ -120,11 +114,13 @@ export const DEFAULT_DESKTOP_SECTION: SettingsSectionId = 'channel_tg';
 
 const VALID_IDS = new Set<string>(ALL_SETTINGS_ITEMS.map((i) => i.id));
 
-/** 解析 URL 查询参数（完整兼容 ?section= 与全部历史 ?tab= / ?channel= 跳转）。 */
+/** 解析 URL 查询参数（兼容 ?section=、动态 ?section=ext:<plugin> 与历史 ?tab= / ?channel= 跳转）。 */
 export function resolveRequestedSection(searchParams: URLSearchParams): SettingsSectionId | null {
   const sec = searchParams.get('section');
   if (sec) {
     if (VALID_IDS.has(sec)) return sec as SettingsSectionId;
+    if (sec.startsWith('ext:') && sec.length > 4) return sec as SettingsSectionId;
+    if (sec === 'channel_yysub') return 'ext:yysub';
     if (sec === 'local_library') return 'organizer';
     if (sec === 'services' || sec === 'proxy') return 'ai_proxy';
     if (sec === 'advanced_system' || sec === 'rules' || sec === 'appearance' || sec === 'plugins_more' || sec === 'system') {
@@ -137,12 +133,12 @@ export function resolveRequestedSection(searchParams: URLSearchParams): Settings
   if (!tab && !channel) return null;
 
   if (tab === 'sources' || tab === 'channels') {
-    if (channel === 'btbtla') return 'channel_bt';
-    if (channel === 'yysub') return 'channel_yysub';
+    if (channel === 'btbtla' || channel === 'web_sources') return 'channel_bt';
+    if (channel === 'yysub') return 'ext:yysub';
     return 'channel_tg';
   }
   if (tab === 'telegram') return 'channel_tg';
-  if (tab === 'yysub') return 'channel_yysub';
+  if (tab === 'yysub') return 'ext:yysub';
   if (tab === 'connections' || tab === 'storage' || tab === 'common') return 'storage_115';
   if (tab === 'organizer' || tab === 'local_library') return 'organizer';
   if (tab === 'media_server') return 'media_server';
@@ -176,14 +172,39 @@ export function resolveP115Status(conn?: { status?: string; configured?: boolean
   return { label: '待登录', tone: 'warn' };
 }
 
+/** 从扩展目录和配置中解析网页资源站的真实已加载/已启用站点数。 */
+export function resolveWebSourcesCounts(config: Obj, catalog?: IExtensionCatalog | null): { total: number; enabled: number } {
+  const wsExt = catalog?.events?.find((e) => e.name === 'web_sources');
+  const summary = wsExt?.summary;
+  if (summary && typeof summary.total === 'number' && typeof summary.enabled === 'number') {
+    return { total: summary.total, enabled: summary.enabled };
+  }
+  const sites = obj(obj(obj(config.plugins).web_sources).sites);
+  const entries = Object.values(sites).filter((v) => v && typeof v === 'object' && !Array.isArray(v)) as Obj[];
+  return {
+    total: entries.length,
+    enabled: entries.filter((s) => s.enabled !== false).length,
+  };
+}
+
 /** 计算每个设置项的紧凑状态文案。 */
 export function getSectionStatus(
   id: SettingsSectionId,
   config: Obj,
   secrets: ISecretStatus,
   p115Conn?: { status?: string; configured?: boolean } | null,
+  catalog?: IExtensionCatalog | null,
 ): SectionStatus | null {
   const plugins = obj(config.plugins);
+  if (id.startsWith('ext:')) {
+    const extName = id.slice(4);
+    const ext = [...(catalog?.events ?? []), ...(catalog?.hooks ?? [])].find((e) => e.name === extName);
+    const sec = obj(plugins[extName]);
+    const on = typeof sec.enabled === 'boolean' ? sec.enabled : Boolean(ext?.enabled);
+    if (!on) return { label: '已关闭', tone: 'off' };
+    const missingSecret = (ext?.secrets ?? []).some((s) => !secrets[s.key]?.set);
+    return missingSecret ? { label: '待填凭证', tone: 'warn' } : { label: '已开启', tone: 'ok' };
+  }
   switch (id) {
     case 'channel_tg': {
       const count = countTelegramChannels(config);
@@ -194,18 +215,10 @@ export function getSectionStatus(
     }
     case 'channel_bt': {
       const ws = obj(plugins.web_sources);
-      const bt = obj(ws.btbtla);
-      const enabled = ws.enabled === true && bt.enabled !== false;
-      if (!enabled) return { label: '已关闭', tone: 'off' };
-      const mins = Number(bt.interval_minutes ?? ws.poll_interval_minutes ?? ws.interval_minutes ?? 15);
-      return { label: `每 ${mins} 分钟`, tone: 'ok' };
-    }
-    case 'channel_yysub': {
-      const yy = obj(config.yysub);
-      if (yy.enabled !== true) return { label: '已关闭', tone: 'off' };
-      return secrets.yysub_cookie?.set
-        ? { label: '已开启', tone: 'ok' }
-        : { label: '待填 Cookie', tone: 'warn' };
+      if (ws.enabled !== true) return { label: '已关闭', tone: 'off' };
+      const counts = resolveWebSourcesCounts(config, catalog);
+      if (counts.total === 0) return { label: '未添加站点', tone: 'warn' };
+      return { label: `${counts.enabled} 个站点`, tone: 'ok' };
     }
     case 'storage_115': {
       const p115 = resolveP115Status(p115Conn);

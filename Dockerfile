@@ -19,7 +19,9 @@ WORKDIR /app
 COPY pyproject.toml constraints.txt README.md LICENSE ./
 COPY reelay/ ./reelay/
 # 按 constraints.txt 安装已验证的确切版本
-RUN pip install --no-cache-dir --index-url "$PIP_INDEX_URL" -c constraints.txt ".[all]" \
+RUN apt-get update && apt-get install -y --no-install-recommends tzdata \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir --index-url "$PIP_INDEX_URL" -c constraints.txt ".[all]" \
     && useradd --create-home --uid 10001 reelay \
     && mkdir -p /app/data/plugins /app/web/dist \
     && chown -R reelay:reelay /app/data

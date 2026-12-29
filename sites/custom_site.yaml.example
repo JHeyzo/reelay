@@ -31,7 +31,7 @@
 #   - 详情页默认会自动提取标准 magnet:?xt=urn:btih:... 和 ed2k:// 链接，只有页面只给 40 位 infohash 或格式特殊时才填 detail.infohash_pattern / detail.magnet_pattern。」
 # ==============================================================================
 
-# [必填] 唯一站点标识：仅支持小写字母、数字、下划线、连字符（1~49 位），不能与内置 btbtla 重名
+# [必填] 唯一站点标识：仅支持小写字母、数字、下划线、连字符（1~49 位）
 # 会作为任务来源名展示（也可在 sources 规则里按此名称单独指定保存目录或自动/审片）
 id: my_html_site
 
@@ -51,6 +51,12 @@ mode: html
 
 # [选填] 首次被发现时是否默认启用（true / false，默认 true）
 default_enabled: true
+# [选填] 是否默认开启定时轮询抓取（false 表示默认仅用于聚合搜片/换源，不往审片灌新片）
+default_poll_enabled: false
+# [选填] 是否默认参与聚合搜片 / 换源（默认 true，需配置 search.path）
+default_search_enabled: true
+# [选填] 代理模式：inherit（跟随全局，默认）/ proxy（强制走代理）/ direct（强制直连）
+proxy_mode: inherit
 
 # [选填] 默认抓取的媒体类型：movie（电影）、tv（剧集/动漫），默认两者都抓
 default_media_types:

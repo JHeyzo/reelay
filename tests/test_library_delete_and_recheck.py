@@ -315,41 +315,77 @@ class StorageBrowseAndSafetyTests(unittest.TestCase):
             storage.rename_item("12345", "   ")
 
 
-class BroadcastSafetyAndYysubProxyTests(unittest.IsolatedAsyncioTestCase):
+class BroadcastSafetyAndExternalProxyTests(unittest.IsolatedAsyncioTestCase):
     async def test_broadcast_web_sources_default_to_manual_even_when_global_auto(self):
+        from reelay.core import paths
+        from reelay.plugins.web_sources.adapters import reload_yaml_adapters
+
         with tempfile.TemporaryDirectory() as tmp:
-            svc = open_service(Path(tmp))
+            tmp_path = Path(tmp)
+            sdir = tmp_path / "sites"
+            sdir.mkdir(parents=True, exist_ok=True)
+            (sdir / "demo_site.yaml").write_text(
+                "id: demo_site\nlabel: 示例站\nbase_url: https://demo.example\nmode: rss\nlisting:\n  path: /rss.xml\n",
+                encoding="utf-8",
+            )
+            prev = paths.configured_data_dir()
+            paths.use_data_dir(tmp_path)
+            reload_yaml_adapters()
             try:
-                svc.pipeline.cfg["defaults"]["approval_mode"] = "auto"
-                svc.pipeline.cfg["sources"] = []
+                svc = open_service(tmp_path)
+                try:
+                    class _ExtBroadcastPlugin:
+                        name = "ext_chan"
+                        provides = {"broadcast_sources": "broadcast_ids"}
 
-                # 普通 TG 频道仍继承全局 auto
-                self.assertEqual(svc.pipeline.rule_for("@my_tg_channel")["approval_mode"], "auto")
-                # 全站广播源 btbtla / yysub 未显式配置时默认强制 manual，防误灌 115
-                self.assertEqual(svc.pipeline.rule_for("btbtla")["approval_mode"], "manual")
-                self.assertEqual(svc.pipeline.rule_for("yysub")["approval_mode"], "manual")
+                        def broadcast_ids(self) -> list[str]:
+                            return ["ext_chan"]
 
-                # 显式单独配置 approval_mode: auto 时尊重用户显式配置
-                svc.pipeline.cfg["sources"] = [{"bot": "btbtla", "approval_mode": "auto"}]
-                self.assertEqual(svc.pipeline.rule_for("btbtla")["approval_mode"], "auto")
+                    svc.pipeline.reg.listeners.setdefault("ext_test", []).append(_ExtBroadcastPlugin())
+                    svc.pipeline.cfg["defaults"]["approval_mode"] = "auto"
+                    svc.pipeline.cfg["sources"] = []
+
+                    # 普通 TG 频道仍继承全局 auto
+                    self.assertEqual(svc.pipeline.rule_for("@my_tg_channel")["approval_mode"], "auto")
+                    # 动态注册的网页站 / 外部广播插件未显式配置时默认强制 manual，防误灌 115
+                    self.assertEqual(svc.pipeline.rule_for("demo_site")["approval_mode"], "manual")
+                    self.assertEqual(svc.pipeline.rule_for("ext_chan")["approval_mode"], "manual")
+
+                    # 显式单独配置 approval_mode: auto 时尊重用户显式配置
+                    svc.pipeline.cfg["sources"] = [{"bot": "demo_site", "approval_mode": "auto"}]
+                    self.assertEqual(svc.pipeline.rule_for("demo_site")["approval_mode"], "auto")
+                finally:
+                    svc.store.close()
             finally:
-                svc.store.close()
+                paths.use_data_dir(prev)
+                reload_yaml_adapters()
 
-    async def test_yysub_search_runs_inside_pipeline_scope_for_proxy(self):
+    async def test_external_media_search_runs_inside_pipeline_scope_for_proxy(self):
+        from reelay.core import runtime
+
         with tempfile.TemporaryDirectory() as tmp:
             svc = open_service(Path(tmp))
             try:
                 svc.pipeline.cfg["proxy"] = {"url": "http://127.0.0.1:7890"}
-                svc.pipeline.cfg["yysub"]["use_proxy"] = True
                 captured_proxy: list[str | None] = []
 
-                def fake_search(self_client, keyword):
-                    captured_proxy.append(self_client._proxy_url())
-                    return []
+                class _ProxyProbePlugin:
+                    name = "ext_chan"
+                    provides = {
+                        "list_media_sources": "list_sources",
+                        "search_media_source": "search",
+                    }
 
-                with mock.patch("reelay.core.yysub.YysubClient.search", new=fake_search):
-                    res = await svc.yysub_search("欲望的陷阱")
-                self.assertEqual(res, {"items": []})
+                    def list_sources(self) -> list[dict]:
+                        return [{"id": "ext_chan", "label": "外部站", "enabled": True}]
+
+                    def search(self, source_id: str, keyword: str) -> list[dict]:
+                        captured_proxy.append((runtime.get("proxy") or {}).get("url"))
+                        return []
+
+                svc.pipeline.reg.listeners.setdefault("ext_test", []).append(_ProxyProbePlugin())
+                res = await svc.media_search("测试片名", source="ext_chan")
+                self.assertEqual(res["items"], [])
                 self.assertEqual(captured_proxy, ["http://127.0.0.1:7890"])
             finally:
                 svc.store.close()

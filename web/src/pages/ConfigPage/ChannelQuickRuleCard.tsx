@@ -18,7 +18,7 @@ export function ChannelQuickRuleCard({
   busy,
   onUpdateSources,
 }: {
-  channelKey: 'btbtla' | 'yysub';
+  channelKey: string;
   channelLabel: string;
   config: Obj;
   busy?: boolean;

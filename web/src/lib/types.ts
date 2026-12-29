@@ -197,6 +197,8 @@ interface IAlert {
   text: string;
   since: number;
   updated_at: number;
+  /** 可选：冷却恢复时间（Unix 秒），由前端按浏览器本地时区渲染。 */
+  until?: number;
 }
 
 export interface IParsedResource {
@@ -555,10 +557,27 @@ export interface IExtensionField {
   /** 未配置时后端实际使用的值（扩展可选声明）。 */
   default?: unknown;
 }
+export interface IExtensionSecret {
+  key: string;
+  label: string;
+  placeholder?: string;
+  hint?: string;
+  multiline?: boolean;
+}
+export interface IExtensionActionButton {
+  action: string;
+  label: string;
+  hint?: string;
+}
 export interface IExtension {
   name: string; kind: 'provider' | 'hook' | 'event'; slot: string; label: string;
   description: string; enabled: boolean; order: number | null;
+  external?: boolean;
+  category?: string;
   fields: IExtensionField[];
+  secrets?: IExtensionSecret[];
+  action_buttons?: IExtensionActionButton[];
+  summary?: Record<string, unknown> | null;
   /** 扩展设置在配置里的位置，如 plugins.organizer。 */
   config_section: string; config_type?: string | null;
   /** 不能配合使用的存储（缺少这个扩展要求的网盘接口）。 */

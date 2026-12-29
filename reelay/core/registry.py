@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
-from . import paths
+from . import paths, secret_store
 from .contracts import EVENTS, HOOK_STAGES
 
 log = logging.getLogger("reelay.registry")
@@ -213,14 +213,26 @@ class Registry:
         def describe(obj, kind, slot):
             name = self.extension_name(obj)
             prefix = self.config_path(obj)
+            summary_data = None
+            summary_fn = getattr(obj, 'ui_summary', None) or getattr(obj, 'site_summary', None)
+            if callable(summary_fn):
+                try:
+                    summary_data = summary_fn(config)
+                except Exception:  # noqa: BLE001
+                    summary_data = None
             return {
                 'name': name, 'kind': kind, 'slot': slot,
                 'label': getattr(obj, 'ui_label', name),
                 'description': getattr(obj, 'ui_description', (obj.__doc__ or '').strip().split('\n')[0]),
                 'enabled': self.is_enabled(obj, config),
                 'order': getattr(obj, 'order', None),
+                'external': _is_under(obj.__class__.__module__, _EXTERNAL_MODULES),
+                'category': getattr(obj, 'ui_category', '') or '',
                 # 前端按完整路径读写；插件声明的 ui_fields 是相对 plugins.<名> 的路径
                 'fields': [{**f, 'path': f"{prefix}.{f['path']}"} for f in getattr(obj, 'ui_fields', [])],
+                'secrets': list(getattr(obj, 'ui_secrets', ())),
+                'action_buttons': list(getattr(obj, 'ui_action_buttons', ())),
+                'summary': summary_data,
                 'config_section': prefix,
                 'config_type': getattr(obj, 'ui_config_type', None),
                 # 不能配合使用的存储 Provider（缺少扩展要求的方法），管理台据此提示
@@ -237,6 +249,43 @@ class Registry:
                                       for obj in entries]),
             'load_errors': list(self.load_errors),
         }
+
+    def reload_external(self, plugin_dirs: list[str | Path] | None = None) -> list[dict[str, str]]:
+        """热重载外部插件目录（data/plugins）：保留所有内置扩展，只刷新外部扩展实例。"""
+        dirs = plugin_dirs if plugin_dirs is not None else getattr(self, "_plugin_dirs", None)
+        # 移除旧的外部实例
+        for _kind, entries in list(self.providers.items()):
+            for name, obj in list(entries.items()):
+                if _is_under(obj.__class__.__module__, _EXTERNAL_MODULES):
+                    entries.pop(name, None)
+        for stage, items in list(self.hooks.items()):
+            self.hooks[stage] = [obj for obj in items if not _is_under(obj.__class__.__module__, _EXTERNAL_MODULES)]
+        for ev, items in list(self.listeners.items()):
+            self.listeners[ev] = [obj for obj in items if not _is_under(obj.__class__.__module__, _EXTERNAL_MODULES)]
+
+        # 清理旧的外部模块缓存与声明，以便重新导入更新后的代码
+        for mod_name in list(sys.modules):
+            if mod_name.startswith("reelay_ext_"):
+                sys.modules.pop(mod_name, None)
+        _DECLARATIONS[:] = [
+            item for item in _DECLARATIONS if not item[2].__module__.startswith("reelay_ext_")
+        ]
+
+        errors: list[dict[str, str]] = []
+        active = _load_external(errors, dirs)
+        _instantiate(self, errors, active, external_only=True)
+        self.load_errors = errors
+        self._external_sig = _external_dir_signature(dirs)
+        return errors
+
+    def sync_external_plugins(self) -> bool:
+        """若 data/plugins 目录发生变动则自动热重载外部插件；未变动时仅做 stat 比对，零开销。"""
+        dirs = getattr(self, "_plugin_dirs", None)
+        sig = _external_dir_signature(dirs)
+        if sig == getattr(self, "_external_sig", None):
+            return False
+        self.reload_external(dirs)
+        return True
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -290,11 +339,39 @@ def _is_under(module: str, names: set[str]) -> bool:
     return any(module == name or module.startswith(name + ".") for name in names)
 
 
+def _default_plugin_dir() -> Path:
+    base = paths.configured_data_dir()
+    return (base / "plugins") if base is not None else paths.PLUGINS
+
+
+def _external_dir_signature(plugin_dirs: list[str | Path] | None) -> tuple[tuple[str, int, int], ...]:
+    items: list[tuple[str, int, int]] = []
+    for directory in (plugin_dirs if plugin_dirs is not None else [_default_plugin_dir()]):
+        root = Path(directory).expanduser()
+        if not root.is_dir():
+            continue
+        for path in sorted(root.iterdir()):
+            if path.name.startswith(("_", ".")):
+                continue
+            target = path / "__init__.py" if path.is_dir() else path
+            if not target.is_file() or target.suffix != ".py":
+                continue
+            try:
+                st = target.stat()
+                items.append((str(target.resolve()), st.st_mtime_ns, st.st_size))
+            except OSError:
+                continue
+    return tuple(items)
+
+
 def _instantiate(registry: Registry, errors: list[dict[str, str]] | None = None,
-                 active: set[str] | None = None) -> None:
+                 active: set[str] | None = None, *, external_only: bool = False) -> None:
     """active 为本次配置下的外部模块；之前其他配置加载过的外部扩展不会被实例化。"""
     for kind, kw, cls in _DECLARATIONS:
-        if _is_under(cls.__module__, _EXTERNAL_MODULES) and not _is_under(cls.__module__, active or set()):
+        is_ext = _is_under(cls.__module__, _EXTERNAL_MODULES)
+        if external_only and not is_ext:
+            continue
+        if is_ext and not _is_under(cls.__module__, active or set()):
             continue
         try:
             obj = cls()
@@ -302,6 +379,9 @@ def _instantiate(registry: Registry, errors: list[dict[str, str]] | None = None,
             for k, v in kw.items():
                 if k not in ("ptype",):
                     setattr(obj, k, v)
+            for sec in getattr(obj, "ui_secrets", ()) or ():
+                if isinstance(sec, dict) and sec.get("key"):
+                    secret_store.register_secret(str(sec["key"]), str(sec.get("label") or sec["key"]))
             if kind == "provider":
                 registry.add_provider(kw["ptype"], obj)
             elif kind == "hook":
@@ -310,7 +390,7 @@ def _instantiate(registry: Registry, errors: list[dict[str, str]] | None = None,
                 registry.add_listener(obj)
         except Exception as exc:  # noqa: BLE001
             # 内置扩展构造或声明有误是缺陷，照常抛出；外部扩展失败隔离。
-            if not _is_under(cls.__module__, _EXTERNAL_MODULES):
+            if not is_ext:
                 raise
             log.exception("外部扩展实例化失败：%s", cls.__name__)
             if errors is not None:
@@ -321,7 +401,7 @@ def _instantiate(registry: Registry, errors: list[dict[str, str]] | None = None,
 def _load_external(errors: list[dict[str, str]], plugin_dirs: list[str | Path] | None) -> set[str]:
     """导入外部扩展目录（默认 data/plugins）与 entry point，返回本次配置涉及的模块名；同一文件在进程内只执行一次。"""
     active: set[str] = set()
-    for directory in (plugin_dirs if plugin_dirs is not None else [paths.PLUGINS]):
+    for directory in (plugin_dirs if plugin_dirs is not None else [_default_plugin_dir()]):
         root = Path(directory).expanduser()
         if not root.is_dir():
             if plugin_dirs is not None:  # 默认目录没建就是没有外部扩展
@@ -436,6 +516,8 @@ def discover(packages: tuple[str, ...] = (PROVIDER_PACKAGE, PLUGIN_PACKAGE),
     errors: list[dict[str, str]] = []
     active = _load_external(errors, plugin_dirs)
     registry = Registry()
+    registry._plugin_dirs = plugin_dirs
     _instantiate(registry, errors, active)
     registry.load_errors = errors
+    registry._external_sig = _external_dir_signature(plugin_dirs)
     return registry

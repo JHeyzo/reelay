@@ -57,7 +57,7 @@ def _extract_alt_title(ctx: PipelineContext) -> str:
 
 
 def _apply_site_fallback(ctx: PipelineContext, *, alt_title: str) -> None:
-    """TMDB 无数据时的兜底：先回填来源站点自带数据（YYSUB / BT影视），仍缺时免登录查一次 BT影视。"""
+    """TMDB 无数据时的兜底：先回填来源站点自带数据，仍缺时尝试已启用的可搜索网页资源站。"""
     from ...core import runtime
 
     p = ctx.parsed
@@ -67,7 +67,7 @@ def _apply_site_fallback(ctx: PipelineContext, *, alt_title: str) -> None:
     source_label = str(rf.get("source_metadata_label") or "").strip()
     applied_from = ""
 
-    # 1. 同源自带元数据（YYSUB / BT影视 详情页）
+    # 1. 同源自带元数据（结构化资源站详情页）
     if not rf.get("poster_path") and rf.get("source_poster"):
         rf["poster_path"] = rf["source_poster"]
         applied_from = source_label or applied_from
@@ -83,7 +83,7 @@ def _apply_site_fallback(ctx: PipelineContext, *, alt_title: str) -> None:
         p.genres = list(rf["source_genres"])[:6]
         applied_from = source_label or applied_from
 
-    # 2. 仍缺简介或海报时，通过注册表能力免登录兜底反查 BT影视
+    # 2. 仍缺简介或海报时，通过注册表能力免登录兜底反查已启用的可搜索资源站
     if (not rf.get("overview") or not rf.get("poster_path")) and p.title:
         try:
             fallback = runtime.services().query_any(
@@ -96,7 +96,7 @@ def _apply_site_fallback(ctx: PipelineContext, *, alt_title: str) -> None:
             log.debug("站点元数据兜底跳过：%s", exc)
             fallback = None
         if isinstance(fallback, dict):
-            fb_src = str(fallback.get("source") or "BT影视")
+            fb_src = str(fallback.get("source") or "网页资源站")
             used = False
             if not rf.get("poster_path") and fallback.get("poster"):
                 rf["poster_path"] = fallback["poster"]

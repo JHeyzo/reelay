@@ -14,7 +14,7 @@ import { useAsync } from '@/hooks/useAsync';
 import { refreshDashboard, useDashboard } from '@/hooks/useDashboard';
 import { useLiveReload } from '@/hooks/useLiveReload';
 import { CONFLICT_DONE, type ConflictChoice } from '@/lib/conflict';
-import { episodeLabel, fullTime, mediaTypeLabel, relativeTime } from '@/lib/format';
+import { episodeLabel, formatAlertText, fullTime, mediaTypeLabel, relativeTime } from '@/lib/format';
 import type { ChangeScope } from '@/lib/realtime';
 import { ACTIVE_STATES } from '@/lib/status';
 import { announceIgnoredWork, announceSubscription, confirmIgnoreWork } from '@/lib/subscriptions';
@@ -477,7 +477,7 @@ export default function DashboardPage() {
       {d?.alerts?.map((alert) => (
         <div key={alert.key} role="alert" className="flex items-center gap-3 border-b border-warning/30 bg-warning/10 px-4 py-2.5 text-xs lg:px-7">
           <AlertTriangle className="size-4 shrink-0 text-warning-ink" />
-          <span className="min-w-0 flex-1 font-medium text-foreground">{alert.text}</span>
+          <span className="min-w-0 flex-1 font-medium text-foreground">{formatAlertText(alert)}</span>
           <span className="shrink-0 font-mono text-faint" title={fullTime(alert.since)}>始于 {relativeTime(alert.since)}</span>
         </div>
       ))}

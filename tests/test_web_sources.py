@@ -1,18 +1,75 @@
-"""网页资源源插件（web_sources）与 BT影视（btbtla）适配器单元测试。"""
+"""网页资源源插件（web_sources）与通用 YAML HTML 适配器单元测试。"""
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 
+from reelay.core import paths
 from reelay.core.config import normalize_config
 from reelay.core.contracts import TaskState
 from reelay.core.pipeline import Pipeline
 from reelay.core.registry import discover
 from reelay.core.store import Store
 from reelay.plugins.web_sources import WebSourcesPlugin
-from reelay.plugins.web_sources.adapters.btbtla import BtbtlaAdapter
+from reelay.plugins.web_sources.adapters import reload_yaml_adapters
+from reelay.plugins.web_sources.adapters.yaml_site import YamlSiteAdapter
 from reelay.plugins.web_sources.models import FeedEntry, ResolvedItem
 from reelay.plugins.web_sources.selector import SelectionLedger, item_filter_reason, listing_filter_reason
 from reelay.providers import dryrun
+
+DEMO_HTML_SITE_SPEC = {
+    "id": "demo_bt",
+    "label": "示例站点 (demo.bt.example)",
+    "base_url": "https://demo.bt.example",
+    "mode": "html",
+    "default_enabled": True,
+    "default_poll_enabled": True,
+    "default_search_enabled": True,
+    "listing": {
+        "path": "/tt/gxlist.html",
+        "item_split": 'class="tgxtablerow',
+        "link_pattern": r'<a[^>]+href=["\'](?P<url>/tdown/(?P<id>\d+)\.html)["\'][^>]*>(?P<title>.*?)</a>',
+        "size_pattern": r'badge-secondary[^>]*>([^<]+)<',
+        "time_pattern": r'<small[^>]*>([^<]+)</small>',
+        "watermark_pattern": r'有水印|TC|TS|枪版|\[水印\]',
+    },
+    "detail": {
+        "infohash_pattern": r'\b([0-9a-fA-F]{40})\b',
+        "title_pattern": r'<h1[^>]*class="[^"]*page-title[^"]*"[^>]*>(.*?)</h1>',
+        "release_title_pattern": r'<span[^>]*class="[^"]*video-info-itemtitle[^"]*"[^>]*>\s*种子片名[^<]*</span>\s*<div[^>]*class="[^"]*video-info-item[^"]*"[^>]*>(.*?)</div>',
+        "year_pattern": r'<a[^>]*class="[^"]*tag-link[^"]*"[^>]*>\s*((?:19|20)\d{2})\s*</a>',
+        "size_pattern": r'<span[^>]*class="[^"]*video-info-itemtitle[^"]*"[^>]*>\s*影片大小[^<]*</span>\s*<div[^>]*class="[^"]*video-info-item[^"]*"[^>]*>(.*?)</div>',
+        "media_type_movie_pattern": r'video-tag-icon[^>]*>(?:<[^>]+>|\s)*(?:电影|movie)',
+        "media_type_tv_pattern": r'video-tag-icon[^>]*>(?:<[^>]+>|\s)*(?:电视|剧|tv)|第\d+季|全\d+集',
+        "clean_edition_pattern": r'纯净版|无水印',
+    },
+}
+
+DEMO_HTML_SITE_YAML = """id: demo_bt
+label: 示例站点 (demo.bt.example)
+base_url: https://demo.bt.example
+mode: html
+default_enabled: true
+default_poll_enabled: true
+default_search_enabled: true
+listing:
+  path: /tt/gxlist.html
+  item_split: 'class="tgxtablerow'
+  link_pattern: '<a[^>]+href=["''](?P<url>/tdown/(?P<id>\\d+)\\.html)["''][^>]*>(?P<title>.*?)</a>'
+  size_pattern: 'badge-secondary[^>]*>([^<]+)<'
+  time_pattern: '<small[^>]*>([^<]+)</small>'
+  watermark_pattern: '有水印|TC|TS|枪版|\\[水印\\]'
+detail:
+  infohash_pattern: '\\b([0-9a-fA-F]{40})\\b'
+  title_pattern: '<h1[^>]*class="[^"]*page-title[^"]*"[^>]*>(.*?)</h1>'
+  release_title_pattern: '<span[^>]*class="[^"]*video-info-itemtitle[^"]*"[^>]*>\\s*种子片名[^<]*</span>\\s*<div[^>]*class="[^"]*video-info-item[^"]*"[^>]*>(.*?)</div>'
+  year_pattern: '<a[^>]*class="[^"]*tag-link[^"]*"[^>]*>\\s*((?:19|20)\\d{2})\\s*</a>'
+  size_pattern: '<span[^>]*class="[^"]*video-info-itemtitle[^"]*"[^>]*>\\s*影片大小[^<]*</span>\\s*<div[^>]*class="[^"]*video-info-item[^"]*"[^>]*>(.*?)</div>'
+  media_type_movie_pattern: 'video-tag-icon[^>]*>(?:<[^>]+>|\\s)*(?:电影|movie)'
+  media_type_tv_pattern: 'video-tag-icon[^>]*>(?:<[^>]+>|\\s)*(?:电视|剧|tv)|第\\d+季|全\\d+集'
+  clean_edition_pattern: '纯净版|无水印'
+"""
 
 SAMPLE_GXLIST_HTML = """
 <div class="tgxtable">
@@ -104,10 +161,10 @@ def _make_item(
 ) -> ResolvedItem:
     h = magnet_hash or (entry_id.rjust(40, "0"))
     return ResolvedItem(
-        site="btbtla",
-        site_label="BT影视 (btbtla.com)",
+        site="demo_bt",
+        site_label="示例站点 (demo.bt.example)",
         entry_id=entry_id,
-        detail_url=f"https://www.btbtla.com/tdown/{entry_id}.html",
+        detail_url=f"https://demo.bt.example/tdown/{entry_id}.html",
         release_title=release_title,
         show_title=show_title,
         media_type=media_type,
@@ -122,27 +179,27 @@ def _make_item(
     )
 
 
-class TestBtbtlaAdapter(unittest.TestCase):
+class TestYamlHtmlAdapter(unittest.TestCase):
     def test_parse_listing_extracts_entries_and_watermark(self):
-        adapter = BtbtlaAdapter()
-        entries = adapter.parse_listing(SAMPLE_GXLIST_HTML, "https://www.btbtla.com")
+        adapter = YamlSiteAdapter(DEMO_HTML_SITE_SPEC)
+        entries = adapter.parse_listing(SAMPLE_GXLIST_HTML, "https://demo.bt.example")
         self.assertEqual(len(entries), 3)
         self.assertEqual(entries[0].entry_id, "868126180")
-        self.assertEqual(entries[0].detail_url, "https://www.btbtla.com/tdown/868126180.html")
+        self.assertEqual(entries[0].detail_url, "https://demo.bt.example/tdown/868126180.html")
         self.assertEqual(entries[0].size_text, "1.71GB")
         self.assertFalse(entries[0].has_watermark)
         self.assertEqual(entries[2].entry_id, "868125000")
         self.assertTrue(entries[2].has_watermark)
 
     def test_parse_detail_tv_and_movie(self):
-        adapter = BtbtlaAdapter()
+        adapter = YamlSiteAdapter(DEMO_HTML_SITE_SPEC)
         tv_entry = FeedEntry(
-            site="btbtla",
+            site="demo_bt",
             entry_id="868126180",
-            detail_url="https://www.btbtla.com/tdown/868126180.html",
+            detail_url="https://demo.bt.example/tdown/868126180.html",
             raw_title="Sentencing.S01.2026.2160p",
         )
-        tv = adapter.parse_detail(SAMPLE_TV_2160_HTML, tv_entry, "https://www.btbtla.com")
+        tv = adapter.parse_detail(SAMPLE_TV_2160_HTML, tv_entry, "https://demo.bt.example")
         self.assertIsNotNone(tv)
         assert tv is not None
         self.assertEqual(tv.show_title, "心诉")
@@ -154,12 +211,12 @@ class TestBtbtlaAdapter(unittest.TestCase):
         self.assertEqual(tv.magnet, "magnet:?xt=urn:btih:5917e0f771d65eb4eb549f492f0bda78ef80a1ed")
 
         mv_entry = FeedEntry(
-            site="btbtla",
+            site="demo_bt",
             entry_id="861995650",
-            detail_url="https://www.btbtla.com/tdown/861995650.html",
+            detail_url="https://demo.bt.example/tdown/861995650.html",
             raw_title="Escape.From.The.Outland.2025.2160p",
         )
-        mv = adapter.parse_detail(SAMPLE_MOVIE_HTML, mv_entry, "https://www.btbtla.com")
+        mv = adapter.parse_detail(SAMPLE_MOVIE_HTML, mv_entry, "https://demo.bt.example")
         self.assertIsNotNone(mv)
         assert mv is not None
         self.assertEqual(mv.show_title, "用武之地")
@@ -178,17 +235,17 @@ class TestSelector(unittest.TestCase):
             "include_keywords": [],
             "subscriptions_only": False,
         }
-        wm = FeedEntry(site="btbtla", entry_id="1", detail_url="u", raw_title="Movie.1080p", has_watermark=True)
+        wm = FeedEntry(site="demo_bt", entry_id="1", detail_url="u", raw_title="Movie.1080p", has_watermark=True)
         self.assertEqual(listing_filter_reason(wm, cfg), "watermark")
 
-        low = FeedEntry(site="btbtla", entry_id="2", detail_url="u", raw_title="Movie.720p.WEB-DL")
+        low = FeedEntry(site="demo_bt", entry_id="2", detail_url="u", raw_title="Movie.720p.WEB-DL")
         self.assertTrue((listing_filter_reason(low, cfg) or "").startswith("low_resolution"))
 
-        tc = FeedEntry(site="btbtla", entry_id="3", detail_url="u", raw_title="Movie.2026.TC.1080p")
+        tc = FeedEntry(site="demo_bt", entry_id="3", detail_url="u", raw_title="Movie.2026.TC.1080p")
         self.assertEqual(listing_filter_reason(tc, cfg), "exclude_keyword:TC")
 
         # 单词边界校验：含 "catch" 不应误伤关键词 "TC"
-        ok = FeedEntry(site="btbtla", entry_id="4", detail_url="u", raw_title="Catch.Me.2026.1080p.WEB-DL")
+        ok = FeedEntry(site="demo_bt", entry_id="4", detail_url="u", raw_title="Catch.Me.2026.1080p.WEB-DL")
         self.assertIsNone(listing_filter_reason(ok, cfg))
 
         # 仅订阅过滤
@@ -262,6 +319,21 @@ class TestSelector(unittest.TestCase):
 
 
 class TestWebSourcesPluginIntegration(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self._data_dir = Path(self._tmp.name)
+        sdir = self._data_dir / "sites"
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / "demo_bt.yaml").write_text(DEMO_HTML_SITE_YAML, encoding="utf-8")
+        self._prev_data_dir = paths.configured_data_dir()
+        paths.use_data_dir(self._data_dir)
+        reload_yaml_adapters()
+
+    def tearDown(self) -> None:
+        paths.use_data_dir(self._prev_data_dir)
+        reload_yaml_adapters()
+        self._tmp.cleanup()
+
     def _make_pipeline(self, plugin_cfg: dict | None = None) -> tuple[Pipeline, WebSourcesPlugin]:
         reg = discover()
         dryrun.install(reg)
@@ -293,16 +365,18 @@ class TestWebSourcesPluginIntegration(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             normalize_config({"plugins": {"web_sources": {"min_resolution": "480p"}}})
         with self.assertRaises(ValueError):
-            normalize_config({"plugins": {"web_sources": {"sites": {"btbtla": {"base_url": "ftp://bad"}}}}})
+            normalize_config({"plugins": {"web_sources": {"sites": {"demo_bt": {"base_url": "ftp://bad"}}}}})
         with self.assertRaises(ValueError):
-            normalize_config({"plugins": {"web_sources": {"sites": {"btbtla": {"media_types": []}}}}})
+            normalize_config({"plugins": {"web_sources": {"sites": {"demo_bt": {"media_types": []}}}}})
+        with self.assertRaises(ValueError):
+            normalize_config({"plugins": {"web_sources": {"sites": {"demo_bt": {"proxy_mode": "invalid"}}}}})
 
     async def test_fetch_now_dedups_batch_and_enters_pending_approval(self):
         pipeline, plugin = self._make_pipeline()
         pages = {
-            "https://www.btbtla.com/tt/gxlist.html": SAMPLE_GXLIST_HTML,
-            "https://www.btbtla.com/tdown/868126180.html": SAMPLE_TV_2160_HTML,
-            "https://www.btbtla.com/tdown/868125654.html": SAMPLE_TV_1080_HTML,
+            "https://demo.bt.example/tt/gxlist.html": SAMPLE_GXLIST_HTML,
+            "https://demo.bt.example/tdown/868126180.html": SAMPLE_TV_2160_HTML,
+            "https://demo.bt.example/tdown/868125654.html": SAMPLE_TV_1080_HTML,
         }
         plugin._fetcher = lambda url, **kw: pages[url]
 
@@ -321,7 +395,7 @@ class TestWebSourcesPluginIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(received), 1)
         ctx = pipeline.store.get_task(received[0]["task_id"])
         assert ctx is not None
-        self.assertEqual(ctx.raw.source, "btbtla")
+        self.assertEqual(ctx.raw.source, "demo_bt")
         await pipeline.process_received(ctx)
         self.assertEqual(ctx.state, TaskState.PENDING_APPROVAL)
         self.assertEqual(ctx.parsed.title, "心诉")
@@ -363,9 +437,7 @@ class TestWebSourcesPluginIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(plugin._next_poll_at, 0.0)
         pipeline.store.close()
 
-    async def test_manual_submit_resolves_btbtla_tdown_url_and_reports_health(self):
-        import tempfile
-        from pathlib import Path
+    async def test_manual_submit_resolves_yaml_site_detail_url_and_reports_health(self):
         from reelay.core.service import ManagementService
 
         pipeline, plugin = self._make_pipeline()
@@ -373,7 +445,7 @@ class TestWebSourcesPluginIntegration(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             service = ManagementService(pipeline.store, pipeline, config_path=Path(tmp) / "config.yaml")
 
-            task = await service.submit_message("https://www.btbtla.com/tdown/868126180.html")
+            task = await service.submit_message("https://demo.bt.example/tdown/868126180.html")
             self.assertEqual(task["state"], TaskState.PENDING_APPROVAL.value)
             self.assertEqual(task["title"], "心诉")
             self.assertEqual(
@@ -383,9 +455,9 @@ class TestWebSourcesPluginIntegration(unittest.IsolatedAsyncioTestCase):
 
             # 触发一次正常抓取并核验总览健康看板能看到 web_sources 状态
             pages = {
-                "https://www.btbtla.com/tt/gxlist.html": SAMPLE_GXLIST_HTML,
-                "https://www.btbtla.com/tdown/868126180.html": SAMPLE_TV_2160_HTML,
-                "https://www.btbtla.com/tdown/868125654.html": SAMPLE_TV_1080_HTML,
+                "https://demo.bt.example/tt/gxlist.html": SAMPLE_GXLIST_HTML,
+                "https://demo.bt.example/tdown/868126180.html": SAMPLE_TV_2160_HTML,
+                "https://demo.bt.example/tdown/868125654.html": SAMPLE_TV_1080_HTML,
             }
             plugin._fetcher = lambda url, **kw: pages[url]
             with pipeline.scope():

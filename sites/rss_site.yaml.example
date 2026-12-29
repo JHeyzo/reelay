@@ -21,6 +21,9 @@ description: 定时拉取 RSS 订阅并自动提取磁力/电驴链接进入 Ree
 base_url: https://example.com
 mode: rss
 default_enabled: true
+default_poll_enabled: false
+default_search_enabled: true
+proxy_mode: inherit
 default_media_types:
   - movie
   - tv

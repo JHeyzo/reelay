@@ -563,6 +563,9 @@ class Worker:
         真实执行结束前保留在途标记，不因超时提前清除而重复开线程（避免慢盘持续阻塞默认线程池）；
         超过 ``MONITOR_STEP_TIMEOUT_SEC`` 仍在执行时仅告警一次。
         """
+        sync_fn = getattr(self.pipeline.reg, "sync_external_plugins", None)
+        if callable(sync_fn):
+            sync_fn()
         now_mono = time.monotonic()
         for method in self.pipeline.reg.capabilities("periodic_tick", self.pipeline.cfg):
             key = id(getattr(method, "__self__", method))
@@ -778,7 +781,10 @@ class Worker:
         cooling = cooldown.push(services, storage)
         if cooling:
             until, reason = cooling
-            self.pause_storage(f"{self._storage_label()} 触发风控（{reason[:60]}），转存与整理暂停到 "
-                               f"{time.strftime('%H:%M', time.localtime(until))}，之后自动继续", kind="cooldown")
+            mins = max(1, round((until - time.time()) / 60))
+            self.pause_storage(
+                f"{self._storage_label()} 触发风控（{reason[:60]}），转存与整理已暂停（约 {mins} 分钟后自动继续）",
+                kind="cooldown",
+            )
         elif starting or "cooldown" in self._paused:
             self.resume_storage("cooldown")

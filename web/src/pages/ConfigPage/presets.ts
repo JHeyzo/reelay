@@ -130,25 +130,27 @@ export interface ChannelRuleSummary {
   saveTo: string;
 }
 
-/** 读取某个内置网页渠道（如 btbtla / yysub）在 sources 中的专属覆盖设置。 */
-export function getChannelRule(config: Obj, channelKey: 'btbtla' | 'yysub'): ChannelRuleSummary {
+/** 读取某个网页渠道在 sources 中的专属覆盖设置。 */
+export function getChannelRule(config: Obj, channelKey: string): ChannelRuleSummary {
+  const key = channelKey.toLowerCase();
   const list = rows(config.sources);
-  const found = list.find((item) => sourceBots(item).some((b) => b.toLowerCase() === channelKey));
+  const found = list.find((item) => sourceBots(item).some((b) => b.toLowerCase() === key));
   if (!found) return { mode: 'inherit', saveTo: '' };
   const rawMode = text(found.approval_mode);
   const mode: ChannelOverrideMode = rawMode === 'manual' || rawMode === 'auto' ? rawMode : 'inherit';
   return { mode, saveTo: text(found.save_to) };
 }
 
-/** 写回某个内置网页渠道的专属处理方式与保存目录，自动维护 sources 列表，避免用户手动切到 Telegram 页面配规则。 */
+/** 写回某个网页渠道的专属处理方式与保存目录，自动维护 sources 列表，避免用户手动切到 Telegram 页面配规则。 */
 export function upsertChannelRule(
   config: Obj,
-  channelKey: 'btbtla' | 'yysub',
+  channelKey: string,
   patch: Partial<ChannelRuleSummary>,
 ): Obj[] {
+  const key = channelKey.toLowerCase();
   const list = rows(config.sources).map((item) => ({ ...item }));
-  const idx = list.findIndex((item) => sourceBots(item).some((b) => b.toLowerCase() === channelKey));
-  const current = getChannelRule(config, channelKey);
+  const idx = list.findIndex((item) => sourceBots(item).some((b) => b.toLowerCase() === key));
+  const current = getChannelRule(config, key);
   const next: ChannelRuleSummary = { ...current, ...patch };
 
   if (idx >= 0) {
@@ -162,7 +164,7 @@ export function upsertChannelRule(
     // 仅当该规则专属于当前渠道且没有任何覆盖项时清理空条目
     const bots = sourceBots(target);
     const otherKeys = Object.keys(target).filter((k) => k !== 'bot' && target[k] !== undefined && target[k] !== '');
-    if (bots.length === 1 && bots[0].toLowerCase() === channelKey && otherKeys.length === 0) {
+    if (bots.length === 1 && bots[0].toLowerCase() === key && otherKeys.length === 0) {
       list.splice(idx, 1);
     } else {
       list[idx] = target;
@@ -171,7 +173,7 @@ export function upsertChannelRule(
   }
 
   if (next.mode === 'inherit' && !next.saveTo) return list;
-  const created: Obj = { bot: channelKey };
+  const created: Obj = { bot: key };
   if (next.mode !== 'inherit') created.approval_mode = next.mode;
   if (next.saveTo) created.save_to = next.saveTo;
   return [...list, created];

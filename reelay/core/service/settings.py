@@ -18,7 +18,7 @@ log = logging.getLogger("reelay.service")
 
 # 地址（配置块, 字段）→ 发往这个地址的密钥：地址改了，密钥要重新填写
 _KEY_FOR_URL = (("llm", "base_url", "llm_api_key"), ("tmdb", "base_url", "tmdb_api_key"),
-                ("proxy", "url", "proxy_password"), ("yysub", "base_url", "yysub_cookie"),
+                ("proxy", "url", "proxy_password"),
                 ("media_server", "base_url", "media_server_api_key"),
                 ("downstream", "moviepilot_base_url", "moviepilot_api_token"))
 MIN_PASSWORD_LENGTH = 8  # Web 登录密码的最短长度（首次设置可以在局域网里的任何设备上进行）
@@ -119,8 +119,9 @@ class SettingsMixin(ServiceBase):
     @staticmethod
     def secret_status() -> dict[str, dict[str, Any]]:
         store = secret_store.current()
-        status = store.status() if store is not None else {name: False for name in secret_store.NAMES}
-        return {name: {"label": label, "set": status[name]} for name, label in secret_store.NAMES.items()}
+        known = secret_store.all_names()
+        status = store.status() if store is not None else {name: False for name in known}
+        return {name: {"label": label, "set": bool(status.get(name))} for name, label in known.items()}
 
     def update_secrets(self, changes: dict[str, str | None], *, current_password: str | None = None) -> dict[str, Any]:
         """changes 里值为空表示清除。已设置 Web 密码时，修改或清除它要先输入当前密码。"""

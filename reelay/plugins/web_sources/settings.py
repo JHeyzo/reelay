@@ -10,15 +10,11 @@ from typing import Any
 MIN_RESOLUTIONS = ("any", "720p", "1080p", "2160p")
 DEDUP_MODES = ("upgrade", "first", "off")
 MEDIA_TYPES = ("movie", "tv")
+PROXY_MODES = ("inherit", "proxy", "direct")
 DEFAULT_EXCLUDE_KEYWORDS = ["TC", "TS", "CAM", "枪版", "预告", "花絮"]
 
-SITE_DEFAULTS: dict[str, dict[str, Any]] = {
-    "btbtla": {
-        "enabled": True,
-        "base_url": "https://www.btbtla.com",
-        "media_types": ["movie", "tv"],
-    },
-}
+# 主仓零内置站点：所有站点由用户通过 data/sites/*.yaml 按需导入。
+SITE_DEFAULTS: dict[str, dict[str, Any]] = {}
 
 DEFAULTS: dict[str, Any] = {
     "poll_interval_minutes": 15,
@@ -31,10 +27,13 @@ DEFAULTS: dict[str, Any] = {
     "hold_minutes": 0,
     "max_items_per_poll": 20,
     "use_proxy": False,
-    "sites": {name: dict(cfg, media_types=list(cfg["media_types"])) for name, cfg in SITE_DEFAULTS.items()},
+    "source_repo_url": "",
+    "source_repo_use_proxy": True,
+    "sites": {},
 }
 
 _URL_RE = re.compile(r"^https?://[^/\s]+", re.I)
+_SITE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,48}$")
 
 
 def _normalize_keywords(value: Any, key: str) -> list[str]:
@@ -57,30 +56,45 @@ def _normalize_keywords(value: Any, key: str) -> list[str]:
     return cleaned
 
 
-_SITE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,48}$")
-
-
 def _normalize_site_entry(site_id: str, raw: Any, defaults: dict[str, Any] | None) -> dict[str, Any]:
     if raw is None:
         raw = {}
     if not isinstance(raw, dict):
         raise ValueError(f"plugins.web_sources.sites.{site_id} 必须是对象")
-    unknown = set(raw) - {"enabled", "base_url", "media_types"}
+    allowed_fields = {"enabled", "poll_enabled", "search_enabled", "proxy_mode", "base_url", "media_types"}
+    unknown = set(raw) - allowed_fields
     if unknown:
         raise ValueError(f"plugins.web_sources.sites.{site_id} 包含未知字段：{'、'.join(sorted(unknown))}")
 
-    base_defaults = defaults or {"enabled": True, "base_url": "", "media_types": ["movie", "tv"]}
+    base_defaults = defaults or {
+        "enabled": True,
+        "poll_enabled": True,
+        "search_enabled": True,
+        "proxy_mode": "inherit",
+        "base_url": "",
+        "media_types": ["movie", "tv"],
+    }
     enabled = raw.get("enabled", base_defaults["enabled"])
     if type(enabled) is not bool:
         raise ValueError(f"plugins.web_sources.sites.{site_id}.enabled 必须是布尔值")
+
+    poll_enabled = raw.get("poll_enabled", base_defaults.get("poll_enabled", enabled))
+    if type(poll_enabled) is not bool:
+        raise ValueError(f"plugins.web_sources.sites.{site_id}.poll_enabled 必须是布尔值")
+
+    search_enabled = raw.get("search_enabled", base_defaults.get("search_enabled", True))
+    if type(search_enabled) is not bool:
+        raise ValueError(f"plugins.web_sources.sites.{site_id}.search_enabled 必须是布尔值")
+
+    proxy_mode = str(raw.get("proxy_mode", base_defaults.get("proxy_mode", "inherit")) or "inherit").strip().lower()
+    if proxy_mode not in PROXY_MODES:
+        raise ValueError(f"plugins.web_sources.sites.{site_id}.proxy_mode 必须为 inherit、proxy 或 direct")
 
     base_url = raw.get("base_url", base_defaults["base_url"])
     if type(base_url) is not str:
         raise ValueError(f"plugins.web_sources.sites.{site_id}.base_url 必须是字符串")
     base_url = base_url.strip().rstrip("/")
     if base_url and not _URL_RE.match(base_url):
-        raise ValueError(f"plugins.web_sources.sites.{site_id}.base_url 必须是有效的 http(s):// 地址")
-    if defaults is not None and not base_url:
         raise ValueError(f"plugins.web_sources.sites.{site_id}.base_url 必须是有效的 http(s):// 地址")
 
     raw_types = raw.get("media_types", base_defaults["media_types"])
@@ -95,6 +109,9 @@ def _normalize_site_entry(site_id: str, raw: Any, defaults: dict[str, Any] | Non
 
     return {
         "enabled": enabled,
+        "poll_enabled": poll_enabled,
+        "search_enabled": search_enabled,
+        "proxy_mode": proxy_mode,
         "base_url": base_url,
         "media_types": media_types,
     }
@@ -119,9 +136,17 @@ def normalize(section: dict[str, Any]) -> None:
     if type(max_items) is not int or not 1 <= max_items <= 100:
         raise ValueError("plugins.web_sources.max_items_per_poll 必须是 1 到 100 的整数")
 
-    for key in ("exclude_watermark", "subscriptions_only", "use_proxy"):
+    for key in ("exclude_watermark", "subscriptions_only", "use_proxy", "source_repo_use_proxy"):
         if type(section.get(key)) is not bool:
             raise ValueError(f"plugins.web_sources.{key} 必须是布尔值")
+
+    repo_url = section.get("source_repo_url", "")
+    if type(repo_url) is not str:
+        raise ValueError("plugins.web_sources.source_repo_url 必须是字符串")
+    repo_url = repo_url.strip()
+    if repo_url and not _URL_RE.match(repo_url):
+        raise ValueError("plugins.web_sources.source_repo_url 必须是有效的 http(s):// 地址")
+    section["source_repo_url"] = repo_url
 
     section["exclude_keywords"] = _normalize_keywords(section.get("exclude_keywords"), "exclude_keywords")
     section["include_keywords"] = _normalize_keywords(section.get("include_keywords"), "include_keywords")
@@ -131,15 +156,9 @@ def normalize(section: dict[str, Any]) -> None:
         raise ValueError("plugins.web_sources.sites 必须是对象")
 
     normalized_sites: dict[str, dict[str, Any]] = {}
-    for site_id, defaults in SITE_DEFAULTS.items():
-        normalized_sites[site_id] = _normalize_site_entry(site_id, sites.get(site_id), defaults)
-
-    # 动态兼容用户放进 data/sites/*.yaml 的自定义资源站配置
     for site_id, raw in sites.items():
-        if site_id in SITE_DEFAULTS:
-            continue
         if not isinstance(site_id, str) or not _SITE_ID_RE.match(site_id):
             raise ValueError(f"plugins.web_sources.sites 包含无效站点标识：{site_id}")
-        normalized_sites[site_id] = _normalize_site_entry(site_id, raw, None)
+        normalized_sites[site_id] = _normalize_site_entry(site_id, raw, SITE_DEFAULTS.get(site_id))
 
     section["sites"] = normalized_sites

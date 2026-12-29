@@ -30,10 +30,27 @@ NAMES = {
     "web_password": "Web 登录密码",
     "mcp_token": "MCP 访问令牌（读写）",
     "mcp_readonly_token": "MCP 访问令牌（只读）",
-    "yysub_cookie": "YYSUB 登录 Cookie",
     "media_server_api_key": "Jellyfin / Emby API Key",
     "moviepilot_api_token": "MoviePilot API Token",
+    "source_repo_token": "外部资源仓访问令牌",
 }
+_DYNAMIC_NAMES: dict[str, str] = {}
+
+
+def register_secret(name: str, label: str) -> None:
+    """供外部插件在加载时动态声明自己的密钥名（如 Cookie / API Key）。"""
+    key = (name or "").strip()
+    if key and key not in NAMES:
+        _DYNAMIC_NAMES[key] = (label or key).strip()
+
+
+def all_names() -> dict[str, str]:
+    """内置密钥与已加载外部插件声明的密钥合集。"""
+    if not _DYNAMIC_NAMES:
+        return NAMES
+    return {**NAMES, **_DYNAMIC_NAMES}
+
+
 # 外部 Agent 凭它们经 Web 的 /mcp 操作 Reelay，至少 24 个字符，两个不能相同。
 TOKEN_NAMES = ("mcp_token", "mcp_readonly_token")
 MIN_TOKEN_LENGTH = 24
@@ -108,11 +125,13 @@ class SecretStore:
     def status(self) -> dict[str, bool]:
         with self._lock:
             self._reload()
-            return {name: bool(self._data["values"].get(name)) for name in NAMES}
+            known = all_names()
+            return {name: bool(self._data["values"].get(name)) for name in known}
 
     def update(self, changes: dict[str, str | None]) -> None:
         """设置或清除（值为空）；web_password 传明文，保存摘要。全部校验通过才一起生效，有一项不合格就都不改。"""
-        unknown = set(changes) - set(NAMES)
+        known = all_names()
+        unknown = set(changes) - set(known)
         if unknown:
             raise ValueError(f"未知的密钥：{'、'.join(sorted(unknown))}")
         with self._lock:
@@ -120,13 +139,13 @@ class SecretStore:
             values = dict(self._data["values"])
             for name, value in changes.items():
                 if value is not None and type(value) is not str:
-                    raise ValueError(f"{NAMES[name]}必须是字符串")
+                    raise ValueError(f"{known[name]}必须是字符串")
                 value = (value or "").strip()
                 if name == "telegram_api_id" and value and not value.isdecimal():
                     raise ValueError("Telegram API ID 必须是数字")
                 if name in TOKEN_NAMES and value:
                     if len(value) < MIN_TOKEN_LENGTH:
-                        raise ValueError(f"{NAMES[name]}至少 {MIN_TOKEN_LENGTH} 个字符")
+                        raise ValueError(f"{known[name]}至少 {MIN_TOKEN_LENGTH} 个字符")
                     other = next(item for item in TOKEN_NAMES if item != name)
                     paired = (changes[other] or "").strip() if other in changes else values.get(other)
                     if value == paired:

@@ -20,15 +20,12 @@ FALLBACK_CAP = 0.4
 NO_TITLE_CAP = 0.3
 
 
-_STRUCTURED_SOURCES = {"yysub", "btbtla"}
-
-
 def is_fallback_penalized(ctx: PipelineContext) -> bool:
     """判断本次解析降级是否应按不可靠处理（封顶 40% 并提示 AI 识别降级）。
 
     仅在真正发生 AI 异常，或未配置 AI 且 TMDB 尚未确认匹配时惩罚；
     若只是未配置 AI Key（category=unavailable）但正则结果已完整通过 TMDB 核验，
-    或属于结构化资源站（YYSUB / BT影视）的存量历史任务，则不再误报为 AI 识别失败。
+    或属于结构化资源站（带 structured_source / structured_media / web_source 标记）的条目，则不再误报为 AI 识别失败。
     """
     parse_meta = ctx.meta.get("parse", {})
     if not parse_meta.get("fallback"):
@@ -44,8 +41,9 @@ def is_fallback_penalized(ctx: PipelineContext) -> bool:
         and not tmdb.get("error")
     )
     has_core = bool(p.title and p.title.strip()) and p.media_type in ("movie", "tv", "anime")
-    src = (ctx.raw.source or "").strip().lower()
-    if category == "unavailable" and has_core and (tmdb_confirmed or src in _STRUCTURED_SOURCES):
+    extra = ctx.raw.extra or {}
+    is_structured = bool(extra.get("structured_source") or extra.get("structured_media") or extra.get("web_source"))
+    if category == "unavailable" and has_core and (tmdb_confirmed or is_structured):
         return False
     return True
 

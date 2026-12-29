@@ -149,6 +149,18 @@ class YamlSiteAdapter(SiteAdapter):
         self.mode = mode
         self.source_file = source_file
         self.default_enabled = bool(spec.get("default_enabled", True))
+        self.default_poll_enabled = bool(
+            spec["default_poll_enabled"] if "default_poll_enabled" in spec else self.default_enabled
+        )
+        self.default_search_enabled = bool(spec.get("default_search_enabled", True))
+
+        raw_proxy_mode = spec.get("proxy_mode")
+        if raw_proxy_mode is None and "use_proxy" in spec and type(spec.get("use_proxy")) is bool:
+            raw_proxy_mode = "proxy" if spec["use_proxy"] else "direct"
+        proxy_mode = str(raw_proxy_mode or "inherit").strip().lower()
+        if proxy_mode not in ("inherit", "proxy", "direct"):
+            raise ValueError(f"站点 {site_id} 的 proxy_mode 必须是 inherit、proxy 或 direct")
+        self.default_proxy_mode = proxy_mode
 
         raw_types = spec.get("default_media_types") or ["movie", "tv"]
         if isinstance(raw_types, list):
@@ -242,11 +254,30 @@ class YamlSiteAdapter(SiteAdapter):
             if search.get("watermark_pattern")
             else self.watermark_re
         )
+        self.search_poster_re = _compile_optional(search.get("poster_pattern"), field_name="search.poster_pattern")
+        self.search_overview_re = _compile_optional(search.get("overview_pattern"), field_name="search.overview_pattern")
+        self.search_genres_re = _compile_optional(search.get("genres_pattern"), field_name="search.genres_pattern")
+        # 可选：二层作品页规则（如搜索结果进入作品详情页，页内再列出多条子下载页链接，再由 detail 规则提取磁力）
+        self.work_url_template = str(search.get("work_url_template") or "").strip()
+        self.sub_item_split = str(search.get("sub_item_split") or "")
+        self.sub_link_re = _compile_optional(search.get("sub_link_pattern"), field_name="search.sub_link_pattern")
+        self.sub_size_re = _compile_optional(search.get("sub_size_pattern"), field_name="search.sub_size_pattern")
+        self.sub_watermark_re = _compile_optional(
+            search.get("sub_watermark_pattern"),
+            field_name="search.sub_watermark_pattern",
+        )
+        self.work_title_re = _compile_optional(search.get("work_title_pattern"), field_name="search.work_title_pattern")
+        self.work_year_re = _compile_optional(search.get("work_year_pattern"), field_name="search.work_year_pattern")
         self._search_entries: dict[str, FeedEntry] = {}
+        self._sub_entries: dict[str, FeedEntry] = {}
 
     @property
     def supports_search(self) -> bool:
         return bool(self.search_path)
+
+    @property
+    def has_sub_items(self) -> bool:
+        return self.sub_link_re is not None
 
     def build_search_url(self, base_url: str, query: str) -> str:
         encoded = urllib.parse.quote((query or "").strip())
@@ -332,6 +363,9 @@ class YamlSiteAdapter(SiteAdapter):
                 size_re=self.search_size_re,
                 time_re=self.search_time_re,
                 watermark_re=self.search_watermark_re,
+                poster_re=self.search_poster_re,
+                overview_re=self.search_overview_re,
+                genres_re=self.search_genres_re,
             )
         if len(self._search_entries) > 256:
             self._search_entries.clear()
@@ -352,6 +386,10 @@ class YamlSiteAdapter(SiteAdapter):
                 self.default_media_types[0] if len(self.default_media_types) == 1 else "movie"
             )
             subtitle = " · ".join(p for p in (res_hint, entry.size_text, entry.published_at) if p)
+            poster = str(entry.extra.get("poster") or "").strip()
+            if poster and not re.match(r"^https?://", poster, re.I):
+                poster = urllib.parse.urljoin(base_url.rstrip("/") + "/", poster)
+            genres = entry.extra.get("genres") if isinstance(entry.extra.get("genres"), list) else []
             out.append({
                 "source": self.site_id,
                 "id": entry.entry_id,
@@ -360,7 +398,8 @@ class YamlSiteAdapter(SiteAdapter):
                 "year": year,
                 "media_type": media_type,
                 "category": self.label,
-                "poster": "",
+                "poster": poster,
+                "genres": genres,
                 "subtitle": subtitle,
                 "overview": str(entry.extra.get("description") or "")[:200],
             })
@@ -368,6 +407,17 @@ class YamlSiteAdapter(SiteAdapter):
 
     def get_cached_search_entry(self, entry_id: str) -> FeedEntry | None:
         return self._search_entries.get(entry_id)
+
+    def get_cached_sub_entry(self, item_id: str) -> FeedEntry | None:
+        return self._sub_entries.get(item_id)
+
+    def build_work_url(self, base_url: str, resource_id: str) -> str:
+        if not self.work_url_template:
+            return ""
+        path = self.work_url_template.replace("{id}", str(resource_id))
+        if re.match(r"^https?://", path, re.I):
+            return path
+        return base_url.rstrip("/") + "/" + path.lstrip("/")
 
     def _parse_rss_listing(
         self,
@@ -499,6 +549,9 @@ class YamlSiteAdapter(SiteAdapter):
         size_re: re.Pattern[str] | None = None,
         time_re: re.Pattern[str] | None = None,
         watermark_re: re.Pattern[str] | None = None,
+        poster_re: re.Pattern[str] | None = None,
+        overview_re: re.Pattern[str] | None = None,
+        genres_re: re.Pattern[str] | None = None,
     ) -> list[FeedEntry]:
         eff_link_re = link_re if link_re is not None else self.link_re
         assert eff_link_re is not None
@@ -532,6 +585,19 @@ class YamlSiteAdapter(SiteAdapter):
                 size_text = _first_match(eff_size_re, scope)
                 pub = _first_match(eff_time_re, scope)
                 has_wm = bool(eff_wm_re and eff_wm_re.search(scope))
+                extra: dict[str, Any] = {}
+                if poster_re is not None:
+                    p_val = _first_match(poster_re, scope)
+                    if p_val:
+                        extra["poster"] = p_val
+                if overview_re is not None:
+                    ov_val = _first_match(overview_re, scope)
+                    if ov_val:
+                        extra["description"] = ov_val
+                if genres_re is not None:
+                    g_raw = _first_match(genres_re, scope)
+                    if g_raw:
+                        extra["genres"] = [g.strip() for g in re.split(r"[,，/、|]+", g_raw) if g.strip()][:6]
                 entries.append(
                     FeedEntry(
                         site=self.site_id,
@@ -541,6 +607,7 @@ class YamlSiteAdapter(SiteAdapter):
                         size_text=size_text,
                         published_at=pub,
                         has_watermark=has_wm,
+                        extra=extra,
                     )
                 )
         return entries
@@ -593,6 +660,105 @@ class YamlSiteAdapter(SiteAdapter):
                 return urllib.parse.unquote(parts[2]).strip()
         return ""
 
+    def _extract_sub_items_work(
+        self,
+        entry: FeedEntry,
+        html_text: str,
+        base_url: str,
+    ) -> tuple[dict[str, Any], dict[str, ResolvedItem]]:
+        """二层作品页解析：从作品页提取多条子下载页链接，选定后再按 detail 规则拉取磁力。"""
+        assert self.sub_link_re is not None
+        sub_entries = self._parse_html_listing(
+            html_text,
+            base_url,
+            item_split=self.sub_item_split,
+            link_re=self.sub_link_re,
+            size_re=self.sub_size_re or self.listing_size_re,
+            watermark_re=self.sub_watermark_re or self.watermark_re,
+        )
+        title = _first_match(self.work_title_re, html_text) or _first_match(self.title_re, html_text) or entry.raw_title
+        year: int | None = None
+        yr_raw = _first_match(self.work_year_re, html_text) or _first_match(self.year_re, html_text)
+        if yr_raw.isdigit():
+            year = int(yr_raw)
+        else:
+            m_yr = _YEAR_FALLBACK_RE.search(title)
+            if m_yr:
+                year = int(m_yr.group(1))
+
+        if len(self._sub_entries) > 512:
+            self._sub_entries.clear()
+
+        res_rank = {"2160p": 4, "1080p": 3, "720p": 2}
+        ui_items: list[dict[str, Any]] = []
+        for sub in sub_entries[:80]:
+            name = re.sub(r"\s*\.torrent\s*$", "", sub.raw_title or "", flags=re.I).strip() or f"资源 #{sub.entry_id}"
+            size_text = sub.size_text
+            if not size_text:
+                m_sz = _SIZE_FALLBACK_RE.search(name)
+                if m_sz:
+                    size_text = m_sz.group(1)
+            parsed = parse_rules.regex_fields(f"{title}\n{name}")
+            if year is None and parsed.get("year"):
+                year = int(parsed["year"])
+            norm_res = resolution_name(name) or (str(parsed.get("resolution")) if parsed.get("resolution") else "其他")
+            ep_season = parsed.get("season") if isinstance(parsed.get("season"), int) else None
+            ep_list = [int(ep) for ep in (parsed.get("episodes") or []) if isinstance(ep, int)]
+            self._sub_entries[sub.entry_id] = FeedEntry(
+                site=self.site_id,
+                entry_id=sub.entry_id,
+                detail_url=sub.detail_url,
+                raw_title=name,
+                size_text=size_text,
+                published_at=sub.published_at,
+                has_watermark=sub.has_watermark,
+                extra={"show_title": title, "year": year},
+            )
+            ui_items.append({
+                "item_id": sub.entry_id,
+                "name": name,
+                "resolution": norm_res,
+                "raw_format": norm_res,
+                "season": ep_season,
+                "episode": ep_list[0] if len(ep_list) == 1 else None,
+                "episodes": ep_list,
+                "size": size_text,
+                "has_magnet": True,
+                "has_ed2k": False,
+                "has_watermark": sub.has_watermark,
+                "detail_url": sub.detail_url,
+            })
+
+        ui_items.sort(
+            key=lambda it: (
+                1 if it["has_watermark"] else 0,
+                -res_rank.get(it["resolution"], 1),
+                it["season"] if it["season"] is not None else 999,
+                it["episode"] if it["episode"] is not None else 9999,
+            )
+        )
+        seasons = sorted({int(it["season"]) for it in ui_items if it.get("season") is not None}, reverse=True)
+        resolutions = sorted(
+            {it["resolution"] for it in ui_items if it["resolution"]},
+            key=lambda r: (-res_rank.get(r, 0), r),
+        )
+        media_type = "tv" if (seasons or any(it["episodes"] for it in ui_items)) else (
+            self.default_media_types[0] if len(self.default_media_types) == 1 else "movie"
+        )
+        resource = {
+            "source": self.site_id,
+            "id": entry.entry_id,
+            "title": title or f"{self.label} #{entry.entry_id}",
+            "original_title": "",
+            "year": year,
+            "media_type": media_type,
+            "status_text": f"共 {len(ui_items)} 个版本" if ui_items else "暂无可用版本",
+            "seasons": seasons,
+            "resolutions": resolutions,
+            "items": ui_items,
+        }
+        return resource, {}
+
     def extract_work_downloads(
         self,
         entry: FeedEntry,
@@ -600,6 +766,9 @@ class YamlSiteAdapter(SiteAdapter):
         base_url: str,
     ) -> tuple[dict[str, Any], dict[str, ResolvedItem]]:
         """把自定义 YAML 站点的单个搜索结果展开为聚合搜片选片模型，并返回各条目对应的 ResolvedItem 缓存。"""
+        if self.has_sub_items and detail_html:
+            return self._extract_sub_items_work(entry, detail_html, base_url)
+
         pre_mag = str(entry.extra.get("magnet") or "")
         pre_ed2k = str(entry.extra.get("ed2k") or "")
         detail_text = detail_html or str(entry.extra.get("description") or "")
@@ -770,11 +939,12 @@ class YamlSiteAdapter(SiteAdapter):
 
         media_type: str | None = None
         probe = f"{release_title} {show_title} {_strip_html(detail_text)[:600]}"
+        raw_head = (detail_text or "")[:4000]
         if season is not None or episodes:
             media_type = "tv"
-        elif self.tv_hint_re and self.tv_hint_re.search(probe):
+        elif self.tv_hint_re and (self.tv_hint_re.search(raw_head) or self.tv_hint_re.search(probe)):
             media_type = "tv"
-        elif self.movie_hint_re and self.movie_hint_re.search(probe):
+        elif self.movie_hint_re and (self.movie_hint_re.search(raw_head) or self.movie_hint_re.search(probe)):
             media_type = "movie"
         elif len(self.default_media_types) == 1:
             media_type = self.default_media_types[0]

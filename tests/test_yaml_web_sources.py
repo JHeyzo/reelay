@@ -127,7 +127,7 @@ class TestYamlWebSources(unittest.TestCase):
             "magnet:?xt=urn:btih:fedcba9876543210fedcba9876543210fedcba98",
         )
 
-    def test_directory_loader_isolates_bad_yaml_and_preserves_builtin_btbtla(self):
+    def test_directory_loader_isolates_bad_yaml_and_has_zero_builtin_sites(self):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
             sites_dir = data_dir / "sites"
@@ -145,13 +145,12 @@ class TestYamlWebSources(unittest.TestCase):
             self.assertEqual(len(errors), 1)
             self.assertEqual(errors[0]["file"], "broken.yaml")
 
-            # 验证通过 data_dir 合并内置 btbtla 与自定义 YAML 站点，且 settings 校验放行自定义站点
+            # 主仓库零硬编码内置站点，仅加载 data_dir/sites 下的合法 YAML
             prev = paths.configured_data_dir()
             try:
                 paths.use_data_dir(data_dir)
                 adapters = all_adapters()
-                self.assertIn("btbtla", adapters)
-                self.assertIn("good_feed", adapters)
+                self.assertEqual(set(adapters.keys()), {"good_feed"})
                 self.assertEqual(len(yaml_load_errors()), 1)
 
                 normalized = config_mod.normalize_config({
@@ -169,7 +168,7 @@ class TestYamlWebSources(unittest.TestCase):
                     },
                 })
                 ws_sites = normalized["plugins"]["web_sources"]["sites"]
-                self.assertIn("btbtla", ws_sites)
+                self.assertEqual(set(ws_sites.keys()), {"good_feed"})
                 self.assertEqual(ws_sites["good_feed"]["base_url"], "https://mirror.good.example")
                 self.assertEqual(ws_sites["good_feed"]["media_types"], ["tv"])
             finally:
@@ -200,8 +199,9 @@ class TestYamlWebSources(unittest.TestCase):
                 listed = plugin.list_yaml_templates({})
                 self.assertEqual([t["site_id"] for t in listed["templates"]], ["my_custom_rss"])
 
+                # 非法站点 ID 仍被拦截
                 with self.assertRaises(ValueError):
-                    plugin.save_yaml_template({"content": sample.replace("my_custom_rss", "btbtla")})
+                    plugin.save_yaml_template({"content": sample.replace("my_custom_rss", "BAD ID!")})
 
                 deleted = plugin.delete_yaml_template({"site_id": "my_custom_rss"})
                 self.assertTrue(deleted["removed"])
@@ -380,10 +380,35 @@ class TestYamlWebSources(unittest.TestCase):
         org._cleanup(ctx2, drive_video)
         self.assertEqual(drive_video.deleted, [])
 
-    def test_web_sources_resolve_reuses_probe_cache_and_retries_transient_error(self):
+    def test_web_sources_resolve_reuses_probe_cache_for_two_level_yaml_site(self):
         from reelay.plugins.web_sources import WebSourcesPlugin
 
         plugin = WebSourcesPlugin()
+        adapter = YamlSiteAdapter({
+            "id": "demo_2lvl",
+            "label": "二层测试站",
+            "base_url": "https://demo.example",
+            "mode": "html",
+            "listing": {
+                "path": "/latest",
+                "link_pattern": r'<a href="(?P<url>/tdown/(?P<id>\d+)\.html)">(?P<title>[^<]+)</a>',
+            },
+            "search": {
+                "path": "/search/{query}",
+                "work_url_template": "/detail/{id}.html",
+                "sub_item_split": 'class="row"',
+                "sub_link_pattern": r'<a href="(?P<url>/tdown/(?P<id>\d+)\.html)">(?P<title>[^<]+)</a>',
+            },
+        })
+        from reelay.plugins.web_sources.models import FeedEntry
+
+        work_html = '<h1>测试电影</h1><div class="row"><a href="/tdown/12345.html">测试电影.2026.1080p.WEB-DL.mkv</a></div>'
+        adapter.extract_work_downloads(
+            FeedEntry(site="demo_2lvl", entry_id="999", detail_url="https://demo.example/detail/999.html", raw_title="测试电影"),
+            work_html,
+            "https://demo.example",
+        )
+
         calls = {"count": 0}
         sample_html = (
             "<html><head><title>测试电影 2026</title></head><body>"
@@ -392,29 +417,26 @@ class TestYamlWebSources(unittest.TestCase):
             "</body></html>"
         )
 
-        def flaky_fetcher(url: str, **kwargs) -> str:
+        def counting_fetcher(url: str, **kwargs) -> str:
             calls["count"] += 1
-            if calls["count"] == 1:
-                raise TimeoutError("transient network hiccup")
             return sample_html
 
-        plugin._fetcher = flaky_fetcher
-        # 模拟 runtime 配置为空时 _site_fetch_params 走默认值
+        plugin._fetcher = counting_fetcher
         plugin._site_fetch_params = lambda sid: (  # type: ignore[method-assign]
-            all_adapters()["btbtla"],
-            "https://www.btbtla.com",
+            adapter,
+            "https://demo.example",
             False,
             8.0,
             {},
         )
-        # 第一次请求超时 -> 自动重试成功并写入 _resolved_cache
-        probed = plugin.probe_site_hashes("btbtla", ["12345"])
+        # 第一次测活请求详情页并写入 _resolved_cache
+        probed = plugin.probe_site_hashes("demo_2lvl", ["12345"])
         self.assertIn("12345", probed)
-        self.assertEqual(calls["count"], 2)
+        self.assertEqual(calls["count"], 1)
 
         # 紧接着提交同一条 -> 直接命中缓存，不再发起网络请求
-        resolved = plugin.resolve_site_items("btbtla", "999", ["12345"])
-        self.assertEqual(calls["count"], 2)
+        resolved = plugin.resolve_site_items("demo_2lvl", "999", ["12345"])
+        self.assertEqual(calls["count"], 1)
         self.assertTrue(resolved["urls"])
 
     def test_p115_trash_files_and_prune_removes_empty_season_and_show_dirs_only(self):
@@ -543,7 +565,7 @@ class TestYamlWebSources(unittest.TestCase):
         self.assertEqual(set(res["pruned_dirs"]), {"511", "510", "610"})
         self.assertNotIn("600", res["pruned_dirs"])
 
-    def test_yysub_media_probe_checks_all_12_items_without_truncating_at_8(self):
+    def test_external_media_probe_checks_all_12_items_without_truncating_at_8(self):
         from reelay.core.bootstrap import open_service
 
         async def _run():
@@ -552,10 +574,22 @@ class TestYamlWebSources(unittest.TestCase):
                 try:
                     ids = [f"item{i}" for i in range(12)]
 
-                    class _FakeClient:
-                        def fetch_link(self, tid: str, way: str = "magnet", rid: str | None = None) -> str:
-                            idx = int(tid.replace("item", ""))
-                            return f"magnet:?xt=urn:btih:{idx:040x}"
+                    class _FakeExtMediaPlugin:
+                        name = "ext_hub"
+                        provides = {
+                            "list_media_sources": "list_sources",
+                            "probe_media_hashes": "probe_hashes",
+                        }
+
+                        def list_sources(self) -> list[dict]:
+                            return [{"id": "ext_hub", "label": "外部资源站", "enabled": True}]
+
+                        def probe_hashes(self, source_id: str, rid: str, item_ids: list[str]) -> dict[str, str]:
+                            out = {}
+                            for tid in item_ids:
+                                idx = int(tid.replace("item", ""))
+                                out[tid] = f"magnet:?xt=urn:btih:{idx:040x}"
+                            return out
 
                     def _fake_probe(hashes: list[str]):
                         return (
@@ -563,11 +597,9 @@ class TestYamlWebSources(unittest.TestCase):
                             2,
                         )
 
-                    with (
-                        patch.object(svc, "_yysub_client", return_value=_FakeClient()),
-                        patch("reelay.core.tracker_probe.probe_infohashes", side_effect=_fake_probe),
-                    ):
-                        res = await svc.media_probe("yysub", "42", ids)
+                    svc.pipeline.reg.listeners.setdefault("ext_test", []).append(_FakeExtMediaPlugin())
+                    with patch("reelay.core.tracker_probe.probe_infohashes", side_effect=_fake_probe):
+                        res = await svc.media_probe("ext_hub", "42", ids)
                     self.assertEqual(len(res["results"]), 12)
                     self.assertEqual(set(res["results"].keys()), set(ids))
                     self.assertEqual(res["trackers_ok"], 2)
@@ -658,7 +690,7 @@ detail:
 
         asyncio.run(_run())
 
-    def test_lookup_metadata_skips_btbtla_when_site_disabled(self):
+    def test_lookup_metadata_skips_disabled_site(self):
         from reelay.core import runtime
         from reelay.plugins.web_sources import WebSourcesPlugin
 
@@ -671,8 +703,19 @@ detail:
             return ""
 
         plugin._fetcher = _should_not_fetch
-        cfg = {"plugins": {"web_sources": {"sites": {"btbtla": {"enabled": False}}}}}
-        with runtime.scope(cfg=cfg):
+        adapter = YamlSiteAdapter({
+            "id": "demo_meta",
+            "label": "演示站",
+            "base_url": "https://demo.example",
+            "mode": "html",
+            "listing": {"path": "/list", "link_pattern": r'<a href="(?P<url>/item/(?P<id>\d+))">(?P<title>[^<]+)</a>'},
+            "search": {"path": "/search?q={query}"},
+        })
+        cfg = {"plugins": {"web_sources": {"sites": {"demo_meta": {"enabled": False}}}}}
+        with (
+            patch("reelay.plugins.web_sources.all_adapters", return_value={"demo_meta": adapter}),
+            runtime.scope(cfg=cfg),
+        ):
             res = plugin.lookup_metadata("沙丘", year=2021)
         self.assertIsNone(res)
         self.assertFalse(called)

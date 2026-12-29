@@ -1,4 +1,4 @@
-"""裸链预识别（115 分享 / 电驴 / 磁力，AI 与无 AI 规则双模式）及 YYSUB 并发缓存提速测试。"""
+"""裸链预识别（115 分享 / 电驴 / 磁力，AI 与无 AI 规则双模式）及外部资源渠道插件缓存与直存测试。"""
 from __future__ import annotations
 
 import tempfile
@@ -6,67 +6,89 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from reelay.core import ai, tmdb, yysub
+from reelay.core import ai, tmdb
 from reelay.core.bootstrap import open_service
 from reelay.core.contracts import TaskState
 
 
-class _CountingYysubClient(yysub.YysubClient):
-    """统计调用次数的模拟 YYSUB 客户端，验证并发拉取与换链缓存复用。"""
+class _CountingExternalMediaPlugin:
+    """统计调用次数的模拟外部资源渠道插件，验证详情缓存与测活/直存统一路由。"""
+
+    name = "ext_media"
+    label = "外部资源站"
+    ui_category = "media_source"
+    provides = {
+        "list_media_sources": "list_sources",
+        "search_media_source": "search_source",
+        "fetch_media_resource": "fetch_resource",
+        "probe_media_hashes": "probe_hashes",
+        "resolve_media_items": "resolve_items",
+    }
 
     def __init__(self) -> None:
-        super().__init__(base_url="https://www.yysub.cc", cookie="PHPSESSID=test; GINFO=uid%3D1001")
-        self.list_calls = 0
-        self.detail_calls = 0
-        self.link_calls: list[str] = []
+        self.resource_calls = 0
+        self.probe_calls: list[list[str]] = []
+        self.resolve_calls: list[list[str]] = []
 
-    def fetch_list(self, rid: str) -> yysub.YysubResourceList:
-        self.list_calls += 1
-        return yysub.YysubResourceList(
-            rid=rid,
-            title="测试美剧",
-            category="美剧",
-            status_text="连载中",
-            seasons=[1],
-            formats=["WEB-1080P"],
-            items=[
-                yysub.YysubItem(
-                    item_id="9001",
-                    format="WEB-1080P",
-                    season=1,
-                    episode=1,
-                    name="Test.Show.S01E01.1080p.WEB-DL.mkv",
-                    size="1.5 GB",
-                    has_magnet=True,
-                    has_ed2k=False,
-                ),
-                yysub.YysubItem(
-                    item_id="9002",
-                    format="WEB-1080P",
-                    season=1,
-                    episode=2,
-                    name="Test.Show.S01E02.1080p.WEB-DL.mkv",
-                    size="1.6 GB",
-                    has_magnet=True,
-                    has_ed2k=False,
-                ),
+    def list_sources(self) -> list[dict]:
+        return [{"id": "ext_media", "label": "外部资源站", "enabled": True}]
+
+    def search_source(self, source_id: str, query: str) -> list[dict]:
+        return [{"source": "ext_media", "id": "43319", "title": "测试美剧", "year": 2025}]
+
+    def fetch_resource(self, source_id: str, rid: str) -> dict:
+        self.resource_calls += 1
+        return {
+            "source": "ext_media",
+            "id": rid,
+            "title": "测试美剧",
+            "media_type": "tv",
+            "seasons": [1],
+            "resolutions": ["1080p"],
+            "items": [
+                {
+                    "item_id": "9001",
+                    "name": "Test.Show.S01E01.1080p.WEB-DL.mkv",
+                    "season": 1,
+                    "episode": 1,
+                    "resolution": "1080p",
+                    "size": "1.5 GB",
+                },
+                {
+                    "item_id": "9002",
+                    "name": "Test.Show.S01E02.1080p.WEB-DL.mkv",
+                    "season": 1,
+                    "episode": 2,
+                    "resolution": "1080p",
+                    "size": "1.6 GB",
+                },
             ],
-        )
+        }
 
-    def fetch_detail(self, rid: str) -> yysub.YysubDetail:
-        self.detail_calls += 1
-        return yysub.YysubDetail(
-            rid=rid,
-            title="测试美剧",
-            original_title="Test Show",
-            year=2025,
-            category="美剧",
-        )
+    def probe_hashes(self, source_id: str, rid: str, item_ids: list[str]) -> dict[str, str]:
+        self.probe_calls.append(list(item_ids))
+        return {
+            iid: ("aa" if iid == "9001" else "bb") * 20
+            for iid in item_ids
+        }
 
-    def fetch_link(self, item_id: str, *, way: int = yysub.LINK_WAY_MAGNET, rid: str | None = None) -> str:
-        self.link_calls.append(item_id)
-        digest = ("aa" if item_id == "9001" else "bb") * 20
-        return f"magnet:?xt=urn:btih:{digest}"
+    def resolve_items(self, source_id: str, rid: str, item_ids: list[str], *, season: int | None = None) -> dict:
+        self.resolve_calls.append(list(item_ids))
+        urls = [f"magnet:?xt=urn:btih:{('aa' if iid == '9001' else 'bb') * 20}" for iid in item_ids]
+        return {
+            "source": "ext_media",
+            "text": "《测试美剧》 S01E01-E02\n" + "\n".join(urls),
+            "urls": urls,
+            "structured_media": {
+                "title": "测试美剧",
+                "media_type": "tv",
+                "year": 2025,
+                "season": 1,
+                "episodes": [1, 2],
+                "resolution": "1080p",
+                "source_label": "外部资源站",
+            },
+        }
 
 
 class _PreviewShareStorage:
@@ -193,36 +215,34 @@ class LinkPreviewDualModeTests(unittest.IsolatedAsyncioTestCase):
                 svc.store.close()
 
 
-class YysubSpeedupCacheTests(unittest.IsolatedAsyncioTestCase):
-    async def test_yysub_bundle_and_probe_link_cache_avoid_duplicate_requests(self):
+class ExternalMediaSourceCacheTests(unittest.IsolatedAsyncioTestCase):
+    async def test_external_media_resource_cache_probe_and_direct_submit(self):
         with tempfile.TemporaryDirectory() as tmp:
             svc = open_service(Path(tmp))
             try:
                 svc.pipeline.cfg["save_dirs"] = {"默认": "100", "剧集": "200"}
                 svc.pipeline.save_dirs = {"默认": "100", "剧集": "200"}
-                counting = _CountingYysubClient()
+                plugin = _CountingExternalMediaPlugin()
+                svc.pipeline.reg.listeners.setdefault("ext_test", []).append(plugin)
 
-                with (
-                    mock.patch.object(svc, "_yysub_client", return_value=counting),
-                    mock.patch("reelay.core.tracker_probe.probe_infohashes", return_value=({}, 1)),
-                ):
-                    # 1. 打开详情页：拉 1 次 list + 1 次 detail
-                    res = await svc.yysub_resource("43319")
-                    self.assertEqual(res["title"], "测试美剧")
-                    self.assertEqual(counting.list_calls, 1)
-                    self.assertEqual(counting.detail_calls, 1)
+                with mock.patch("reelay.core.tracker_probe.probe_infohashes", return_value=({}, 1)):
+                    # 1. 打开详情页两次：命中 5 分钟缓存，插件仅被拉取 1 次
+                    res1 = await svc.media_resource("ext_media", "43319")
+                    res2 = await svc.media_resource("ext_media", "43319")
+                    self.assertEqual(res1["title"], "测试美剧")
+                    self.assertEqual(res2["title"], "测试美剧")
+                    self.assertEqual(plugin.resource_calls, 1)
 
-                    # 2. 测活：拉取 9001、9002 两条磁力并自动写入换链缓存
-                    await svc.media_probe("yysub", "43319", ["9001", "9002"])
-                    self.assertEqual(sorted(counting.link_calls), ["9001", "9002"])
+                    # 2. 测活：路由到外部插件的 probe_media_hashes 能力
+                    await svc.media_probe("ext_media", "43319", ["9001", "9002"])
+                    self.assertEqual(plugin.probe_calls, [["9001", "9002"]])
 
-                    # 3. 紧接着点直接收进 115：list/detail 与 9001/9002 磁力全部命中缓存，零重复网络请求！
+                    # 3. 直接收进 115：路由到外部插件的 resolve_media_items 并进入 QUEUED
                     with mock.patch.object(tmdb, "api_key", return_value=None):
-                        task = await svc.yysub_submit("43319", ["9001", "9002"], save_dir_alias="剧集")
+                        task = await svc.media_submit("ext_media", "43319", ["9001", "9002"], save_dir_alias="剧集")
                     self.assertEqual(task["state"], TaskState.QUEUED.value)
-                    self.assertEqual(counting.list_calls, 1)
-                    self.assertEqual(counting.detail_calls, 1)
-                    self.assertEqual(len(counting.link_calls), 2)
+                    self.assertEqual(task["context"]["raw"]["source"], "ext_media")
+                    self.assertEqual(plugin.resolve_calls, [["9001", "9002"]])
             finally:
                 svc.store.close()
 

@@ -32,6 +32,7 @@ def router(service, registry) -> APIRouter:
 
     @api.get("/api/config")
     async def get_config():
+        registry.sync_external_plugins()
         config = service.get_config()
         return {
             "config": config,
@@ -64,6 +65,7 @@ def router(service, registry) -> APIRouter:
         扩展不接触 Web 框架，ValueError / TypeError 视为输入有误（422）。
         扩展未安装或没有声明这个动作时返回 404，删除插件目录不会让接口报错。
         """
+        registry.sync_external_plugins()
         method = registry.action(name, action)
         if method is None:
             raise HTTPException(status_code=404, detail=f"扩展 {name} 没有动作 {action}")

@@ -1,4 +1,4 @@
-"""结构化来源解析（免 AI 降级）、未配置 AI 的置信度逻辑、BT影视站内搜索与免审直通 115 回归测试。"""
+"""结构化来源解析（免 AI 降级）、未配置 AI 的置信度逻辑、二层 YAML 站内搜索与免审直通 115 回归测试。"""
 from __future__ import annotations
 
 import asyncio
@@ -7,12 +7,79 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from reelay.core import confidence
-from reelay.core.contracts import Decision, PipelineContext, RawMessage, TaskState
+from reelay.core import confidence, paths
 from reelay.core.bootstrap import open_service
-from reelay.plugins.web_sources.adapters.btbtla import BtbtlaAdapter
+from reelay.core.contracts import Decision, ParsedResource, PipelineContext, RawMessage, TaskState
+from reelay.plugins.web_sources.adapters import reload_yaml_adapters
+from reelay.plugins.web_sources.adapters.yaml_site import YamlSiteAdapter
 from reelay.providers.decision import DefaultDecision
 from reelay.providers.parser import LLMParser
+
+TWO_LEVEL_SITE_SPEC = {
+    "id": "demo_bt",
+    "label": "示例二层站",
+    "base_url": "https://demo.bt.example",
+    "mode": "html",
+    "default_enabled": True,
+    "listing": {
+        "path": "/tt/gxlist.html",
+        "link_pattern": r'<a[^>]+href=["\'](?P<url>/tdown/(?P<id>\d+)\.html)["\'][^>]*>(?P<title>.*?)</a>',
+    },
+    "detail": {
+        "title_pattern": r'<h1[^>]*class="[^"]*page-title[^"]*"[^>]*>(.*?)</h1>',
+        "release_title_pattern": r'<span[^>]*class="[^"]*video-info-itemtitle[^"]*"[^>]*>\s*种子片名[^<]*</span>\s*<div[^>]*class="[^"]*video-info-item[^"]*"[^>]*>(.*?)</div>',
+        "year_pattern": r'<a[^>]*class="[^"]*tag-link[^"]*"[^>]*>\s*((?:19|20)\d{2})\s*</a>',
+        "size_pattern": r'<span[^>]*class="[^"]*video-info-itemtitle[^"]*"[^>]*>\s*影片大小[^<]*</span>\s*<div[^>]*class="[^"]*video-info-item[^"]*"[^>]*>(.*?)</div>',
+        "media_type_tv_pattern": r'video-tag-icon[^>]*>[^<]*TV',
+    },
+    "search": {
+        "path": "/search/{query}",
+        "mode": "html",
+        "item_split": 'class="module-item"',
+        "link_pattern": r'<a[^>]+href=["\'](?P<url>/detail/(?P<id>\d+)\.html)["\'][^>]*title=["\'](?P<title>[^"\']+)["\']',
+        "poster_pattern": r'<img[^>]+(?:data-src|src)=["\']([^"\']+)["\']',
+        "overview_pattern": r'class="[^"]*video-text[^"]*"[^>]*>(.*?)</div>',
+        "genres_pattern": r'class="[^"]*video-class[^"]*"[^>]*>(.*?)</span>',
+        "work_url_template": "/detail/{id}.html",
+        "work_title_pattern": r'<h1[^>]*class="[^"]*page-title[^"]*"[^>]*>(.*?)</h1>',
+        "work_year_pattern": r'<a[^>]*class="[^"]*tag-link[^"]*"[^>]*>\s*((?:19|20)\d{2})\s*</a>',
+        "sub_item_split": 'class="module-row-info"',
+        "sub_link_pattern": r'<a[^>]+href=["\'](?P<url>/tdown/(?P<id>\d+)\.html)["\'][^>]*>(?P<title>.*?)</a>',
+        "sub_size_pattern": r'\[([0-9.]+\s*(?:GB|MB|TB|G|M))\]',
+        "sub_watermark_pattern": r'class=["\']wk["\']|\[水印\]',
+    },
+}
+
+TWO_LEVEL_SITE_YAML = """id: demo_bt
+label: 示例二层站
+base_url: https://demo.bt.example
+mode: html
+default_enabled: true
+listing:
+  path: /tt/gxlist.html
+  link_pattern: '<a[^>]+href=["''](?P<url>/tdown/(?P<id>\\d+)\\.html)["''][^>]*>(?P<title>.*?)</a>'
+detail:
+  title_pattern: '<h1[^>]*class="[^"]*page-title[^"]*"[^>]*>(.*?)</h1>'
+  release_title_pattern: '<span[^>]*class="[^"]*video-info-itemtitle[^"]*"[^>]*>\\s*种子片名[^<]*</span>\\s*<div[^>]*class="[^"]*video-info-item[^"]*"[^>]*>(.*?)</div>'
+  year_pattern: '<a[^>]*class="[^"]*tag-link[^"]*"[^>]*>\\s*((?:19|20)\\d{2})\\s*</a>'
+  size_pattern: '<span[^>]*class="[^"]*video-info-itemtitle[^"]*"[^>]*>\\s*影片大小[^<]*</span>\\s*<div[^>]*class="[^"]*video-info-item[^"]*"[^>]*>(.*?)</div>'
+  media_type_tv_pattern: 'video-tag-icon[^>]*>(?:<[^>]+>|\\s)*TV'
+search:
+  path: /search/{query}
+  mode: html
+  item_split: 'class="module-item"'
+  link_pattern: '<a[^>]+href=["''](?P<url>/detail/(?P<id>\\d+)\\.html)["''][^>]*title=["''](?P<title>[^"'']+)["'']'
+  poster_pattern: '<img[^>]+(?:data-src|src)=["'']([^"'']+)["'']'
+  overview_pattern: 'class="[^"]*video-text[^"]*"[^>]*>(.*?)</div>'
+  genres_pattern: 'class="[^"]*video-class[^"]*"[^>]*>(.*?)</span>'
+  work_url_template: '/detail/{id}.html'
+  work_title_pattern: '<h1[^>]*class="[^"]*page-title[^"]*"[^>]*>(.*?)</h1>'
+  work_year_pattern: '<a[^>]*class="[^"]*tag-link[^"]*"[^>]*>\\s*((?:19|20)\\d{2})\\s*</a>'
+  sub_item_split: 'class="module-row-info"'
+  sub_link_pattern: '<a[^>]+href=["''](?P<url>/tdown/(?P<id>\\d+)\\.html)["''][^>]*>(?P<title>.*?)</a>'
+  sub_size_pattern: '\\[([0-9.]+\\s*(?:GB|MB|TB|G|M))\\]'
+  sub_watermark_pattern: 'class=["'']wk["'']|\\[水印\\]'
+"""
 
 SAMPLE_BT_SEARCH_HTML = """
 <div class="module-items">
@@ -77,8 +144,8 @@ SAMPLE_BT_TDOWN_HTML = """
 class StructuredParseAndConfidenceTests(unittest.IsolatedAsyncioTestCase):
     async def test_structured_web_source_bypasses_llm_fallback_and_caps(self):
         raw = RawMessage(
-            source="yysub",
-            msg_id="yysub-1",
+            source="ext_media",
+            msg_id="ext-1",
             text="《大楼里只有谋杀》 2021 第6季\nmagnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
             urls=["magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"],
             extra={
@@ -90,7 +157,7 @@ class StructuredParseAndConfidenceTests(unittest.IsolatedAsyncioTestCase):
                     "episodes": [1, 2, 3, 4, 5],
                     "resolution": "1080p",
                     "size": "1.42 GB",
-                    "source_label": "YYSUB",
+                    "source_label": "外部资源渠道",
                 }
             },
         )
@@ -130,17 +197,25 @@ class StructuredParseAndConfidenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("parse_fallback", ctx.meta["confidence"]["caps"])
 
 
-class BtbtlaSearchAndDirectSubmitTests(unittest.IsolatedAsyncioTestCase):
-    def test_btbtla_parse_search_and_work_downloads(self):
-        adapter = BtbtlaAdapter()
-        found = adapter.parse_search(SAMPLE_BT_SEARCH_HTML, "https://www.btbtla.com")
+class TwoLevelSiteSearchAndDirectSubmitTests(unittest.IsolatedAsyncioTestCase):
+    def test_yaml_two_level_parse_search_and_work_downloads(self):
+        adapter = YamlSiteAdapter(TWO_LEVEL_SITE_SPEC)
+        found = adapter.parse_search(SAMPLE_BT_SEARCH_HTML, "https://demo.bt.example")
         self.assertEqual(len(found), 1)
-        self.assertEqual(found[0]["source"], "btbtla")
+        self.assertEqual(found[0]["source"], "demo_bt")
         self.assertEqual(found[0]["id"], "3435306")
         self.assertEqual(found[0]["title"], "沙丘")
         self.assertIn("厄拉科斯", found[0]["overview"])
 
-        work = adapter.parse_work_downloads(SAMPLE_BT_WORK_HTML, "27428796", "https://www.btbtla.com")
+        from reelay.plugins.web_sources.models import FeedEntry
+
+        work_entry = FeedEntry(
+            site="demo_bt",
+            entry_id="27428796",
+            detail_url="https://demo.bt.example/detail/27428796.html",
+            raw_title="大楼里只有谋杀",
+        )
+        work, _ = adapter.extract_work_downloads(work_entry, SAMPLE_BT_WORK_HTML, "https://demo.bt.example")
         self.assertEqual(work["title"], "大楼里只有谋杀")
         self.assertEqual(work["media_type"], "tv")
         self.assertEqual(work["seasons"], [6])
@@ -150,28 +225,45 @@ class BtbtlaSearchAndDirectSubmitTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(work["items"][0]["has_watermark"])
         self.assertTrue(work["items"][-1]["has_watermark"])
 
-    async def test_media_submit_btbtla_direct_to_queued_skipping_review(self):
+    async def test_media_submit_two_level_yaml_direct_to_queued_skipping_review(self):
         with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch(
-                "reelay.plugins.web_sources.http_client.fetch_html",
-                return_value=SAMPLE_BT_TDOWN_HTML,
-            ):
-                svc = open_service(Path(tmp))
-                try:
-                    task = await svc.media_submit("btbtla", "27428796", ["1002"])
-                    self.assertEqual(task["state"], TaskState.QUEUED.value)
-                    self.assertEqual(task["context"]["raw"]["source"], "btbtla")
-                    self.assertEqual(task["context"]["parsed"]["title"], "大楼里只有谋杀")
-                    self.assertEqual(task["context"]["parsed"]["season"], 6)
-                    self.assertEqual(task["context"]["parsed"]["episodes"], [1])
-                finally:
-                    svc.store.close()
+            tmp_path = Path(tmp)
+            sdir = tmp_path / "sites"
+            sdir.mkdir(parents=True, exist_ok=True)
+            (sdir / "demo_bt.yaml").write_text(TWO_LEVEL_SITE_YAML, encoding="utf-8")
 
-    def test_legacy_yysub_fallback_task_dynamically_cleared(self):
-        from reelay.core.contracts import ParsedResource
+            def _fake_fetch(url: str, **kwargs) -> str:
+                if "/detail/" in url:
+                    return SAMPLE_BT_WORK_HTML
+                if "/tdown/" in url:
+                    return SAMPLE_BT_TDOWN_HTML
+                raise AssertionError(f"unexpected url: {url}")
 
+            prev = paths.configured_data_dir()
+            paths.use_data_dir(tmp_path)
+            reload_yaml_adapters()
+            try:
+                with mock.patch("reelay.plugins.web_sources.http_client.fetch_html", side_effect=_fake_fetch):
+                    svc = open_service(tmp_path)
+                    try:
+                        # 先拉一次作品页填充二层子项映射，再选中 1002 直存
+                        work = await svc.media_resource("demo_bt", "27428796")
+                        self.assertEqual(len(work["items"]), 3)
+                        task = await svc.media_submit("demo_bt", "27428796", ["1002"])
+                        self.assertEqual(task["state"], TaskState.QUEUED.value)
+                        self.assertEqual(task["context"]["raw"]["source"], "demo_bt")
+                        self.assertEqual(task["context"]["parsed"]["title"], "大楼里只有谋杀")
+                        self.assertEqual(task["context"]["parsed"]["season"], 6)
+                        self.assertEqual(task["context"]["parsed"]["episodes"], [1])
+                    finally:
+                        svc.store.close()
+            finally:
+                paths.use_data_dir(prev)
+                reload_yaml_adapters()
+
+    def test_legacy_structured_fallback_task_dynamically_cleared(self):
         ctx = PipelineContext(
-            raw=RawMessage(source="yysub", msg_id="old-1", text="《坏猴子》"),
+            raw=RawMessage(source="ext_media", msg_id="old-1", text="《坏猴子》", extra={"structured_media": {"title": "坏猴子"}}),
             parsed=ParsedResource(
                 is_media=True,
                 media_type="tv",
@@ -194,72 +286,54 @@ class BtbtlaSearchAndDirectSubmitTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(score, 1.0)
         self.assertNotIn("parse_fallback", caps)
 
-    def test_yysub_s00_without_positive_episode_treated_as_movie(self):
-        from reelay.core import yysub, yysub_poller
-
-        res_list = yysub.YysubResourceList(rid="999", title="你能看到一切", category="电影")
-        item = yysub.YysubItem(
-            item_id="1",
-            format="WEB-2160P",
-            season=0,
-            episode=None,
-            name="You.Can.See.Everything.2026.2160p",
-            size="6.95 GiB",
-            has_magnet=True,
-            has_ed2k=False,
-        )
-        sm = yysub_poller.build_structured_media(
-            res_list,
-            [(item, "magnet:?xt=urn:btih:1111111111111111111111111111111111111111")],
-            season=0,
-            year=2026,
-            original_title="You Can See Everything",
-            imdb_id="tt1234567",
-            overview="站点自带剧情简介",
-        )
-        self.assertEqual(sm["media_type"], "movie")
-        self.assertIsNone(sm["season"])
-        self.assertEqual(sm["imdb_id"], "tt1234567")
-        self.assertEqual(sm["overview"], "站点自带剧情简介")
-
-    async def test_tmdb_missing_falls_back_to_btbtla_metadata(self):
+    async def test_tmdb_missing_falls_back_to_web_source_metadata(self):
         from reelay.plugins.tmdb_enrich import TmdbEnrich
 
         with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch(
-                "reelay.plugins.web_sources.http_client.fetch_html",
-                return_value=SAMPLE_BT_SEARCH_HTML,
-            ):
-                svc = open_service(Path(tmp))
-                try:
-                    raw = RawMessage(
-                        source="@channel",
-                        msg_id="m-dune",
-                        text="《沙丘》 2021",
-                    )
-                    from reelay.core.contracts import ParsedResource
+            tmp_path = Path(tmp)
+            sdir = tmp_path / "sites"
+            sdir.mkdir(parents=True, exist_ok=True)
+            (sdir / "demo_bt.yaml").write_text(TWO_LEVEL_SITE_YAML, encoding="utf-8")
 
-                    ctx = PipelineContext(
-                        raw=raw,
-                        parsed=ParsedResource(
-                            is_media=True,
-                            media_type="movie",
-                            title="沙丘",
-                            year=2021,
-                            magnet=[{"url": "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "d"}],
-                        ),
-                    )
-                    hook = TmdbEnrich()
-                    with svc.pipeline.scope(ctx):
-                        await hook.run(ctx)
-                    self.assertEqual(ctx.parsed.raw_fields.get("metadata_source"), "BT影视")
-                    self.assertIn("厄拉科斯", ctx.parsed.raw_fields.get("overview", ""))
-                    self.assertEqual(
-                        ctx.parsed.raw_fields.get("poster_path"),
-                        "https://image.tmdb.org/t/p/w200/dune.jpg",
-                    )
-                finally:
-                    svc.store.close()
+            prev = paths.configured_data_dir()
+            paths.use_data_dir(tmp_path)
+            reload_yaml_adapters()
+            try:
+                with mock.patch(
+                    "reelay.plugins.web_sources.http_client.fetch_html",
+                    return_value=SAMPLE_BT_SEARCH_HTML,
+                ):
+                    svc = open_service(tmp_path)
+                    try:
+                        raw = RawMessage(
+                            source="@channel",
+                            msg_id="m-dune",
+                            text="《沙丘》 2021",
+                        )
+                        ctx = PipelineContext(
+                            raw=raw,
+                            parsed=ParsedResource(
+                                is_media=True,
+                                media_type="movie",
+                                title="沙丘",
+                                year=2021,
+                                magnet=[{"url": "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "d"}],
+                            ),
+                        )
+                        hook = TmdbEnrich()
+                        with svc.pipeline.scope(ctx):
+                            await hook.run(ctx)
+                        self.assertEqual(ctx.parsed.raw_fields.get("metadata_source"), "示例二层站")
+                        self.assertIn("厄拉科斯", ctx.parsed.raw_fields.get("overview", ""))
+                        self.assertEqual(
+                            ctx.parsed.raw_fields.get("poster_path"),
+                            "https://image.tmdb.org/t/p/w200/dune.jpg",
+                        )
+                    finally:
+                        svc.store.close()
+            finally:
+                paths.use_data_dir(prev)
+                reload_yaml_adapters()
 
 
 if __name__ == "__main__":

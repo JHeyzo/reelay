@@ -87,7 +87,6 @@ export const CONFIG_SECTIONS = [
   { label: '识别后转发', tab: 'common', paths: ['forward'] },
   { label: '监听来源', tab: 'sources', paths: ['sources'] },
   { label: '网页资源站', tab: 'sources', paths: ['plugins.web_sources'] },
-  { label: 'YYSUB', tab: 'sources', paths: ['yysub'] },
   { label: '文件重命名整理', tab: 'sources', paths: ['plugins.organizer'] },
   { label: '本地库去重', tab: 'sources', paths: ['plugins.local_library'] },
   { label: '识别准确度', tab: 'advanced', paths: ['defaults.confidence_threshold', 'defaults.llm_response_format'] },
@@ -104,7 +103,7 @@ export const CONFIG_SECTIONS = [
 ];
 /** 设置页负责的配置块（插件页负责 providers、defaults 与 plugins）。追剧订阅与不再接收的作品存在数据库里，不在配置中。 */
 export const SYSTEM_KEYS = ['save_dirs', 'defaults', 'sources', 'forward', 'approval', 'ai', 'release',
-  'llm', 'tmdb', 'telegram', 'yysub', 'media_server', 'downstream', 'p115', 'proxy', 'runtime'];
+  'llm', 'tmdb', 'telegram', 'media_server', 'downstream', 'p115', 'proxy', 'runtime'];
 export const PLUGIN_KEYS = ['providers', 'defaults', 'plugins'];
 
 /**

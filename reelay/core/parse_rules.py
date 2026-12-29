@@ -261,11 +261,11 @@ _FILE_YEAR_RE = re.compile(
 # 「更新至第 8 集」「全 36 集」「共 12 集」「12 集全」：从第 1 集到这一集
 _UPTO_RE = re.compile(rf"(?:更新至|更至|更新到|更到){_SP}第?{_SP}(\d{{1,4}})|(?:全|共){_SP}(\d{{1,4}}){_SP}[集话話]"
                       rf"|(\d{{1,4}}){_SP}[集话話]全")
-# 写明的集与区间：S01E05、S01E01-E05、E05、EP01-EP03、第 5 集、第 1-3 集
+# 写明的集与区间：S01E05、S01E01-E05、S01E01-05、E05、E001-100、EP01-EP03、第 5 集、第 1-3 集
 _EPISODES_RE = re.compile(
-    rf"(?i)(?<![0-9])S\d{{1,2}}[ \t._-]*EP?(\d{{1,4}})(?:{_RANGE}(?:S\d{{1,2}})?EP?(\d{{1,4}}))?(?!\d)"
+    rf"(?i)(?<![0-9])S\d{{1,2}}[ \t._-]*EP?(\d{{1,4}})(?:{_RANGE}(?:S\d{{1,2}})?(?:EP?)?(\d{{1,4}})(?![0-9a-z]|(?:\.\d(?!\d))))?(?!\d)"
     rf"|第{_SP}(\d{{1,4}})(?:{_RANGE}第?{_SP}(\d{{1,4}}))?{_SP}[集话話]"
-    rf"|(?<![a-z0-9])EP?(\d{{1,4}})(?:{_RANGE}EP?(\d{{1,4}}))?(?![0-9a-z])")
+    rf"|(?<![a-z0-9])EP?(\d{{1,4}})(?:{_RANGE}(?:EP?)?(\d{{1,4}})(?![0-9a-z]|(?:\.\d(?!\d))))?(?![0-9a-z])")
 # 剧集的其他写法（只用来判断是剧集，不取集数）：S01、全集、合集
 _SERIES_RE = re.compile(rf"(?i)(?<![a-z0-9])S\d{{1,2}}(?![0-9])|全{_SP}\d*{_SP}集|第{_SP}{CN_NUMBER}{_SP}季")
 # 「62GB」「15.12 GB」「800 MB」「1.5G」；单独的 K、M 不算（「4K」是清晰度）
@@ -311,11 +311,14 @@ def _generic_episodes(text: str) -> list[int]:
             last = int(next(group for group in upto.groups() if group))
             return list(range(1, min(last, 1000) + 1))
     found: set[int] = set()
+    _non_ep = (480, 576, 720, 1080, 2160)
     for match in _EPISODES_RE.finditer(text or ""):
         groups = [group for group in match.groups()]
         start = next((int(g) for g in groups[0::2] if g), None)
         end = next((int(g) for g in groups[1::2] if g), None) or start
-        if start and start <= end <= start + 999 and start not in (480, 576, 720, 1080, 2160):
+        if end in _non_ep or (end is not None and 1900 <= end <= 2099 and start is not None and end - start > 50):
+            end = start
+        if start and start <= end <= start + 999 and start not in _non_ep:
             found.update(range(start, end + 1))
     return sorted(found)
 

@@ -60,11 +60,12 @@ export async function request<T>(path: string, init?: RequestInit, timeoutMs: nu
   }
   let response: Response;
   try {
+    const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData;
     response = await fetch(apiUrl(route), {
       credentials: 'same-origin',
       ...init,
       signal: controller.signal,
-      headers: { 'Content-Type': 'application/json', ...init?.headers },
+      headers: isFormData ? init?.headers : { 'Content-Type': 'application/json', ...init?.headers },
     });
   } catch (err) {
     if (timedOut) throw new ApiError('请求超时，请稍后重试', 0);

@@ -53,10 +53,7 @@ function itemEpisodes(item: IMediaResource['items'][number]): number[] {
   return [...uniq].sort((a, b) => a - b);
 }
 
-const FALLBACK_SOURCES: IMediaSearchSourceOption[] = [
-  { id: 'btbtla', label: 'BT影视', custom: false, enabled: true },
-  { id: 'yysub', label: 'YYSUB', custom: false, enabled: true },
-];
+const FALLBACK_SOURCES: IMediaSearchSourceOption[] = [];
 
 function interleaveMany(lists: IMediaSearchItem[][]): IMediaSearchItem[] {
   const out: IMediaSearchItem[] = [];
@@ -71,21 +68,12 @@ function interleaveMany(lists: IMediaSearchItem[][]): IMediaSearchItem[] {
 
 function resolveSourceLabel(source: string, labelMap: Record<string, string>): string {
   if (labelMap[source]) return labelMap[source];
-  if (source === 'yysub') return 'YYSUB';
-  if (source === 'btbtla') return 'BT影视';
   return source;
 }
 
 function SourceTag({ source, labelMap }: { source: ConcreteMediaSource; labelMap: Record<string, string> }) {
   return (
-    <span
-      className={cn(
-        'shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold',
-        source === 'yysub'
-          ? 'bg-primary/15 text-primary-ink ring-1 ring-primary/30'
-          : 'bg-secondary text-foreground/85 ring-1 ring-border',
-      )}
-    >
+    <span className="shrink-0 rounded-full bg-secondary px-2 py-0.5 text-[10.5px] font-semibold text-foreground/85 ring-1 ring-border">
       {resolveSourceLabel(source, labelMap)}
     </span>
   );

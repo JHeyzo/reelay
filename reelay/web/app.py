@@ -22,7 +22,7 @@ from ..core.config import load_env
 from ..core.contracts import StorageBusy
 from ..core.service import ConflictError, NotFoundError
 from ..core.telegram_auth import TelegramAuthManager
-from . import ai, auth, config, follow, library, sources, storage, system, tasks, telegram as telegram_web, yysub
+from . import ai, auth, config, follow, library, media_search, sources, storage, system, tasks, telegram as telegram_web
 from .realtime import EventBus, close_all_streams
 
 log = logging.getLogger("reelay.web")
@@ -146,7 +146,7 @@ def create_app(*, data_dir: str | Path | None = None, frontend_dir: str | Path |
     for api in (auth.router(store, service), system.router(service, store, bus, log_file=data / paths.LOG.name),
                 tasks.router(service), config.router(service, registry),
                 storage.router(service), sources.router(service), follow.router(service),
-                library.router(service), ai.router(service), telegram_web.router(tg_auth), yysub.router(service)):
+                library.router(service), ai.router(service), telegram_web.router(tg_auth), media_search.router(service)):
         app.include_router(api)
     mount_provider_routes(app, registry, service)
     if mcp:

@@ -31,19 +31,29 @@ function usePluginSection(config: Obj, saved: Obj, update: (key: string, value: 
   return { section, savedSection, enabled, setSection };
 }
 
-/** 设置 → 资源渠道 → 网页资源站（自定义 RSS / HTML 站点抓取） */
+/** 设置 → 资源渠道 → 网页资源站（自定义 RSS / HTML 站点抓取与仓库链接导入） */
 export function BtbtlaSettingsSection({
   config,
   saved,
   update,
   initialAddOpen = false,
-}: PluginSectionProps & { initialAddOpen?: boolean }) {
+  initialImportOpen = false,
+  hasRepoToken = false,
+  onConfigMutated,
+  onOpenExternalPlugin,
+}: PluginSectionProps & {
+  initialAddOpen?: boolean;
+  initialImportOpen?: boolean;
+  hasRepoToken?: boolean;
+  onConfigMutated?: () => void;
+  onOpenExternalPlugin?: (pluginName: string) => void;
+}) {
   const { section, savedSection, enabled, setSection } = usePluginSection(config, saved, update, 'web_sources', false);
   return (
     <Panel
       icon={Globe}
-      title="网页资源站自动抓取"
-      description="支持添加自定义网页影视站（RSS / HTML 配置），定时抓磁力并按画质优选，与 Telegram 并行入库。"
+      title="网页资源站与源包导入"
+      description="支持直接从仓库链接导入或上传自定义 YAML 站点与外部资源插件，定时抓取与聚合搜片独立控制。"
       actions={(
         <div className="flex items-center gap-2 text-xs">
           <span className="text-muted-foreground">{enabled ? '已开启' : '已关闭'}</span>
@@ -61,6 +71,10 @@ export function BtbtlaSettingsSection({
         savedSection={savedSection}
         setSection={setSection}
         initialAddOpen={initialAddOpen}
+        initialImportOpen={initialImportOpen}
+        hasRepoToken={hasRepoToken}
+        onConfigMutated={onConfigMutated}
+        onOpenExternalPlugin={onOpenExternalPlugin}
       />
     </Panel>
   );

@@ -1,7 +1,7 @@
 /** 设置页（极简总控 + 4 大清晰分组）：顶部 4 档模式即点即生效 + 一级直达核心服务 + 低频高级项自动折叠。 */
 import {
   ArrowLeft, ChartColumn, ChevronDown, ChevronRight, Clapperboard, FolderCog, Globe, HardDrive,
-  Loader2, LogOut, Plus, Radio, Save, ScrollText, SlidersHorizontal, Sparkles, Tv,
+  Link2, Loader2, LogOut, Plug, Plus, Radio, Save, ScrollText, SlidersHorizontal, Sparkles,
 } from 'lucide-react';
 import { Suspense, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -20,7 +20,6 @@ import {
   buildPresetSections,
   countTelegramChannels,
   detectStrategyPreset,
-  getChannelRule,
   STRATEGY_PRESETS,
   type StrategyPresetId,
 } from './presets';
@@ -30,6 +29,7 @@ import {
   getSectionStatus,
   resolveP115Status,
   resolveRequestedSection,
+  resolveWebSourcesCounts,
   SETTINGS_GROUPS,
   type SettingsSectionId,
 } from './settingsNav';
@@ -41,6 +41,7 @@ const Auth115Card = lazyWithRetry(() => import('@/components/Auth115Card'));
 const AppearanceTab = lazyWithRetry(() => import('./AppearanceTab').then((m) => ({ default: m.AppearanceTab })));
 const BasicTab = lazyWithRetry(() => import('./BasicTab').then((m) => ({ default: m.BasicTab })));
 const ChannelQuickRuleCard = lazyWithRetry(() => import('./ChannelQuickRuleCard').then((m) => ({ default: m.ChannelQuickRuleCard })));
+const ExternalPluginPanel = lazyWithRetry(() => import('./ExternalPluginPanel').then((m) => ({ default: m.ExternalPluginPanel })));
 const MediaServerCard = lazyWithRetry(() => import('./MediaServerCard').then((m) => ({ default: m.MediaServerCard })));
 const BtbtlaSettingsSection = lazyWithRetry(() => import('./PluginSectionPanel').then((m) => ({ default: m.BtbtlaSettingsSection })));
 const LocalLibrarySettingsSection = lazyWithRetry(() => import('./PluginSectionPanel').then((m) => ({ default: m.LocalLibrarySettingsSection })));
@@ -53,7 +54,6 @@ const ServicesTab = lazyWithRetry(() => import('./ServiceTabs').then((m) => ({ d
 const SystemTab = lazyWithRetry(() => import('./ServiceTabs').then((m) => ({ default: m.SystemTab })));
 const TelegramTab = lazyWithRetry(() => import('./ServiceTabs').then((m) => ({ default: m.TelegramTab })));
 const SourcesTab = lazyWithRetry(() => import('./SourcesTab').then((m) => ({ default: m.SourcesTab })));
-const YysubTab = lazyWithRetry(() => import('./YysubTab').then((m) => ({ default: m.YysubTab })));
 
 const SETTINGS_KEYS = [...SYSTEM_KEYS, 'plugins'];
 
@@ -250,6 +250,7 @@ export default function SettingsPage() {
   const [tgSub, setTgSub] = useState<'rules' | 'account'>('rules');
   const [organizerSub, setOrganizerSub] = useState<'rename' | 'local'>('rename');
   const [openAddWebSite, setOpenAddWebSite] = useState(false);
+  const [openImportWebSite, setOpenImportWebSite] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
 
   const requestedSection = resolveRequestedSection(searchParams);
@@ -263,7 +264,10 @@ export default function SettingsPage() {
   }, [activeSection]);
 
   const selectSection = (id: SettingsSectionId | null) => {
-    if (id !== 'channel_bt') setOpenAddWebSite(false);
+    if (id !== 'channel_bt') {
+      setOpenAddWebSite(false);
+      setOpenImportWebSite(false);
+    }
     const next = new URLSearchParams(searchParams);
     next.delete('tab');
     next.delete('channel');
@@ -276,6 +280,15 @@ export default function SettingsPage() {
   const p115Conn = dashboard?.connections?.p115 ?? data?.connections?.p115;
   const p115Badge = resolveP115Status(p115Conn);
   const catalog = data?.extensions ?? null;
+
+  /** 已安装的外部资源渠道插件（如通过仓库链接导入的动态插件），自动出现在「全部资源渠道」里。 */
+  const externalChannels = [
+    ...(catalog?.events ?? []),
+    ...(catalog?.hooks ?? []),
+  ].filter((ext, idx, arr) =>
+    arr.findIndex((x) => x.name === ext.name) === idx
+    && (ext.category === 'media_source' || (ext.external && ((ext.secrets?.length ?? 0) > 0 || (ext.action_buttons?.length ?? 0) > 0))),
+  );
 
   /** 即时切换运行模式预设（自动保存并生效）。 */
   const handleSelectPreset = async (presetId: StrategyPresetId) => {
@@ -302,7 +315,7 @@ export default function SettingsPage() {
     if (ok) toast.success(`${label}入库策略已保存并生效`);
   };
 
-  /** 即时开关网页资源站（只操作 plugins.web_sources.enabled 与 sites 下的站点）。 */
+  /** 即时开关网页资源站（只操作 plugins.web_sources.enabled）。 */
   const toggleBtbtla = async (enabled: boolean) => {
     if (!data || busy) return;
     if (dirty) {
@@ -311,31 +324,23 @@ export default function SettingsPage() {
     }
     const plugins = { ...obj(data.config.plugins) };
     const ws = { ...obj(plugins.web_sources) };
-    delete ws.btbtla; // 清理历史误写到顶层的冗余键
-    const sites = { ...obj(ws.sites) };
-    if (enabled && Object.keys(sites).length > 0) {
-      const anyEnabled = Object.values(sites).some(
-        (v) => v && typeof v === 'object' && !Array.isArray(v) && (v as Obj).enabled !== false,
-      );
-      if (!anyEnabled && sites.btbtla && typeof sites.btbtla === 'object') {
-        sites.btbtla = { ...obj(sites.btbtla), enabled: true };
-      }
-    }
-    const nextPlugins = { ...plugins, web_sources: { ...ws, enabled, sites } };
+    delete ws.btbtla;
+    const nextPlugins = { ...plugins, web_sources: { ...ws, enabled } };
     const ok = await draft.applySections({ plugins: nextPlugins }, data.revision);
     if (ok) toast.success(`网页资源站已${enabled ? '开启' : '关闭'}并立即生效`);
   };
 
-  /** 即时开关 YYSUB 字幕组。 */
-  const toggleYysub = async (enabled: boolean) => {
+  /** 即时开关某个已安装的外部资源插件。 */
+  const toggleExternalPlugin = async (name: string, label: string, enabled: boolean) => {
     if (!data || busy) return;
     if (dirty) {
       toast.info('请先保存当前未保存的修改再拨动快捷开关。');
       return;
     }
-    const nextYysub = { ...obj(data.config.yysub), enabled };
-    const ok = await draft.applySections({ yysub: nextYysub }, data.revision);
-    if (ok) toast.success(`YYSUB 字幕组已${enabled ? '开启' : '关闭'}并立即生效`);
+    const plugins = { ...obj(data.config.plugins) };
+    const nextPlugins = { ...plugins, [name]: { ...obj(plugins[name]), enabled } };
+    const ok = await draft.applySections({ plugins: nextPlugins }, data.revision);
+    if (ok) toast.success(`${label}已${enabled ? '开启' : '关闭'}并立即生效`);
   };
 
   /** 即时开关文件自动整理。 */
@@ -360,26 +365,72 @@ export default function SettingsPage() {
     }
   };
 
-  const activeMeta = activeSection ? ALL_SETTINGS_ITEMS.find((i) => i.id === activeSection) ?? null : null;
+  const activeExt = activeSection?.startsWith('ext:')
+    ? externalChannels.find((e) => e.name === activeSection.slice(4)) ?? null
+    : null;
+  const activeMeta = activeSection
+    ? (ALL_SETTINGS_ITEMS.find((i) => i.id === activeSection)
+      ?? (activeExt ? { id: activeSection, label: activeExt.label, subtitle: activeExt.description } : null))
+    : null;
 
   const plugins = obj(config.plugins);
   const wsCfg = obj(plugins.web_sources);
   const btEnabled = wsCfg.enabled === true;
-  const wsSitesObj = obj(wsCfg.sites);
-  const wsEnabledSites = Object.values(wsSitesObj).filter(
-    (val) => val && typeof val === 'object' && !Array.isArray(val) && (val as Obj).enabled !== false,
-  ).length;
-  const yyEnabled = obj(config.yysub).enabled === true;
+  const wsCounts = resolveWebSourcesCounts(config, catalog);
   const orgEnabled = obj(plugins.organizer).enabled !== false;
   const tgCount = countTelegramChannels(config);
-  const btRule = getChannelRule(config, 'btbtla');
-  const yyRule = getChannelRule(config, 'yysub');
-  const mediaServerBadge = data ? getSectionStatus('media_server', config, data.secrets, p115Conn) : null;
-  const aiProxyBadge = data ? getSectionStatus('ai_proxy', config, data.secrets, p115Conn) : null;
+  const mediaServerBadge = data ? getSectionStatus('media_server', config, data.secrets, p115Conn, catalog) : null;
+  const aiProxyBadge = data ? getSectionStatus('ai_proxy', config, data.secrets, p115Conn, catalog) : null;
 
   const renderActiveSection = (sectionId: SettingsSectionId) => {
     if (!data) return null;
     const secretProps = { secrets: data.secrets, onSecrets: draft.setSecrets };
+    if (sectionId.startsWith('ext:')) {
+      const extName = sectionId.slice(4);
+      const ext = externalChannels.find((e) => e.name === extName);
+      if (!ext) {
+        return (
+          <div className="rounded-2xl border border-dashed border-border/80 bg-card/70 p-6 text-center space-y-3">
+            <Plug className="mx-auto size-7 text-muted-foreground/70" />
+            <div className="text-sm font-medium text-foreground">未安装扩展「{extName}」</div>
+            <p className="text-xs text-muted-foreground">
+              可在「网页资源站 → 链接导入」里填入你的资源源仓库链接，一键导入并自动启用外部插件。
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => { setOpenImportWebSite(true); selectSection('channel_bt'); }}
+            >
+              <Link2 className="size-3.5" />
+              去链接导入
+            </Button>
+          </div>
+        );
+      }
+      return (
+        <div className="space-y-4">
+          <ExternalPluginPanel
+            extension={ext}
+            config={config}
+            update={update}
+            {...secretProps}
+            pendingSecrets={draft.pendingSecrets}
+            setPendingSecret={draft.setPendingSecret}
+            onUninstalled={() => {
+              selectSection(isDesktop ? 'channel_bt' : null);
+              void draft.reload();
+            }}
+          />
+          <ChannelQuickRuleCard
+            channelKey={ext.name}
+            channelLabel={ext.label}
+            config={config}
+            busy={busy}
+            onUpdateSources={(next) => void handleQuickSourcesUpdate(ext.label, next)}
+          />
+        </div>
+      );
+    }
     switch (sectionId) {
       case 'channel_tg':
         return (
@@ -413,34 +464,10 @@ export default function SettingsPage() {
               saved={data.config}
               update={update}
               initialAddOpen={openAddWebSite}
-            />
-            <ChannelQuickRuleCard
-              channelKey="btbtla"
-              channelLabel="网页资源站"
-              config={config}
-              busy={busy}
-              onUpdateSources={(next) => void handleQuickSourcesUpdate('网页资源站', next)}
-            />
-          </div>
-        );
-
-      case 'channel_yysub':
-        return (
-          <div className="space-y-4">
-            <ChannelQuickRuleCard
-              channelKey="yysub"
-              channelLabel="YYSUB"
-              config={config}
-              busy={busy}
-              onUpdateSources={(next) => void handleQuickSourcesUpdate('YYSUB', next)}
-            />
-            <YysubTab
-              config={config}
-              saved={data.config}
-              setField={setField}
-              {...secretProps}
-              pendingSecrets={draft.pendingSecrets}
-              setPendingSecret={draft.setPendingSecret}
+              initialImportOpen={openImportWebSite}
+              hasRepoToken={Boolean(data.secrets.source_repo_token?.set)}
+              onConfigMutated={() => void draft.reload()}
+              onOpenExternalPlugin={(name) => selectSection(`ext:${name}`)}
             />
           </div>
         );
@@ -641,7 +668,7 @@ export default function SettingsPage() {
                     <div className="flex items-center gap-3 px-3.5 py-3">
                       <button
                         type="button"
-                        onClick={() => { setOpenAddWebSite(false); selectSection('channel_bt'); }}
+                        onClick={() => { setOpenAddWebSite(false); setOpenImportWebSite(false); selectSection('channel_bt'); }}
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                       >
                         <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/12 text-primary-ink">
@@ -651,8 +678,10 @@ export default function SettingsPage() {
                           <div className="text-[13.5px] font-medium text-foreground">网页资源站</div>
                           <div className="mt-0.5 truncate text-xs text-muted-foreground">
                             {btEnabled
-                              ? `已开启${wsEnabledSites > 0 ? ` · ${wsEnabledSites} 个站点` : ''}${btRule.saveTo ? ` · 存至 ${btRule.saveTo}` : ''}`
-                              : '支持自定义 RSS / HTML 网页资源站'}
+                              ? (wsCounts.total > 0
+                                  ? `已开启 · ${wsCounts.enabled} 个站点${wsCounts.total > wsCounts.enabled ? `（共 ${wsCounts.total}）` : ''}`
+                                  : '已开启 · 尚未添加站点')
+                              : (wsCounts.total > 0 ? `已关闭 · 已配置 ${wsCounts.total} 个站点` : '支持自定义 YAML 站点与仓库链接导入')}
                           </div>
                         </div>
                       </button>
@@ -664,31 +693,38 @@ export default function SettingsPage() {
                       />
                     </div>
 
-                    <div className="flex items-center gap-3 px-3.5 py-3">
-                      <button
-                        type="button"
-                        onClick={() => selectSection('channel_yysub')}
-                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                      >
-                        <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/12 text-primary-ink">
-                          <Tv className="size-4" />
+                    {externalChannels.map((ext) => {
+                      const extCfg = obj(plugins[ext.name]);
+                      const extOn = typeof extCfg.enabled === 'boolean' ? extCfg.enabled : ext.enabled;
+                      const missingSec = (ext.secrets ?? []).find((s) => !data.secrets[s.key]?.set);
+                      return (
+                        <div key={ext.name} className="flex items-center gap-3 px-3.5 py-3">
+                          <button
+                            type="button"
+                            onClick={() => selectSection(`ext:${ext.name}`)}
+                            className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                          >
+                            <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/12 text-primary-ink">
+                              <Plug className="size-4" />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[13.5px] font-medium text-foreground">{ext.label}</div>
+                              <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                                {extOn
+                                  ? (missingSec ? `待填 ${missingSec.label}` : '已开启 · 外部扩展渠道')
+                                  : (ext.description || '外部扩展资源渠道')}
+                              </div>
+                            </div>
+                          </button>
+                          <Switch
+                            checked={extOn}
+                            disabled={busy}
+                            aria-label={`开启或关闭 ${ext.label}`}
+                            onCheckedChange={(v) => void toggleExternalPlugin(ext.name, ext.label, v)}
+                          />
                         </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[13.5px] font-medium text-foreground">YYSUB 字幕组</div>
-                          <div className="mt-0.5 truncate text-xs text-muted-foreground">
-                            {yyEnabled
-                              ? `${data.secrets.yysub_cookie?.set ? 'Cookie 已就绪' : '待填 Cookie'}${yyRule.saveTo ? ` · 存至 ${yyRule.saveTo}` : ''}`
-                              : '字幕组追剧巡检与搜片'}
-                          </div>
-                        </div>
-                      </button>
-                      <Switch
-                        checked={yyEnabled}
-                        disabled={busy}
-                        aria-label="开启或关闭 YYSUB 字幕组"
-                        onCheckedChange={(v) => void toggleYysub(v)}
-                      />
-                    </div>
+                      );
+                    })}
 
                     <div className="grid grid-cols-2 divide-x divide-border/70">
                       <button
@@ -701,11 +737,11 @@ export default function SettingsPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => { setOpenAddWebSite(true); selectSection('channel_bt'); }}
+                        onClick={() => { setOpenAddWebSite(false); setOpenImportWebSite(true); selectSection('channel_bt'); }}
                         className="press flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium text-primary-ink transition-colors hover:bg-accent/40"
                       >
-                        <Plus className="size-3.5" />
-                        <span>添加资源站</span>
+                        <Link2 className="size-3.5" />
+                        <span>导入资源源</span>
                       </button>
                     </div>
                   </div>
@@ -844,45 +880,59 @@ export default function SettingsPage() {
               <div className="grid gap-6 lg:grid-cols-[248px_minmax(0,1fr)]">
                 <aside className="lg:sticky lg:top-[4.5rem] lg:self-start">
                   <nav aria-label="设置分组" className="space-y-4">
-                    {SETTINGS_GROUPS.map((group) => (
-                      <div key={group.id}>
-                        <div className="mb-1.5 px-2.5 text-[11px] font-medium tracking-wide text-faint">
-                          {group.title}
+                    {SETTINGS_GROUPS.map((group) => {
+                      const items = group.id === 'channels'
+                        ? [
+                            ...group.items,
+                            ...externalChannels.map((ext) => ({
+                              id: `ext:${ext.name}` as SettingsSectionId,
+                              label: ext.label,
+                              subtitle: ext.description,
+                              icon: Plug,
+                              dirtyPaths: [`plugins.${ext.name}`, 'sources'],
+                            })),
+                          ]
+                        : group.items;
+                      return (
+                        <div key={group.id}>
+                          <div className="mb-1.5 px-2.5 text-[11px] font-medium tracking-wide text-faint">
+                            {group.title}
+                          </div>
+                          <div className="space-y-0.5">
+                            {items.map((item) => {
+                              const Icon = item.icon;
+                              const status = getSectionStatus(item.id, config, data.secrets, p115Conn, catalog);
+                              const isDirty = item.dirtyPaths.some(changed);
+                              const active = activeSection === item.id;
+                              return (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  onClick={() => selectSection(item.id)}
+                                  className={cn(
+                                    'press flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-left text-[13px] transition-colors',
+                                    active
+                                      ? 'bg-accent font-semibold text-foreground shadow-[inset_0_0_0_1px_var(--line)]'
+                                      : 'text-muted-foreground hover:bg-accent/55 hover:text-foreground',
+                                  )}
+                                >
+                                  <Icon className={cn('size-4 shrink-0', active ? 'text-primary-ink' : 'text-muted-foreground')} strokeWidth={1.8} />
+                                  <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                                  {isDirty ? (
+                                    <span className="size-1.5 shrink-0 rounded-full bg-warning" title="有未保存修改" />
+                                  ) : status ? (
+                                    <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-faint">
+                                      <StatusDot tone={status.tone} />
+                                      <span className="max-w-[84px] truncate">{status.label}</span>
+                                    </span>
+                                  ) : null}
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
-                        <div className="space-y-0.5">
-                          {group.items.map((item) => {
-                            const Icon = item.icon;
-                            const status = getSectionStatus(item.id, config, data.secrets, p115Conn);
-                            const isDirty = item.dirtyPaths.some(changed);
-                            const active = activeSection === item.id;
-                            return (
-                              <button
-                                key={item.id}
-                                type="button"
-                                onClick={() => selectSection(item.id)}
-                                className={cn(
-                                  'press flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-left text-[13px] transition-colors',
-                                  active
-                                    ? 'bg-accent font-semibold text-foreground shadow-[inset_0_0_0_1px_var(--line)]'
-                                    : 'text-muted-foreground hover:bg-accent/55 hover:text-foreground',
-                                )}
-                              >
-                                <Icon className={cn('size-4 shrink-0', active ? 'text-primary-ink' : 'text-muted-foreground')} strokeWidth={1.8} />
-                                <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                                {isDirty ? (
-                                  <span className="size-1.5 shrink-0 rounded-full bg-warning" title="有未保存修改" />
-                                ) : status ? (
-                                  <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-faint">
-                                    <StatusDot tone={status.tone} />
-                                    <span className="max-w-[84px] truncate">{status.label}</span>
-                                  </span>
-                                ) : null}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </nav>
                 </aside>
 

@@ -68,10 +68,23 @@ class OverviewMixin(ServiceBase):
         live_running = (worker.get("status") == "running" and not worker.get("stale", True)
                         and source.get("status") == "connected" and not source.get("stale", True))
         self.pipeline.reload_config()
-        from .. import downstream, media_server
+        from .. import cooldown, downstream, media_server
 
         landing_state = media_server.get_landing_state(self.store)
         stuck_manual = self._stuck_manual_summary()
+        alerts = self.store.active_alerts()
+        if alerts:
+            try:
+                storage = self.pipeline.reg.get_provider("storage", storage_key)
+                if cooldown.supported(storage):
+                    cd_saved = cooldown.saved(self.pipeline.services, storage)
+                    cd_until = float(cd_saved.get("until") or 0)
+                    if cd_until > time.time():
+                        for al in alerts:
+                            if "cooldown" in str(al.get("key") or ""):
+                                al["until"] = cd_until
+            except Exception:  # noqa: BLE001
+                pass
         return {
             "counts": counts,
             "pending": pending,
@@ -80,7 +93,7 @@ class OverviewMixin(ServiceBase):
             "done": counts.get(TaskState.DONE.value, 0),
             "connections": connections,
             "runtime": health,
-            "alerts": self.store.active_alerts(),
+            "alerts": alerts,
             "recent": self._recent(),
             "deliveries": self.store.delivery_counts(),
             "config_revision": self.pipeline.revision,
@@ -189,33 +202,13 @@ class OverviewMixin(ServiceBase):
                 "label": "TMDB 元数据",
             },
         }
-        yysub_cfg = self.pipeline.cfg.get("yysub") or {}
-        yysub_cookie = bool(secret_store.get("yysub_cookie"))
-        if yysub_cfg.get("enabled") or yysub_cookie:
-            yysub_obs = health.get("yysub") or {}
-            raw_status = str(yysub_obs.get("status") or "")
-            mapped = {
-                "auth_failed": "expired",
-                "blocked": "error",
-                "disabled": "unverified",
-            }.get(raw_status, raw_status or ("unverified" if yysub_cookie else "not_configured"))
-            entry: dict[str, Any] = {
-                "configured": yysub_cookie,
-                "label": "YYSUB 巡检",
-                "status": mapped,
-            }
-            if yysub_obs.get("updated_at"):
-                entry["observed_at"] = yysub_obs["updated_at"]
-            if yysub_obs.get("error"):
-                entry["error"] = yysub_obs["error"]
-            connections["yysub"] = entry
         ws_cfg = (self.pipeline.cfg.get("plugins") or {}).get("web_sources") or {}
         ws_obs = health.get("web_sources") or {}
         if ws_cfg.get("enabled") or (ws_obs and ws_obs.get("status") not in (None, "", "unknown", "disabled")):
             ws_status = str(ws_obs.get("status") or "")
             ws_entry: dict[str, Any] = {
                 "configured": bool(ws_cfg.get("enabled")),
-                "label": "BT影视 (btbtla)",
+                "label": "网页资源站",
                 "status": ws_status or ("unverified" if ws_cfg.get("enabled") else "not_configured"),
             }
             if ws_obs.get("updated_at"):
@@ -223,6 +216,17 @@ class OverviewMixin(ServiceBase):
             if ws_obs.get("error"):
                 ws_entry["error"] = ws_obs["error"]
             connections["web_sources"] = ws_entry
+        # 允许已加载的外部资源插件通过 provides["connection_status"] 汇报自身连接状态
+        for fn in self.pipeline.reg.capabilities("connection_status", self.pipeline.cfg):
+            try:
+                with self.pipeline.scope():
+                    extra_conns = fn(health)
+                if isinstance(extra_conns, dict):
+                    for ck, cv in extra_conns.items():
+                        if isinstance(cv, dict) and ck not in connections:
+                            connections[str(ck)] = dict(cv)
+            except Exception:  # noqa: BLE001
+                continue
         ms_cfg = self.pipeline.cfg.get("media_server") or {}
         ms_key = bool(secret_store.get("media_server_api_key"))
         ms_configured = bool(ms_cfg.get("base_url") and ms_key)

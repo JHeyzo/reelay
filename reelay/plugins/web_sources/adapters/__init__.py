@@ -1,16 +1,14 @@
-"""已注册的网页资源源适配器清单（内置站点 + 用户 data/sites/*.yaml 自定义模板）。"""
+"""已注册的网页资源源适配器清单（由用户 data/sites/*.yaml 自定义模板动态加载，主仓零硬编码站点）。"""
 from __future__ import annotations
 
 from pathlib import Path
 
 from ....core import paths
 from .base import SiteAdapter
-from .btbtla import BtbtlaAdapter
 from .yaml_site import YamlSiteAdapter, load_yaml_adapters
 
-ADAPTERS: dict[str, SiteAdapter] = {
-    BtbtlaAdapter.site_id: BtbtlaAdapter(),
-}
+# 保持空默认：主仓不再硬编码任何具体盗版/磁力站点，全部由用户通过 data/sites/*.yaml 按需导入。
+ADAPTERS: dict[str, SiteAdapter] = {}
 
 _yaml_cache_sig: tuple[Path, tuple[tuple[str, int, int], ...]] | None = None
 _yaml_cache_adapters: dict[str, SiteAdapter] = {}
@@ -57,7 +55,7 @@ def reload_yaml_adapters() -> None:
 
 
 def all_adapters() -> dict[str, SiteAdapter]:
-    """返回全部可用站点适配器（内置 + 用户 YAML 模板；同 ID 时用户模板可覆盖内置默认）。"""
+    """返回全部可用站点适配器（自定义 YAML 模板 + 可选外部注册）。"""
     _ensure_yaml_loaded()
     merged = dict(ADAPTERS)
     merged.update(_yaml_cache_adapters)
@@ -84,7 +82,6 @@ def list_adapters() -> list[SiteAdapter]:
 __all__ = [
     "ADAPTERS",
     "SiteAdapter",
-    "BtbtlaAdapter",
     "YamlSiteAdapter",
     "all_adapters",
     "get_adapter",

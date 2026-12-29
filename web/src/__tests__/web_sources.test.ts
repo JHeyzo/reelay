@@ -7,14 +7,17 @@ describe('web_sources config helpers', () => {
   });
 
   it('缺失站点字段时补全默认值并生成流程概览文案', () => {
-    const cfg = parseSiteConfig({}, 'btbtla', 'https://www.btbtla.com');
+    const cfg = parseSiteConfig({}, 'demo_site', 'https://example.com');
     expect(cfg).toEqual({
       enabled: true,
-      base_url: 'https://www.btbtla.com',
+      poll_enabled: true,
+      search_enabled: true,
+      proxy_mode: 'inherit',
+      base_url: 'https://example.com',
       media_types: ['movie', 'tv'],
     });
-    expect(webSourcesFlowNote({ poll_interval_minutes: 15 })).toBe('btbtla · 每 15 分钟轮询');
-    expect(webSourcesFlowNote({ poll_interval_minutes: 0 })).toBe('btbtla · 仅手动抓取');
-    expect(webSourcesFlowNote({ sites: { btbtla: { enabled: false } } })).toBe('未启用任何站点');
+    expect(webSourcesFlowNote({ poll_interval_minutes: 15 })).toBe('按 YAML 自定义站点');
+    expect(webSourcesFlowNote({ poll_interval_minutes: 15, sites: { demo: { enabled: true } } })).toBe('1 个站点 · 每 15 分钟轮询');
+    expect(webSourcesFlowNote({ poll_interval_minutes: 0, sites: { demo: { enabled: true } } })).toBe('1 个站点 · 仅手动抓取');
   });
 });

@@ -1,5 +1,5 @@
 import type { ITaskDetail } from '@/lib/types';
-import { get, post, query } from './request';
+import { del, get, post, query, request } from './request';
 
 export type MediaSearchSource = string;
 export type ConcreteMediaSource = string;
@@ -73,6 +73,20 @@ export interface IMediaProbeResp {
   trackers_ok: number;
 }
 
+export interface ISourceImportResp {
+  ok: boolean;
+  sites_imported: Array<{ site_id: string; label: string; file: string }>;
+  plugins_imported: Array<{ name: string; kind: string; path: string }>;
+  errors: string[];
+  download_url?: string;
+}
+
+export interface IExternalPluginItem {
+  name: string;
+  kind: 'package' | 'file' | string;
+  path: string;
+}
+
 export const mediaSearchApi = {
   sources: () =>
     get<{ sources: IMediaSearchSourceOption[] }>('search/sources'),
@@ -96,4 +110,16 @@ export const mediaSearchApi = {
       season: options?.season ?? null,
       replace_task_id: options?.replaceTaskId || null,
     }, 60_000),
+};
+
+export const sourcesImportApi = {
+  importUrl: (payload: { url: string; token?: string; use_proxy?: boolean; remember?: boolean }) =>
+    post<ISourceImportResp>('sources/import-url', payload, 45_000),
+  uploadBundle: (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return request<ISourceImportResp>('sources/upload', { method: 'POST', body: fd }, 45_000);
+  },
+  listPlugins: () => get<{ plugins: IExternalPluginItem[] }>('sources/plugins'),
+  deletePlugin: (name: string) => del<{ ok: boolean; name: string; removed: boolean }>(`sources/plugins/${encodeURIComponent(name)}`),
 };

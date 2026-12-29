@@ -29,6 +29,28 @@ export function fullTime(seconds: number): string {
   }).format(new Date(seconds * 1000));
 }
 
+/** 秒级时间戳 → 浏览器本地时区 "22:25"。 */
+export function localClockTime(seconds: number): string {
+  return new Intl.DateTimeFormat('zh-CN', {
+    hour: '2-digit', minute: '2-digit', hour12: false,
+  }).format(new Date(seconds * 1000));
+}
+
+/** 结合可选的 until 时间戳在浏览器本地时区渲染冷却告警，彻底避免容器 UTC 时区偏差。 */
+export function formatAlertText(alert: { text: string; until?: number }, nowSec = Date.now() / 1000): string {
+  const { text, until } = alert;
+  if (!until || until <= nowSec) return text;
+  const clock = localClockTime(until);
+  const mins = Math.max(1, Math.round((until - nowSec) / 60));
+  if (/暂停到\s*\d{1,2}:\d{2}/.test(text)) {
+    return text.replace(/暂停到\s*\d{1,2}:\d{2}/, `暂停到 ${clock}（约 ${mins} 分钟后）`);
+  }
+  if (/已暂停（约\s*\d+\s*分钟后自动继续）/.test(text)) {
+    return text.replace(/已暂停（约\s*\d+\s*分钟后自动继续）/, `暂停到 ${clock}（约 ${mins} 分钟后自动继续）`);
+  }
+  return `${text}（预计 ${clock} 自动恢复）`;
+}
+
 /** [1,2,3,5] → "E01–E03, E05"；超过 maxParts 段时截断。 */
 export function compactEpisodes(episodes: number[] = [], maxParts = 3): string {
   const sorted = [...new Set(episodes)].sort((a, b) => a - b);
