@@ -85,6 +85,29 @@ def router(service, registry) -> APIRouter:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         if not isinstance(result, dict):
             raise HTTPException(status_code=500, detail=f"扩展 {name} 的动作 {action} 必须返回对象")
+        if name == "web_sources" and action == "save_yaml_template" and isinstance(result.get("site_settings"), dict):
+            sid = str(result.get("site_id") or "").strip().lower()
+            prev_id = str(result.get("previous_id") or "").strip().lower()
+            site_patch = dict(result["site_settings"])
+            if sid:
+                def _apply_site(cfg: dict) -> None:
+                    plugins = cfg.setdefault("plugins", {})
+                    ws = plugins.setdefault("web_sources", {})
+                    sites = ws.setdefault("sites", {})
+                    if prev_id and prev_id != sid:
+                        sites.pop(prev_id, None)
+                    sites[sid] = site_patch
+
+                await service.update_config(_apply_site)
+        elif name == "web_sources" and action == "delete_yaml_template" and result.get("removed"):
+            sid = str(result.get("site_id") or "").strip().lower()
+            if sid:
+                def _drop_site(cfg: dict) -> None:
+                    sites = ((cfg.get("plugins") or {}).get("web_sources") or {}).get("sites")
+                    if isinstance(sites, dict):
+                        sites.pop(sid, None)
+
+                await service.update_config(_drop_site)
         return result
 
     return api

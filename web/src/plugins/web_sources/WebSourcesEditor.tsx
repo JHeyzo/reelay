@@ -206,6 +206,7 @@ export function WebSourcesEditor({
   // 2) 单站 Dry-Run 测试弹窗状态
   const [testTarget, setTestTarget] = useState<SiteStatus | null>(null);
   const [testQuery, setTestQuery] = useState('');
+  const [testProxyMode, setTestProxyMode] = useState<ProxyMode>('inherit');
   const [testingSite, setTestingSite] = useState(false);
   const [testResult, setTestResult] = useState<TestSiteResp | null>(null);
 
@@ -296,21 +297,24 @@ export function WebSourcesEditor({
     }
     setEditorSaving(true);
     try {
-      const res = await configApi.extensionAction<{ ok: boolean; site_id: string; label: string; file: string }>(
-        'web_sources',
-        'save_yaml_template',
-        { content: editor.yamlDraft, previous_id: editor.editingId ?? undefined },
-      );
-      // 同步更新该站点的运行设置（地址/抓取类型/用途/代理模式）
-      updateSite(res.site_id, {
+      const siteSettings = {
         enabled: true,
         poll_enabled: editor.pollEnabled,
         search_enabled: editor.searchEnabled,
         proxy_mode: editor.proxyMode,
         media_types: editor.mediaTypes,
-        ...(editor.baseUrl.trim() ? { base_url: editor.baseUrl.trim() } : {}),
-      });
-      toast.success(`已保存资源站「${res.label}」（记得点右上角「保存」以固化开关与代理设置）`);
+        ...(editor.baseUrl.trim() ? { base_url: editor.baseUrl.trim() } : { base_url: '' }),
+      };
+      const res = await configApi.extensionAction<{ ok: boolean; site_id: string; label: string; file: string }>(
+        'web_sources',
+        'save_yaml_template',
+        {
+          content: editor.yamlDraft,
+          previous_id: editor.editingId ?? undefined,
+          site_settings: siteSettings,
+        },
+      );
+      toast.success(`已保存并生效：「${res.label}」`);
       setEditor(null);
       await reloadAll();
     } catch (err) {
@@ -334,6 +338,7 @@ export function WebSourcesEditor({
       setEditorTestResult(res);
       if (res.ok) {
         toast.success(`测试通过：列表 ${res.listing_count} 条（${res.ms} ms）`);
+        void statusQuery.reload();
       } else {
         toast.warning(res.listing_error || res.search?.error || '测试未通过，请查看下方诊断');
       }
@@ -354,11 +359,6 @@ export function WebSourcesEditor({
     if (!confirmed) return;
     try {
       await configApi.extensionAction('web_sources', 'delete_yaml_template', { site_id: siteId });
-      setSection((cur) => {
-        const sites = { ...obj(cur.sites) };
-        delete sites[siteId];
-        return { ...cur, sites };
-      });
       if (editor?.editingId === siteId) setEditor(null);
       toast.success(`已删除资源站「${label}」`);
       await reloadAll();
@@ -367,21 +367,26 @@ export function WebSourcesEditor({
     }
   };
 
-  const runDryTest = async (site: SiteStatus, queryText = '') => {
-    setTestTarget(site);
-    setTestingSite(true);
-    setTestResult(null);
+  const runDryTest = async (site: SiteStatus, queryText = '', proxyOverride?: ProxyMode) => {
     const scfg = parseSiteConfig(section, site.site_id, site.default_base_url || site.base_url, {
       proxy_mode: site.proxy_mode,
     });
+    const effectiveMode = proxyOverride ?? scfg.proxy_mode;
+    setTestTarget(site);
+    setTestProxyMode(effectiveMode);
+    setTestingSite(true);
+    setTestResult(null);
     try {
       const res = await configApi.extensionAction<TestSiteResp>('web_sources', 'test_site', {
         site_id: site.site_id,
         base_url: scfg.base_url || undefined,
-        proxy_mode: scfg.proxy_mode,
+        proxy_mode: effectiveMode,
         query: queryText.trim() || undefined,
       });
       setTestResult(res);
+      if (res.listing_ok) {
+        void statusQuery.reload();
+      }
     } catch (err) {
       toast.error(errorMessage(err, `测试「${site.label}」失败`));
     } finally {
@@ -1065,7 +1070,7 @@ export function WebSourcesEditor({
 
       {/* ========== 弹窗 1：独立站点编辑弹窗（彻底告别滚动找不到编辑框） ========== */}
       <Dialog open={editor !== null} onOpenChange={(open) => { if (!open) setEditor(null); }}>
-        <DialogContent className="flex max-h-[88vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
+        <DialogContent className="flex max-h-[88dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
           <DialogHeader className="border-b border-border/70 px-5 py-4 text-left">
             <DialogTitle className="flex items-center gap-2 text-base">
               <FileCode2 className="size-4 text-primary-ink" />
@@ -1235,7 +1240,7 @@ export function WebSourcesEditor({
 
       {/* ========== 弹窗 2：单站 Dry-Run 测试（不写水位线、不进审片） ========== */}
       <Dialog open={testTarget !== null} onOpenChange={(open) => { if (!open) setTestTarget(null); }}>
-        <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
+        <DialogContent className="flex max-h-[85dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
           <DialogHeader className="border-b border-border/70 px-5 py-4 text-left">
             <DialogTitle className="flex items-center gap-2 text-base">
               <FlaskConical className="size-4 text-primary-ink" />
@@ -1246,15 +1251,28 @@ export function WebSourcesEditor({
             </DialogDescription>
           </DialogHeader>
           <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="w-36 shrink-0">
+                <Select
+                  value={testProxyMode}
+                  onValueChange={(v) => {
+                    const nextMode = v as ProxyMode;
+                    setTestProxyMode(nextMode);
+                    if (testTarget && !testingSite) {
+                      void runDryTest(testTarget, testQuery, nextMode);
+                    }
+                  }}
+                  options={PROXY_MODE_OPTIONS}
+                />
+              </div>
               <Input
                 value={testQuery}
                 onChange={(e) => setTestQuery(e.target.value)}
                 placeholder="可选：输入关键词测试站内搜索"
-                className="h-9 flex-1 text-xs"
+                className="h-9 min-w-[140px] flex-1 text-xs"
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && testTarget && !testingSite) {
-                    void runDryTest(testTarget, testQuery);
+                    void runDryTest(testTarget, testQuery, testProxyMode);
                   }
                 }}
               />
@@ -1262,7 +1280,7 @@ export function WebSourcesEditor({
                 type="button"
                 size="sm"
                 disabled={testingSite || !testTarget}
-                onClick={() => testTarget && void runDryTest(testTarget, testQuery)}
+                onClick={() => testTarget && void runDryTest(testTarget, testQuery, testProxyMode)}
               >
                 {testingSite ? <Loader2 className="size-3.5 animate-spin" /> : <Search className="size-3.5" />}
                 {testingSite ? '测试中…' : '重新测试'}

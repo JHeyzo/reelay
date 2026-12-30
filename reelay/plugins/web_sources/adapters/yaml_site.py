@@ -937,16 +937,31 @@ class YamlSiteAdapter(SiteAdapter):
         )
 
         media_type: str | None = None
-        probe = f"{release_title} {show_title} {_strip_html(detail_text)[:600]}"
+        title_probe = f"{release_title} {show_title}"
+        probe = f"{title_probe} {_strip_html(detail_text)[:600]}"
         raw_head = (detail_text or "")[:4000]
         if season is not None or episodes:
             media_type = "tv"
-        elif self.tv_hint_re and (self.tv_hint_re.search(raw_head) or self.tv_hint_re.search(probe)):
-            media_type = "tv"
-        elif self.movie_hint_re and (self.movie_hint_re.search(raw_head) or self.movie_hint_re.search(probe)):
-            media_type = "movie"
-        elif len(self.default_media_types) == 1:
-            media_type = self.default_media_types[0]
+        else:
+            title_tv = bool(self.tv_hint_re and self.tv_hint_re.search(title_probe))
+            title_movie = bool(self.movie_hint_re and self.movie_hint_re.search(title_probe))
+            if title_tv and not title_movie:
+                media_type = "tv"
+            elif title_movie and not title_tv:
+                media_type = "movie"
+            else:
+                # 回退到页面正文时，若 movie 与 tv 同时命中（常见于论坛顶部导航栏同时列出电影/剧集版块），
+                # 视为无明确区分，交由下游解析器与 TMDB 判断，绝不盲目覆盖为 tv。
+                page_tv = bool(self.tv_hint_re and (self.tv_hint_re.search(raw_head) or self.tv_hint_re.search(probe)))
+                page_movie = bool(
+                    self.movie_hint_re and (self.movie_hint_re.search(raw_head) or self.movie_hint_re.search(probe))
+                )
+                if page_tv and not page_movie:
+                    media_type = "tv"
+                elif page_movie and not page_tv:
+                    media_type = "movie"
+                elif len(self.default_media_types) == 1:
+                    media_type = self.default_media_types[0]
 
         has_wm = entry.has_watermark or bool(self.watermark_re and self.watermark_re.search(probe))
         is_clean = bool(self.clean_hint_re and self.clean_hint_re.search(probe))

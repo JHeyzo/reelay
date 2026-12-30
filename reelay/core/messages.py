@@ -371,13 +371,17 @@ def problem_reason(ctx: PipelineContext, event: str | None = None) -> tuple[str,
 
 
 def correctable(ctx: PipelineContext) -> bool:
-    """能不能修正识别结果（与管理台一致）：排队、执行中与已完成的不行，转存结果还没核验的也不行。"""
+    """能不能修正识别结果（与管理台一致）：排队、执行中与已完成的不行；待人工（含离线已下载等核验/挑文件）允许修正片名与类型。"""
     from .contracts import TaskState
     storage = ctx.meta.get("storage") or {}
     busy = ctx.state in (TaskState.RECEIVED, TaskState.PARSED, TaskState.QUEUED, TaskState.SAVING,
                          TaskState.STORED, TaskState.ORGANIZING, TaskState.DONE, TaskState.SKIPPED,
                          TaskState.REJECTED)
-    return not busy and not (storage.get("manifest") and storage.get("phase") != "stored")
+    if busy:
+        return False
+    if ctx.state == TaskState.NEED_MANUAL and storage.get("manual_selection_needed"):
+        return True
+    return not (storage.get("manifest") and storage.get("phase") != "stored")
 
 
 def task_card(ctx: PipelineContext, *, subscribed: bool = False) -> tuple[str, Buttons, str | None]:

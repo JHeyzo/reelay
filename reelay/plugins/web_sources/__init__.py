@@ -995,14 +995,18 @@ class WebSourcesPlugin:
                 else getattr(adapter, "parse_search", None) is not None
             )
             proxy_mode = str(scfg.get("proxy_mode") or getattr(adapter, "default_proxy_mode", "inherit") or "inherit")
+            enabled = bool(scfg.get("enabled", False))
+            poll_enabled = bool(scfg.get("poll_enabled", True))
+            # 仅用于搜片（未开启定时抓取）或已停用的站点不再展示过期的历史轮询报错
+            show_poll_error = enabled and poll_enabled
             sites_info.append({
                 "site_id": adapter.site_id,
                 "label": adapter.label,
                 "description": adapter.description,
                 "mode": getattr(adapter, "mode", "html"),
                 "supports_search": supports_search,
-                "enabled": bool(scfg.get("enabled", False)),
-                "poll_enabled": bool(scfg.get("poll_enabled", True)),
+                "enabled": enabled,
+                "poll_enabled": poll_enabled,
                 "search_enabled": bool(scfg.get("search_enabled", True)),
                 "proxy_mode": proxy_mode,
                 "effective_proxy": _resolve_proxy(plugin_cfg, scfg, adapter),
@@ -1013,8 +1017,8 @@ class WebSourcesPlugin:
                 "watermark_id": sstate.get("watermark_id"),
                 "last_run_at": sstate.get("last_run_at"),
                 "last_ok_at": sstate.get("last_ok_at"),
-                "last_error": sstate.get("last_error") or "",
-                "consecutive_errors": int(sstate.get("consecutive_errors") or 0),
+                "last_error": (sstate.get("last_error") or "") if show_poll_error else "",
+                "consecutive_errors": int(sstate.get("consecutive_errors") or 0) if show_poll_error else 0,
                 "last_summary": sstate.get("last_summary"),
                 "totals": sstate.get("totals") or {"submitted": 0, "filtered": 0, "dedup_skipped": 0},
             })
@@ -1027,6 +1031,26 @@ class WebSourcesPlugin:
             "yaml_errors": yaml_load_errors(),
             "recent_items": list(state.get("recent_items") or [])[:10],
         }
+
+    def _clear_site_error(self, site_id: str, *, ok_at: float | None = None) -> None:
+        """清除单个站点的历史轮询报错（在站点配置更新或 Dry-Run 测通后调用）。"""
+        if not site_id:
+            return
+        try:
+            state = runtime.services().state(self.name)
+        except Exception:  # noqa: BLE001
+            return
+        sstate = dict(state.get(f"site:{site_id}") or {})
+        if not sstate and ok_at is None:
+            return
+        changed = bool(sstate.get("last_error") or sstate.get("consecutive_errors"))
+        sstate["last_error"] = ""
+        sstate["consecutive_errors"] = 0
+        if ok_at is not None:
+            sstate["last_ok_at"] = ok_at
+            changed = True
+        if changed:
+            state.set(f"site:{site_id}", sstate)
 
     async def test_site(self, payload: dict[str, Any]) -> dict[str, Any]:
         """单站 Dry-Run 测试（仅抓取列表 + 可选测试站内搜索与首条详情提取，不写水位线、不推审片）。"""
@@ -1134,8 +1158,11 @@ class WebSourcesPlugin:
                 search_result = {"ok": False, "count": 0, "ms": 0, "samples": [], "error": "该站点未配置站内搜索规则"}
 
         elapsed_ms = int((time.monotonic() - started) * 1000)
+        overall_ok = listing_ok and (search_result is None or search_result["ok"])
+        if listing_ok and site_id in all_adapters():
+            self._clear_site_error(site_id, ok_at=time.time())
         return {
-            "ok": listing_ok and (search_result is None or search_result["ok"]),
+            "ok": overall_ok,
             "site_id": site_id,
             "label": adapter.label,
             "base_url": base_url,
@@ -1270,6 +1297,25 @@ class WebSourcesPlugin:
         raw = self._parse_yaml_payload(cleaned)
         adapter = YamlSiteAdapter(raw)
 
+        # 若同时传入站点运行参数（代理模式 / 定时抓取 / 搜片 / 站点覆盖地址 / 类型），先严格校验再落盘
+        normalized_settings: dict[str, Any] | None = None
+        raw_settings = payload.get("site_settings")
+        if raw_settings is not None:
+            if not isinstance(raw_settings, dict):
+                raise ValueError("site_settings 必须是对象")
+            base_defaults = {
+                "enabled": bool(getattr(adapter, "default_enabled", True)),
+                "poll_enabled": bool(getattr(adapter, "default_poll_enabled", True)),
+                "search_enabled": bool(getattr(adapter, "default_search_enabled", True)),
+                "proxy_mode": str(getattr(adapter, "default_proxy_mode", "inherit") or "inherit"),
+                "base_url": adapter.default_base_url,
+                "media_types": list(getattr(adapter, "default_media_types", ["movie", "tv"])),
+            }
+            candidate = dict(raw_settings)
+            if isinstance(candidate.get("base_url"), str) and not candidate["base_url"].strip():
+                candidate["base_url"] = adapter.default_base_url
+            normalized_settings = settings._normalize_site_entry(adapter.site_id, candidate, base_defaults)
+
         directory = sites_dir()
         directory.mkdir(parents=True, exist_ok=True)
         prev_id = str(payload.get("previous_id") or "").strip().lower()
@@ -1281,14 +1327,21 @@ class WebSourcesPlugin:
                 old = directory / f"{prev_id}{ext}"
                 if old.is_file():
                     old.unlink(missing_ok=True)
+            self._clear_site_error(prev_id)
 
         reload_yaml_adapters()
-        return {
+        self._clear_site_error(adapter.site_id)
+        result: dict[str, Any] = {
             "ok": True,
             "site_id": adapter.site_id,
             "label": adapter.label,
             "file": target.name,
         }
+        if prev_id and prev_id != adapter.site_id:
+            result["previous_id"] = prev_id
+        if normalized_settings is not None:
+            result["site_settings"] = normalized_settings
+        return result
 
     def delete_yaml_template(self, payload: dict[str, Any]) -> dict[str, Any]:
         """删除用户自定义的 YAML 资源站模板。"""
@@ -1317,4 +1370,5 @@ class WebSourcesPlugin:
                     removed = True
 
         reload_yaml_adapters()
+        self._clear_site_error(site_id)
         return {"ok": True, "site_id": site_id, "removed": removed}

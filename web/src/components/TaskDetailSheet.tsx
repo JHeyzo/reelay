@@ -1,7 +1,7 @@
 import {
   AlertTriangle, Ban, BellPlus, Check, CheckSquare, ChevronDown, CircleAlert, Clock, Copy, FolderTree, Layers, Loader2, Pencil, RefreshCw, RotateCcw, Search, ShieldCheck, Square, Star, Trash2, X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { inboxApi, type ISaveDirs } from '@/api/inbox';
 import { subscriptionApi } from '@/api/subscriptions';
@@ -121,6 +121,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
   const [actionError, setActionError] = useState('');
   const [editing, setEditing] = useState(false);
   const [showRaw, setShowRaw] = useState(false);
+  const editSectionRef = useRef<HTMLElement | null>(null);
 
   // 换了任务或保存了修改：表单回到这份详情（渲染时同步，而不是在 effect 里再设一次）
   if (detail !== shown) {
@@ -186,7 +187,11 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
     let savedFirst = false;
     try {
       let current = detail;
-      if (dirty && can('correct') && (action === 'approve' || action === 'reorganize' || action === 'resolve_conflict')) {
+      if (
+        dirty
+        && can('correct')
+        && (action === 'approve' || action === 'reorganize' || action === 'resolve_conflict' || action === 'reconcile')
+      ) {
         const next = await taskApi.correct(detail.task_id, patchPayload());
         current = next;
         loaded.mutate(() => next);
@@ -351,6 +356,10 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
     setBusy(true);
     setActionError('');
     try {
+      if (dirty && can('correct')) {
+        const next = await taskApi.correct(detail.task_id, patchPayload());
+        loaded.mutate(() => next);
+      }
       await taskApi.selectFile(detail.task_id, movieFile);
       toast.success(`已选定「${movieFile}」，正在自动核验并整理入库`);
       void refreshDashboard();
@@ -370,6 +379,10 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
     setBusy(true);
     setActionError('');
     try {
+      if (dirty && can('correct')) {
+        const next = await taskApi.correct(detail.task_id, patchPayload());
+        loaded.mutate(() => next);
+      }
       await taskApi.selectFiles(detail.task_id, keepFiles);
       toast.success(`已选定保留 ${keepFiles.length} 个文件，正在自动核验并整理入库`);
       void refreshDashboard();
@@ -741,11 +754,31 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
           {(detail.error || organizeError || detail.explanation) && (manualCandidates.length === 0 || !isMovie) ? (
             <div className="flex gap-2.5 rounded-md border-l-[3px] border-destructive bg-destructive/10 px-3.5 py-3 text-sm">
               <AlertTriangle className="mt-0.5 size-4 shrink-0 text-destructive-ink" />
-              <div className="min-w-0 space-y-1">
+              <div className="min-w-0 space-y-1.5">
                 <p className="break-words leading-6 text-foreground/95">{detail.explanation?.text ?? (organizeError || detail.error)}</p>
                 {detail.explanation ? <p className="text-xs font-semibold text-destructive-ink">建议：{detail.explanation.label}</p> : null}
                 {detail.explanation && (organizeError || detail.error) ? (
                   <p className="break-words font-mono text-xs text-muted-foreground">原始错误：{organizeError || detail.error}</p>
+                ) : null}
+                {can('correct') && !isMovie && String(organizeError || detail.error || detail.explanation?.text || '').includes('无法从文件名识别集号') ? (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <span className="text-xs text-foreground/85">若下载的实际是电影（无集号），请先将类型改为电影并修正片名：</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 border-primary/50 bg-background/80 px-2.5 text-xs text-foreground hover:bg-primary/15"
+                      onClick={() => {
+                        updateDraft({ media_type: 'movie', season: null, episodes: [] });
+                        setEpisodesText('');
+                        setEditing(true);
+                        requestAnimationFrame(() => editSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+                      }}
+                    >
+                      <Pencil className="size-3" />
+                      切换为电影并去修正
+                    </Button>
+                  </div>
                 ) : null}
               </div>
             </div>
@@ -926,7 +959,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
           ) : null}
 
           {can('correct') ? (
-            <section className="space-y-3 border-t border-border/75 pt-4">
+            <section ref={editSectionRef} className="space-y-3 border-t border-border/75 pt-4">
               <button
                 type="button"
                 onClick={() => setEditing((v) => !v)}
@@ -947,7 +980,15 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
                   <Field label="类型">
                     <Select
                       value={String(draft.media_type ?? '')}
-                      onValueChange={(v) => updateDraft({ media_type: v || null })}
+                      onValueChange={(v) => {
+                        const nextType = v || null;
+                        if (nextType === 'movie') {
+                          updateDraft({ media_type: 'movie', season: null, episodes: [] });
+                          setEpisodesText('');
+                        } else {
+                          updateDraft({ media_type: nextType });
+                        }
+                      }}
                       placeholder="未识别"
                       options={MEDIA_TYPES}
                     />

@@ -1428,23 +1428,33 @@ class TaskOpsMixin(ServiceBase):
         ctx = self._require_context(task_id)
         self._require_editable(ctx)
         storage = ctx.ns("storage")
-        if storage.get("manifest") and storage.get("phase") != "stored":
+        if (
+            storage.get("manifest")
+            and storage.get("phase") != "stored"
+            and not (ctx.state == TaskState.NEED_MANUAL and storage.get("manual_selection_needed"))
+        ):
             raise ConflictError("转存结果未核验，不能修改解析结果")
         validate_resource(patch)
         if "ed2k" in patch:
             raise ValueError("电驴链接按消息原文识别，不能修改")
         if "magnet" in patch:
             raise ValueError("磁力链接按消息原文识别，不能修改")
-        if storage.get("landed") and set(patch) & {"share_code", "receive_code", "links"}:
-            raise ConflictError("已转存任务不能修改分享标识")
+        if (storage.get("landed") or storage.get("manifest")) and set(patch) & {"share_code", "receive_code", "links"}:
+            raise ConflictError("已进入转存或云下载的任务不能修改分享标识")
         before = asdict(ctx.parsed or ParsedResource())
         values = dict(before)
         values.update(patch)
+        # 从剧集/动漫修正为电影时，自动清除残留的季号与集号，防止整理/筛选阶段继续按剧集索要集号
+        if values.get("media_type") == "movie":
+            if "season" not in patch:
+                values["season"] = None
+            if "episodes" not in patch:
+                values["episodes"] = []
         ctx.parsed = ParsedResource(**validate_resource(values))
         if patch.get("is_ad"):
             ctx.ns("parse")["ad_by_user"] = True  # 随后重新匹配 TMDB 时不撤销人工判断；重新解析时随 parse 一起清掉
         if any(before.get(key) != getattr(ctx.parsed, key) for key in ("title", "year", "media_type")):
-            # 片名或类型改了，原来的 TMDB 匹配（含 tmdbid、海报）不再可信；待审批任务随后按新片名重新匹配
+            # 片名或类型改了，原来的 TMDB 匹配（含 tmdbid、海报）不再可信；随后按新片名重新匹配
             ctx.meta.pop("tmdb", None)
             for key in ("tmdbid", "poster_path", "backdrop_path", "rating", "languages", "cast", "original_title",
                         "overview"):
@@ -1452,6 +1462,7 @@ class TaskOpsMixin(ServiceBase):
         share_changed = any(before.get(key) != getattr(ctx.parsed, key) for key in ("share_code", "receive_code", "links"))
         identity_changed = any(before.get(key) != getattr(ctx.parsed, key) for key in ("title", "year", "media_type"))
         qual_or_ep_changed = any(before.get(key) != getattr(ctx.parsed, key) for key in ("resolution", "season", "episodes"))
+        media_type_changed = before.get("media_type") != getattr(ctx.parsed, "media_type", None)
         if share_changed or identity_changed or qual_or_ep_changed:
             ctx.meta.pop("external_library", None)
             task_ns = ctx.ns("task")
@@ -1462,6 +1473,12 @@ class TaskOpsMixin(ServiceBase):
                 task_ns["generation"] = int(task_ns.get("generation") or 0) + 1
             if not storage.get("landed") and (share_changed or identity_changed):
                 task_ns.pop("approved_by_user", None)
+        if ctx.state == TaskState.NEED_MANUAL and identity_changed:
+            # 待人工离线/暂存任务改完片名或类型后，清除旧的筛选提示与陈旧报错；类型切换时同步清理目录以便按新类型落盘
+            storage.pop("selection_hints", None)
+            if media_type_changed and not storage.get("landed"):
+                ctx.save_dir_alias = None
+                ctx.save_dir_cid = None
         if share_changed:
             ctx.meta.pop("share", None)
         ctx.ns("organize").pop("plan", None)
@@ -1477,7 +1494,7 @@ class TaskOpsMixin(ServiceBase):
         return self.get_task(task_id)
 
     async def correct_parsed(self, task_id: str, patch: dict[str, Any]) -> dict[str, Any]:
-        """修正识别结果，待审批任务随后按修正后的片名重新核对 TMDB 并重算置信度（不调用 LLM）。"""
+        """修正识别结果，待审批与待人工任务随后按修正后的片名重新核对 TMDB 并更新元数据（不调用 LLM）。"""
         self.patch_parsed(task_id, patch)
         await self.pipeline.refresh_task(task_id)
         return self.get_task(task_id)

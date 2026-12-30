@@ -81,7 +81,17 @@ def _is_retryable(exc: BaseException) -> bool:
     if any(tok in name for tok in ("Connect", "Read", "RemoteProtocol", "Proxy", "Timeout", "Network", "SSL")):
         return True
     msg = str(exc).lower()
-    return any(tok in msg for tok in ("unexpected_eof", "eof occurred", "connection reset", "broken pipe", "timed out"))
+    return any(
+        tok in msg
+        for tok in (
+            "unexpected_eof",
+            "eof occurred",
+            "connection has been closed",
+            "connection reset",
+            "broken pipe",
+            "timed out",
+        )
+    )
 
 
 def format_fetch_error(exc: BaseException, *, used_proxy: bool = False) -> str:
@@ -110,8 +120,15 @@ def format_fetch_error(exc: BaseException, *, used_proxy: bool = False) -> str:
     raw = str(exc)
     low = raw.lower()
     via = "经代理" if used_proxy else "直连"
-    if "unexpected_eof" in low or "eof occurred in violation of protocol" in low:
-        return f"{via} TLS 连接意外中断（代理节点抖动或目标站断开了握手，可重试或切换节点）"
+    if (
+        "unexpected_eof" in low
+        or "eof occurred in violation of protocol" in low
+        or "connection has been closed (eof)" in low
+        or "tls/ssl connection has been closed" in low
+    ):
+        if used_proxy:
+            return "经代理 TLS 握手被中断（常见于代理节点拦截 BT/磁力域名或节点抖动，建议切换代理节点或将该站点改为强制直连）"
+        return "直连 TLS 连接被中断（目标站可能阻断直连，建议为此站点开启代理）"
     if "connection reset by peer" in low or "errno 104" in low:
         return (
             "代理连接被重置（节点异常或目标站拦截，建议切换代理节点）"
@@ -149,12 +166,13 @@ def _fetch_once(
         if p_url:
             import httpx2
 
-            # 抓取外部网页资源站使用短连接客户端（max_keepalive_connections=0 + OpenSSL 3.0 EOF 兼容），
-            # 彻底避免复用已被代理节点掐断的空闲 TLS 隧道导致 UNEXPECTED_EOF_WHILE_READING。
+            # 抓取外部网页资源站使用短连接客户端（max_keepalive_connections=0 + OpenSSL 3.0 EOF 兼容 + trust_env=False），
+            # 避免容器环境变量代理干扰以及复用已被节点掐断的空闲 TLS 隧道。
             limits = httpx2.Limits(max_connections=4, max_keepalive_connections=0)
             with httpx2.Client(
                 proxy=p_url,
                 verify=_SSL_CONTEXT,
+                trust_env=False,
                 limits=limits,
                 follow_redirects=True,
                 timeout=timeout,

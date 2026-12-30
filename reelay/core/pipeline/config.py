@@ -185,11 +185,11 @@ class _ConfigMixin(_PipelineState):
         return refreshed
 
     async def refresh_task(self, task_id: str) -> bool:
-        """人工修正识别结果后为待审批任务补跑元数据补全：修正后的片名同样要经过 TMDB 等事实源核对。"""
+        """人工修正识别结果后为待审批/待人工任务补跑元数据补全：修正后的片名同样要经过 TMDB 等事实源核对。"""
         ctx = self.store.get_task(task_id)
-        if not ctx or ctx.state != TaskState.PENDING_APPROVAL:
+        if not ctx or ctx.state not in (TaskState.PENDING_APPROVAL, TaskState.NEED_MANUAL):
             return False
-        return await self._refresh_task(ctx, TaskState.PENDING_APPROVAL)
+        return await self._refresh_task(ctx, ctx.state)
 
     async def _refresh_task(self, ctx: PipelineContext, state: TaskState) -> bool:
         """ctx 是刚从库里读出的任务（带版本号）；期间任务被改过时放弃，返回 False。"""
@@ -210,6 +210,9 @@ class _ConfigMixin(_PipelineState):
                 log.warning("补跑 %s 失败：%s", self.reg.extension_name(hook), exc)
         if state == TaskState.PENDING_APPROVAL:
             confidence.apply(fresh)
+            fresh.ns("library")["preview"] = self.display_target(self.target_preview(fresh))
+            ctx = fresh
+        elif state == TaskState.NEED_MANUAL:
             fresh.ns("library")["preview"] = self.display_target(self.target_preview(fresh))
             ctx = fresh
         else:

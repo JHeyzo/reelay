@@ -1,6 +1,7 @@
 """网页资源源重构、源包导入器、网络层加固、风控时区与百集解析回归测试。"""
 from __future__ import annotations
 
+import asyncio
 import io
 import ssl
 import tempfile
@@ -15,7 +16,7 @@ from reelay.core import config as config_mod, http_fetch, parse_rules, paths, se
 from reelay.core.bootstrap import open_service
 from reelay.core.registry import discover
 from reelay.plugins.web_sources import WebSourcesPlugin, http_client
-from reelay.plugins.web_sources.adapters import all_adapters, reload_yaml_adapters
+from reelay.plugins.web_sources.adapters import YamlSiteAdapter, all_adapters, reload_yaml_adapters
 
 
 class HttpClientHardeningTests(unittest.TestCase):
@@ -60,8 +61,8 @@ class HttpClientHardeningTests(unittest.TestCase):
 
     def test_format_fetch_error_produces_actionable_chinese_messages(self):
         eof = ssl.SSLEOFError("[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol")
-        self.assertIn("经代理 TLS 连接意外中断", http_client.format_fetch_error(eof, used_proxy=True))
-        self.assertIn("直连 TLS 连接意外中断", http_client.format_fetch_error(eof, used_proxy=False))
+        self.assertIn("经代理 TLS 握手被中断", http_client.format_fetch_error(eof, used_proxy=True))
+        self.assertIn("直连 TLS 连接被中断", http_client.format_fetch_error(eof, used_proxy=False))
 
         rst = ConnectionResetError(104, "Connection reset by peer")
         self.assertIn("切换代理节点", http_client.format_fetch_error(rst, used_proxy=True))
@@ -288,6 +289,195 @@ class LegacyConfigEpisodeParseAndCooldownTimezoneTests(unittest.TestCase):
                 self.assertAlmostEqual(alert["until"], until_ts, delta=1.0)
                 # 文本不再硬编码服务端 UTC HH:MM，交给前端按浏览器本地时区渲染
                 self.assertNotIn("暂停到", alert["text"])
+            finally:
+                svc.store.close()
+
+
+class SitePersistenceErrorCleanupAndNeedManualCorrectTests(unittest.TestCase):
+    def test_tls_handshake_eof_is_retryable_and_formatted(self):
+        exc = ssl.SSLEOFError("TLS/SSL connection has been closed (EOF) (_ssl.c:1011)")
+        self.assertTrue(http_fetch._is_retryable(exc))
+        msg_proxy = http_fetch.format_fetch_error(exc, used_proxy=True)
+        self.assertIn("经代理 TLS 握手被中断", msg_proxy)
+        self.assertIn("强制直连", msg_proxy)
+        msg_direct = http_fetch.format_fetch_error(exc, used_proxy=False)
+        self.assertIn("直连 TLS 连接被中断", msg_direct)
+
+    def test_forum_navbar_both_movie_and_tv_does_not_force_movie_to_tv(self):
+        spec = {
+            "id": "demo_forum",
+            "label": "论坛示例",
+            "base_url": "https://forum.example.org",
+            "mode": "html",
+            "listing": {
+                "path": "/",
+                "link_pattern": r'<a href="(?P<url>/t/(?P<id>\d+)\.htm)">(?P<title>[^<]+)</a>',
+            },
+            "detail": {
+                "title_pattern": r"<h4>(.*?)</h4>",
+                "media_type_movie_pattern": r"\[最新电影\]|\[高清电影\]",
+                "media_type_tv_pattern": r"\[电视剧集\]|\[高清剧集\]|全\d+集",
+            },
+        }
+        adapter = YamlSiteAdapter(spec)
+        # 论坛顶部导航同时含「[最新电影]」与「[电视剧集]」，帖子本身是无季集号的电影
+        html = (
+            "<nav><a href='/1'>[最新电影]</a><a href='/2'>[电视剧集]</a></nav>"
+            "<h4>My.Sassy.Girl.2001.2160p.UHD.BluRay</h4>"
+            "<a href='magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567'>下载</a>"
+        )
+        from reelay.plugins.web_sources.models import FeedEntry
+
+        entry = FeedEntry(
+            site="demo_forum",
+            entry_id="101",
+            raw_title="My.Sassy.Girl.2001.2160p.UHD.BluRay",
+            detail_url="https://forum.example.org/t/101.htm",
+        )
+        resolved = adapter.resolve_entry(entry, "https://forum.example.org", lambda _u: html)
+        self.assertIsNotNone(resolved)
+        # 不再被导航栏里的 [电视剧集] 误判为 tv
+        self.assertIsNone(resolved.media_type)
+
+    def test_status_hides_stale_poll_error_when_poll_disabled_and_test_clears_error(self):
+        from reelay.plugins.web_sources import WebSourcesPlugin
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            prev = paths.configured_data_dir()
+            paths.use_data_dir(data)
+            svc = open_service(data)
+            try:
+                (data / "sites").mkdir(parents=True, exist_ok=True)
+                (data / "sites" / "demo_err.yaml").write_text(
+                    "id: demo_err\nlabel: 测试站\nbase_url: https://err.example\nmode: rss\n"
+                    "default_poll_enabled: false\nlisting:\n  path: /rss.xml\n",
+                    encoding="utf-8",
+                )
+                reload_yaml_adapters()
+                plugin = WebSourcesPlugin()
+                svc.store.state_set("web_sources", "site:demo_err", {
+                    "last_error": "旧的轮询报错",
+                    "consecutive_errors": 3,
+                })
+                with svc.pipeline.scope():
+                    # poll_enabled=False 时 status() 不应展示历史轮询红框
+                    st = plugin.status({})
+                    site = next(s for s in st["sites"] if s["site_id"] == "demo_err")
+                    self.assertEqual(site["last_error"], "")
+                    self.assertEqual(site["consecutive_errors"], 0)
+
+                    # Dry-Run 测通后应把库里的 last_error 清空
+                    rss = (
+                        "<rss><channel><item><guid>1</guid><title>Test.2024.1080p</title>"
+                        "<link>magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567</link>"
+                        "</item></channel></rss>"
+                    )
+                    plugin._fetcher = lambda *a, **k: rss
+                    res = asyncio.run(plugin.test_site({"site_id": "demo_err", "proxy_mode": "direct"}))
+                    self.assertTrue(res["ok"])
+                    saved_state = svc.store.state_get("web_sources", "site:demo_err") or {}
+                    self.assertEqual(saved_state.get("last_error"), "")
+                    self.assertEqual(saved_state.get("consecutive_errors"), 0)
+            finally:
+                svc.store.close()
+                paths.use_data_dir(prev)
+                reload_yaml_adapters()
+
+    def test_web_save_yaml_template_atomically_persists_proxy_mode(self):
+        from fastapi.testclient import TestClient
+        from reelay.web.app import create_app
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            prev = paths.configured_data_dir()
+            paths.use_data_dir(data)
+            try:
+                app = create_app(data_dir=data)
+                app.user_middleware = [
+                    m for m in app.user_middleware if getattr(m.cls, "__name__", "") != "Guard"
+                ]
+                client = TestClient(app)
+                yaml_text = (
+                    "id: demo_direct\nlabel: 直连站\nbase_url: https://direct.example\nmode: rss\n"
+                    "proxy_mode: proxy\nlisting:\n  path: /rss.xml\n"
+                )
+                r = client.post(
+                    "/api/extensions/web_sources/actions/save_yaml_template",
+                    json={
+                        "content": yaml_text,
+                        "site_settings": {
+                            "enabled": True,
+                            "poll_enabled": False,
+                            "search_enabled": True,
+                            "proxy_mode": "direct",
+                            "media_types": ["movie"],
+                            "base_url": "https://direct.example",
+                        },
+                    },
+                )
+                self.assertEqual(r.status_code, 200, r.text)
+                cfg = config_mod.load_config(data / paths.CONFIG_NAME)
+                saved = cfg["plugins"]["web_sources"]["sites"]["demo_direct"]
+                self.assertEqual(saved["proxy_mode"], "direct")
+                self.assertFalse(saved["poll_enabled"])
+                self.assertTrue(saved["search_enabled"])
+            finally:
+                paths.use_data_dir(prev)
+                reload_yaml_adapters()
+
+    def test_need_manual_staged_task_allows_metadata_correction_to_movie(self):
+        from reelay.core import messages
+        from reelay.core.contracts import ParsedResource, PipelineContext, RawMessage, TaskState
+        from reelay.core.service.base import ConflictError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = open_service(Path(tmp))
+            try:
+                ctx = PipelineContext(
+                    task_id="staged-wrong-tv-1",
+                    raw=RawMessage(source="bt1lou", msg_id="m1", text="My.Sassy.Girl.2001.2160p"),
+                    state=TaskState.NEED_MANUAL,
+                    parsed=ParsedResource(
+                        is_media=True,
+                        media_type="tv",
+                        title="冰点2001",
+                        year=2001,
+                        season=1,
+                        episodes=[1],
+                    ),
+                    save_dir_alias="剧集",
+                    save_dir_cid="1002",
+                    meta={
+                        "storage": {
+                            "phase": "receiving",
+                            "manifest": {"staging_cid": 999, "to_cid": 1002},
+                            "manual_selection_needed": True,
+                            "selection_hints": {"keep_files": ["old.mkv"]},
+                        },
+                    },
+                )
+                svc.store.save_task(ctx)
+                self.assertTrue(messages.correctable(ctx))
+                self.assertIn("correct", svc.get_task(ctx.task_id)["actions"])
+
+                # 禁止修改分享码
+                with self.assertRaises(ConflictError):
+                    svc.patch_parsed(ctx.task_id, {"share_code": "hacked"})
+
+                # 允许将误判的剧集修正为电影，并自动清除残留季/集号与旧筛选提示
+                updated = svc.patch_parsed(ctx.task_id, {
+                    "title": "我的野蛮女友",
+                    "media_type": "movie",
+                    "year": 2001,
+                })
+                parsed = updated["context"]["parsed"]
+                self.assertEqual(parsed["title"], "我的野蛮女友")
+                self.assertEqual(parsed["media_type"], "movie")
+                self.assertIsNone(parsed["season"])
+                self.assertEqual(parsed["episodes"], [])
+                self.assertNotIn("selection_hints", updated["context"]["meta"]["storage"])
+                self.assertIsNone(updated["context"]["save_dir_alias"])
             finally:
                 svc.store.close()
 
