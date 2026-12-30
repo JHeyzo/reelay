@@ -1017,6 +1017,383 @@ detail:
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0]["id"], "7788")
 
+    def test_exclude_pattern_filters_html_rss_json_and_search_inheritance(self):
+        # 1) HTML 切块模式：支持命中原始块或标题，search 默认继承且可独立覆盖/清空
+        html_page = (
+            '<li class="row"><span class="badge">置顶</span><a href="/t/1001.htm">版规公告</a></li>'
+            '<li class="row"><a href="/t/1002.htm">三体.S01E01.2160p [纯网盘无种子]</a></li>'
+            '<li class="row"><a href="/t/1003.htm">流浪地球2.2023.2160p.WEB-DL</a></li>'
+        )
+        adapter_inherit = YamlSiteAdapter({
+            "id": "demo_ex_html",
+            "label": "排除示例",
+            "base_url": "https://demo.example",
+            "mode": "html",
+            "listing": {
+                "path": "/latest",
+                "item_split": '<li class="row">',
+                "link_pattern": r'<a href="(?P<url>/t/(?P<id>\d+)\.htm)">(?P<title>[^<]+)</a>',
+                "exclude_pattern": r"置顶|纯网盘",
+            },
+            "search": {"path": "/search?q={query}"},
+        })
+        entries = adapter_inherit.parse_listing(html_page, "https://demo.example")
+        self.assertEqual([e.entry_id for e in entries], ["1003"])
+        # search 未单独设置 exclude_pattern 时自动继承 listing.exclude_pattern
+        search_hits = adapter_inherit.parse_search(html_page, "https://demo.example")
+        self.assertEqual([h["id"] for h in search_hits], ["1003"])
+
+        # search 显式设空字符串可取消继承
+        adapter_override = YamlSiteAdapter({
+            "id": "demo_ex_override",
+            "label": "覆盖示例",
+            "base_url": "https://demo.example",
+            "mode": "html",
+            "listing": {
+                "path": "/latest",
+                "item_split": '<li class="row">',
+                "link_pattern": r'<a href="(?P<url>/t/(?P<id>\d+)\.htm)">(?P<title>[^<]+)</a>',
+                "exclude_pattern": r"置顶|纯网盘",
+            },
+            "search": {"path": "/search?q={query}", "exclude_pattern": ""},
+        })
+        self.assertEqual(len(adapter_override.parse_search(html_page, "https://demo.example")), 3)
+
+        # 2) RSS 排除
+        rss_xml = """<rss version="2.0"><channel>
+          <item><title>[广告] 推广通知</title><link>https://demo.example/1</link><guid>1001</guid></item>
+          <item><title>星际穿越.2014.2160p</title><link>https://demo.example/2</link><guid>1002</guid></item>
+        </channel></rss>"""
+        rss_adapter = YamlSiteAdapter({
+            "id": "demo_ex_rss",
+            "label": "RSS排除",
+            "base_url": "https://demo.example",
+            "mode": "rss",
+            "listing": {"path": "/rss", "exclude_pattern": r"广告|推广"},
+        })
+        rss_entries = rss_adapter.parse_listing(rss_xml, "https://demo.example")
+        self.assertEqual([e.entry_id for e in rss_entries], ["1002"])
+
+    def test_json_listing_and_search_mode_with_nested_fields_mark_strip_and_timestamps(self):
+        import json
+
+        # 1) 嵌套 items_path + 点分字段 + url_template + <mark> 剥离 + 秒/毫秒时间戳 + exclude_pattern
+        payload = json.dumps({
+            "code": 0,
+            "data": {
+                "hits": [
+                    {
+                        "tid": "88001",
+                        "title": "<mark>沙丘2</mark> &amp; Dune Part Two 2024 2160p",
+                        "created_at": 1735689600,
+                        "bytes": 12884901888,
+                        "meta": {"poster": "/img/dune2.jpg", "summary": "<b>史诗科幻</b>巨制"},
+                    },
+                    {
+                        "tid": "88002",
+                        "title": "<mark>沙丘2</mark> 1080p",
+                        "created_at": 1735776000000,
+                        "meta": {"url": "/custom/88002.html", "summary": "4.2 GB 纯净版"},
+                    },
+                    {
+                        "tid": "88003",
+                        "title": "全站置顶公告",
+                        "created_at": 1735776000,
+                        "meta": {"tag": "pinned"},
+                    },
+                ],
+            },
+        })
+        adapter = YamlSiteAdapter({
+            "id": "demo_json",
+            "label": "JSON 站点",
+            "base_url": "https://api.example.org",
+            "mode": "json",
+            "listing": {
+                "path": "/api/latest",
+                "items_path": "data.hits",
+                "id_field": "tid",
+                "title_field": "title",
+                "url_field": "meta.url",
+                "url_template": "/thread-{id}.htm",
+                "time_field": "created_at",
+                "size_field": "bytes",
+                "poster_field": "meta.poster",
+                "overview_field": "meta.summary",
+                "exclude_pattern": r"pinned|公告",
+            },
+            "search": {
+                "path": "/api/search?q={query}",
+                "mode": "json",
+            },
+        })
+        entries = adapter.parse_listing(payload, "https://api.example.org")
+        self.assertEqual([e.entry_id for e in entries], ["88001", "88002"])
+        self.assertEqual(entries[0].raw_title, "沙丘2 & Dune Part Two 2024 2160p")
+        self.assertEqual(entries[0].detail_url, "https://api.example.org/thread-88001.htm")
+        self.assertEqual(entries[0].published_at, "2025-01-01 00:00")
+        self.assertEqual(entries[0].size_text, "12.00 GB")
+        self.assertEqual(entries[1].detail_url, "https://api.example.org/custom/88002.html")
+        self.assertEqual(entries[1].published_at, "2025-01-02 00:00")
+        self.assertEqual(entries[1].size_text, "4.2 GB")
+
+        search_items = adapter.parse_search(payload, "https://api.example.org")
+        self.assertEqual(len(search_items), 2)
+        self.assertEqual(search_items[0]["poster"], "https://api.example.org/img/dune2.jpg")
+        self.assertEqual(search_items[0]["overview"], "史诗科幻 巨制")
+
+        # 2) 顶层数组（items_path 为空）+ HTML 列表混合 search.mode: json
+        top_array_json = json.dumps([
+            {"id": "9012", "name": "<mark>奥本海默</mark> 2023 2160p", "ts": "1735689600"},
+        ])
+        hybrid = YamlSiteAdapter({
+            "id": "demo_hybrid_json",
+            "label": "混合站",
+            "base_url": "https://hybrid.example.org",
+            "mode": "html",
+            "listing": {
+                "path": "/",
+                "link_pattern": r'<a href="(?P<url>/t/(?P<id>\d+))">(?P<title>[^<]+)</a>',
+            },
+            "search": {
+                "path": "/api/search?q={query}",
+                "mode": "json",
+                "items_path": "",
+                "id_field": "id",
+                "title_field": "name",
+                "url_template": "/t/{id}",
+                "time_field": "ts",
+            },
+        })
+        hybrid_hits = hybrid.parse_search(top_array_json, "https://hybrid.example.org")
+        self.assertEqual(len(hybrid_hits), 1)
+        self.assertEqual(hybrid_hits[0]["title"], "奥本海默 2023 2160p")
+        cached = hybrid.get_cached_search_entry("9012")
+        self.assertIsNotNone(cached)
+        assert cached is not None
+        self.assertEqual(cached.detail_url, "https://hybrid.example.org/t/9012")
+        self.assertEqual(cached.published_at, "2025-01-01 00:00")
+
+    def test_torrent_pattern_downloads_bencode_converts_to_magnet_and_preserves_existing_magnet(self):
+        import hashlib
+        import os
+        import urllib.parse
+        from reelay.plugins.web_sources import WebSourcesPlugin
+        from reelay.plugins.web_sources.adapters.yaml_site import torrent_bytes_to_magnet
+
+        def _make_torrent(name: str, piece_len: int = 262144) -> tuple[bytes, str]:
+            name_b = name.encode("utf-8")
+            info_b = (
+                b"d6:lengthi1048576e"
+                + b"4:name" + str(len(name_b)).encode("ascii") + b":" + name_b
+                + b"12:piece lengthi" + str(piece_len).encode("ascii") + b"e"
+                + b"6:pieces20:" + (b"\xab" * 20)
+                + b"e"
+            )
+            torrent_b = b"d8:announce19:http://t.example/an4:info" + info_b + b"e"
+            return torrent_b, hashlib.sha1(info_b).hexdigest().lower()
+
+        t1_bytes, t1_hash = _make_torrent("沙丘2.2024.2160p.WEB-DL.mkv")
+        t2_bytes, t2_hash = _make_torrent("Dune.Part.Two.2024.1080p.mkv", piece_len=524288)
+
+        # 1) 纯标准库 bencode 解析校验 infoHash 与 dn 编码
+        mag1 = torrent_bytes_to_magnet(t1_bytes)
+        self.assertEqual(
+            mag1,
+            f"magnet:?xt=urn:btih:{t1_hash}&dn={urllib.parse.quote('沙丘2.2024.2160p.WEB-DL.mkv', safe='')}",
+        )
+        with self.assertRaises(ValueError):
+            torrent_bytes_to_magnet(b"<html>not a torrent</html>")
+
+        adapter = YamlSiteAdapter({
+            "id": "demo_attach",
+            "label": "附件论坛",
+            "base_url": "https://bbs.example.org",
+            "mode": "html",
+            "cookie_env": "TEST_DEMO_ATTACH_COOKIE",
+            "headers": {"X-Custom": "ok"},
+            "listing": {
+                "path": "/forum.htm",
+                "link_pattern": r'<a href="(?P<url>/thread-(?P<id>\d+)\.htm)">(?P<title>[^<]+)</a>',
+            },
+            "detail": {
+                "title_pattern": r"<h1>(.*?)</h1>",
+                "torrent_pattern": r'href=["\'](?P<url>attach-download-\d+\.htm)["\']',
+            },
+            "search": {"path": "/search?q={query}"},
+        })
+
+        # 2) 详情页无磁力时，resolve_entry 走 torrent_pattern 下载并跳过坏种子
+        detail_html = (
+            "<h1>沙丘2 (2024)</h1>"
+            '<a href="attach-download-999.htm">broken.torrent</a>'
+            '<a href="attach-download-101.htm">good1.torrent</a>'
+            '<a href="attach-download-102.htm">good2.torrent</a>'
+        )
+        listing_html = '<a href="/thread-5555.htm">沙丘2 2024 2160p</a>'
+        entries = adapter.parse_listing(listing_html, "https://bbs.example.org")
+        fetched_urls: list[str] = []
+
+        def fake_bytes(url: str) -> bytes:
+            fetched_urls.append(url)
+            if url.endswith("999.htm"):
+                return b"<html>login required</html>"
+            if url.endswith("101.htm"):
+                return t1_bytes
+            if url.endswith("102.htm"):
+                return t2_bytes
+            raise RuntimeError("timeout")
+
+        resolved = adapter.resolve_entry(
+            entries[0],
+            "https://bbs.example.org",
+            lambda _u: detail_html,
+            fetch_bytes=fake_bytes,
+        )
+        self.assertIsNotNone(resolved)
+        assert resolved is not None
+        self.assertTrue(resolved.magnet.startswith(f"magnet:?xt=urn:btih:{t1_hash}"))
+        self.assertEqual(
+            fetched_urls,
+            [
+                "https://bbs.example.org/attach-download-999.htm",
+                "https://bbs.example.org/attach-download-101.htm",
+            ],
+        )
+
+        # 3) 详情页已有磁力时，不应下载 .torrent
+        fetched_urls.clear()
+        has_mag_html = (
+            "<h1>沙丘2</h1>"
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+            '<a href="attach-download-101.htm">good1.torrent</a>'
+        )
+        resolved_direct = adapter.parse_detail(
+            has_mag_html,
+            entries[0],
+            "https://bbs.example.org",
+            fetch_bytes=fake_bytes,
+        )
+        self.assertIsNotNone(resolved_direct)
+        assert resolved_direct is not None
+        self.assertIn("0123456789abcdef", resolved_direct.magnet)
+        self.assertEqual(fetched_urls, [])
+
+        # 4) extract_work_downloads 展开多条 .torrent 附件为可选版本
+        work, rmap = adapter.extract_work_downloads(
+            entries[0],
+            detail_html,
+            "https://bbs.example.org",
+            fetch_bytes=fake_bytes,
+        )
+        self.assertEqual(len(work["items"]), 2)
+        self.assertEqual(
+            {item.magnet.split("&", 1)[0] for item in rmap.values()},
+            {f"magnet:?xt=urn:btih:{t1_hash}", f"magnet:?xt=urn:btih:{t2_hash}"},
+        )
+
+        # 5) WebSourcesPlugin.test_site 与 fetch_site_resource 透传 headers / cookie_env / use_proxy
+        plugin = WebSourcesPlugin()
+        bytes_calls: list[dict] = []
+
+        def fake_html_fetcher(url: str, **_kw) -> str:
+            return listing_html if "forum.htm" in url else detail_html
+
+        def fake_bytes_fetcher(url: str, **kw) -> tuple[bytes, str]:
+            bytes_calls.append({"url": url, **kw})
+            return (t1_bytes if url.endswith("101.htm") else b"bad"), "binary"
+
+        plugin._fetcher = fake_html_fetcher
+        plugin._bytes_fetcher = fake_bytes_fetcher
+        old_cookie = os.environ.get("TEST_DEMO_ATTACH_COOKIE")
+        os.environ["TEST_DEMO_ATTACH_COOKIE"] = "sid=secret123"
+        try:
+            with (
+                patch("reelay.plugins.web_sources.all_adapters", return_value={"demo_attach": adapter}),
+                patch.object(
+                    plugin,
+                    "_effective_config",
+                    return_value={
+                        "use_proxy": True,
+                        "sites": {"demo_attach": {"enabled": True, "base_url": "https://bbs.example.org"}},
+                    },
+                ),
+            ):
+                test_res = asyncio.run(plugin.test_site({"site_id": "demo_attach"}))
+            self.assertTrue(test_res["ok"])
+            self.assertTrue(test_res["detail_checked"])
+            self.assertTrue(test_res["detail_magnet_ok"])
+            self.assertGreaterEqual(len(bytes_calls), 1)
+            self.assertEqual(bytes_calls[0]["extra_headers"]["Cookie"], "sid=secret123")
+            self.assertEqual(bytes_calls[0]["extra_headers"]["X-Custom"], "ok")
+            self.assertTrue(bytes_calls[0]["use_proxy"])
+            self.assertEqual(bytes_calls[0]["max_bytes"], 2 * 1024 * 1024)
+        finally:
+            if old_cookie is None:
+                os.environ.pop("TEST_DEMO_ATTACH_COOKIE", None)
+            else:
+                os.environ["TEST_DEMO_ATTACH_COOKIE"] = old_cookie
+
+    def test_rss_long_guid_does_not_collide_on_resolution_or_year_and_reads_nested_pubdate(self):
+        from reelay.plugins.web_sources.adapters.yaml_site import _entry_id_from
+
+        # 1) 超长非 URL guid 包含 1080p 与 2026，不能误提取 1080 / 2026 造成碰撞
+        long_guid_a = "[FansubGroup] Long Anime Title Season 2 - Episode 01 [1080p][HEVC][2026][CHS].mkv"
+        long_guid_b = "[FansubGroup] Long Anime Title Season 2 - Episode 02 [1080p][HEVC][2026][CHS].mkv"
+        id_a = _entry_id_from(long_guid_a, "https://rss.example/item/ep-one", long_guid_a)
+        id_b = _entry_id_from(long_guid_b, "https://rss.example/item/ep-two", long_guid_b)
+        self.assertNotIn(id_a, ("1080", "2026"))
+        self.assertNotEqual(id_a, id_b)
+
+        # detail_url 含 40 位 hex hash 时优先提取 hash
+        h40 = "0123456789abcdef0123456789abcdef01234567"
+        self.assertEqual(
+            _entry_id_from(long_guid_a, f"https://rss.example/torrent/{h40}.html", long_guid_a),
+            h40,
+        )
+        # detail_url 含真实数字 ID 时优先提取 URL ID
+        self.assertEqual(
+            _entry_id_from(long_guid_a, "https://rss.example/view/987654", long_guid_a),
+            "987654",
+        )
+
+        # 2) RSS <pubDate> 嵌套在 <torrent> 子元素内且 <guid isPermaLink="false"> 为超长标题
+        nested_rss = f"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <item>
+      <guid isPermaLink="false">{long_guid_a}</guid>
+      <title>{long_guid_a}</title>
+      <link>https://rss.example/Home/Episode/aaa111</link>
+      <torrent xmlns="https://rss.example/ns">
+        <pubDate>2026-12-29T18:30:00</pubDate>
+      </torrent>
+      <enclosure url="magnet:?xt=urn:btih:1111111111111111111111111111111111111111" type="application/x-bittorrent" />
+    </item>
+    <item>
+      <guid isPermaLink="false">{long_guid_b}</guid>
+      <title>{long_guid_b}</title>
+      <link>https://rss.example/Home/Episode/bbb222</link>
+      <torrent xmlns="https://rss.example/ns">
+        <pubDate>2026-12-29T19:45:00</pubDate>
+      </torrent>
+      <enclosure url="magnet:?xt=urn:btih:2222222222222222222222222222222222222222" type="application/x-bittorrent" />
+    </item>
+  </channel>
+</rss>"""
+        adapter = YamlSiteAdapter({
+            "id": "demo_nested_rss",
+            "label": "嵌套 RSS",
+            "base_url": "https://rss.example",
+            "mode": "rss",
+            "listing": {"path": "/rss.xml"},
+        })
+        entries = adapter.parse_listing(nested_rss, "https://rss.example")
+        self.assertEqual(len(entries), 2)
+        self.assertNotEqual(entries[0].entry_id, entries[1].entry_id)
+        self.assertEqual(entries[0].published_at, "2026-12-29T18:30:00")
+        self.assertEqual(entries[1].published_at, "2026-12-29T19:45:00")
+
 
 if __name__ == "__main__":
     unittest.main()

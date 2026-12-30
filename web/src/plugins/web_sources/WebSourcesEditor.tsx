@@ -44,7 +44,7 @@ interface SiteStatus {
   site_id: string;
   label: string;
   description: string;
-  mode?: 'rss' | 'html' | string;
+  mode?: 'rss' | 'html' | 'json' | string;
   supports_search?: boolean;
   enabled: boolean;
   poll_enabled?: boolean;
@@ -717,7 +717,7 @@ export function WebSourcesEditor({
                         />
                         <span className="truncate text-[13.5px] font-medium text-foreground">{site.label}</span>
                         <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium uppercase text-muted-foreground">
-                          {site.mode === 'rss' ? 'RSS' : 'HTML'}
+                          {site.mode === 'rss' ? 'RSS' : site.mode === 'json' ? 'JSON' : 'HTML'}
                         </span>
                         {scfg.enabled && scfg.poll_enabled ? (
                           <span className="rounded bg-primary/12 px-1.5 py-0.5 text-[10px] font-medium text-primary-ink">

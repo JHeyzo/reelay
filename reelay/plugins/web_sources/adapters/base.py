@@ -12,6 +12,7 @@ from ....core.contracts import RawMessage
 from .models_ref import FeedEntry, ResolvedItem
 
 HtmlFetcher = Callable[[str], str]
+BytesFetcher = Callable[[str], bytes]
 
 
 class SiteAdapter(ABC):

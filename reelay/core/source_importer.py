@@ -120,8 +120,8 @@ def _save_site_yaml_text(
     if not _SITE_ID_RE.match(site_id):
         raise ValueError(f"{source_name} 缺少有效的 id（小写字母、数字、下划线或连字符）")
     mode = str(raw.get("mode") or "html").strip().lower()
-    if mode not in ("rss", "html"):
-        raise ValueError(f"{source_name} 的 mode 必须是 rss 或 html")
+    if mode not in ("rss", "html", "json"):
+        raise ValueError(f"{source_name} 的 mode 必须是 rss、html 或 json")
     base_url = str(raw.get("base_url") or "").strip()
     if not re.match(r"^https?://[^/\s]+", base_url, re.I):
         raise ValueError(f"{source_name} 缺少有效的 base_url")

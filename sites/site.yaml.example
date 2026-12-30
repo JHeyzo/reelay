@@ -1,5 +1,5 @@
 # ==============================================================================
-# Reelay 通用资源站 YAML 示例（HTML / RSS 统一参考）
+# Reelay 通用资源站 YAML 示例（HTML / RSS / JSON 统一参考）
 # ==============================================================================
 # 使用方式（任选其一，存放在 data/sites/，升级镜像永不覆盖）：
 #   1. 管理台「设置 → 网页资源站 → 上传文件」直接上传 .yaml；
@@ -8,14 +8,15 @@
 # 编写注意：
 #   - 含 \d / \s / \. 的正则必须用单引号 '...' 包裹（内部单引号写 ''），严禁用双引号；
 #   - item_split 是纯字符串分隔符（非正则），结构不稳定时可省略；
-#   - RSS / Atom / Torznab 站点只需设 mode: rss 并填 listing.path（自动提取 magnet/ed2k/infoHash）。
+#   - RSS / Atom / Torznab 站点只需设 mode: rss 并填 listing.path（自动提取 magnet/ed2k/infoHash）；
+#   - JSON 接口站点可设 mode: json（或仅 search.mode: json）并配置 items_path / *_field 字段映射。
 # ==============================================================================
 
 id: my_site                       # [必填] 唯一标识（小写字母/数字/下划线/连字符）
 label: 我的资源站（示例）          # [必填] 管理台展示名
 description: 静态网页资源站示例    # [选填] 简短说明
 base_url: https://example.com     # [必填] 站点根地址（不含末尾斜杠）
-mode: html                        # [必填] html（静态网页）或 rss（RSS / Atom / Torznab）
+mode: html                        # [必填] html（静态网页）/ rss（RSS/Atom/Torznab）/ json（JSON API）
 
 default_enabled: true             # 是否默认启用
 default_poll_enabled: false       # 是否默认参与定时轮询推审片（false = 仅用于聚合搜片）
@@ -29,18 +30,33 @@ headers:
 
 # ---------- 列表页规则（必填） ----------
 listing:
-  path: /latest.html              # 相对路径或完整 URL（RSS 模式填 /rss.xml 即可）
-  item_split: '<tr class="row">'  # [选填，纯字符串] 条目分隔符
+  path: /latest.html              # 相对路径或完整 URL（RSS 填 /rss.xml，JSON 填 /api/latest）
+  item_split: '<tr class="row">'  # [HTML 选填，纯字符串] 条目分隔符
   # [HTML 模式必填] 至少包含 (?P<url>...) 和 (?P<title>...)，建议加 (?P<id>...)
   link_pattern: '<a[^>]+href=["''](?P<url>/detail/(?P<id>\d+)\.html)["''][^>]*>(?P<title>.*?)</a>'
   size_pattern: '<span[^>]*class=["'']size["''][^>]*>([^<]+)</span>'
   time_pattern: '<span[^>]*class=["'']time["''][^>]*>([^<]+)</span>'
   watermark_pattern: '有水印|TC|TS|枪版|抢先版'
+  # exclude_pattern: '置顶|公告|求片|纯网盘'  # [选填，HTML/RSS/JSON 通用] 命中条目原始块或标题则跳过
   # magnet_in_feed: true          # [仅 RSS 模式] 优先直接从 RSS 提取磁力/电驴，免拉详情页
+  #
+  # ---------- JSON 模式字段映射（mode: json 时生效，均支持点分路径如 meta.url） ----------
+  # items_path: 'data.hits'       # 数组路径；顶层本身就是数组时留空 ''
+  # id_field: 'id'                # 条目唯一 ID 字段
+  # title_field: 'title'          # [JSON 模式必填] 标题字段（自动剥离 <mark> 等高亮 HTML 标签）
+  # url_field: 'meta.url'         # 详情页地址字段（相对路径自动与 base_url 拼接）
+  # url_template: '/thread-{id}.htm'  # [选填] url_field 缺失或仅返回裸 ID 时按模板拼接详情页地址
+  # time_field: 'created_at'      # 发布时间（支持字符串或秒/毫秒级 Unix 时间戳自动格式化）
+  # size_field: 'size'            # 文件体积（支持文本或字节数自动格式化）
+  # poster_field: 'meta.poster'   # 封面海报地址
+  # overview_field: 'summary'     # 简介摘要
 
 # ---------- 详情页规则（选填；不填也会自动匹配标准 magnet / ed2k） ----------
 detail:
   infohash_pattern: '特征码[：:]\s*([0-9a-fA-F]{40})'
+  # 若详情页只提供 .torrent 附件而不直接给磁力链，可配置 torrent_pattern（捕获组 1 或 (?P<url>...)）：
+  # 引擎仅在未提取到 magnet / ed2k / infohash 时自动下载 .torrent（单文件上限 2MB）并用 bencode 计算 infoHash 转磁力。
+  # torrent_pattern: 'href=["''](?P<url>attach-download-\d+\.htm|/download/\d+\.torrent)["'']'
   title_pattern: '<h1[^>]*class=["'']title["''][^>]*>(.*?)</h1>'
   release_title_pattern: '<div[^>]*class=["'']release-name["''][^>]*>(.*?)</div>'
   year_pattern: '年份[：:]\s*((?:19|20)\d{2})'
@@ -53,8 +69,10 @@ detail:
 # search:
 #   path: /search?q={query}       # GET 用 {query} 占位；POST 填表单提交地址
 #   method: get                   # get（默认）或 post（POST 可加 post_body: { keyboard: '{query}' }）
-#   mode: html                    # 默认跟随顶层 mode；也可设 rss
-#   # 若搜索结果页结构与 listing 不同可按需覆盖：
+#   mode: html                    # 默认跟随顶层 mode；也可独立设为 rss 或 json
+#   # exclude_pattern: '广告|失效' # [选填] 省略时自动继承 listing.exclude_pattern；设为空 '' 可取消继承
+#   # 若 search.mode: json，可单独配置 items_path / id_field / title_field / url_field / url_template / time_field / size_field / poster_field / overview_field
+#   # 若 HTML 搜索结果页结构与 listing 不同可按需覆盖：
 #   # item_split: '<div class="search-item">'
 #   # link_pattern: '<a[^>]+href=["''](?P<url>/detail/(?P<id>\d+)\.html)["''][^>]*>(?P<title>.*?)</a>'
 #   # poster_pattern: '<img[^>]+(?:data-src|src)=["'']([^"'']+)["'']'

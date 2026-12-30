@@ -133,6 +133,7 @@ class WebSourcesPlugin:
         self._next_poll_at: float = 0.0
         self._detail_spacing_sec: float = DETAIL_SPACING_SEC
         self._fetcher = http_client.fetch_html
+        self._bytes_fetcher = http_client.fetch_bytes
         self._meta_cache: dict[tuple[str, int | None], tuple[float, dict[str, Any] | None]] = {}
         self._hash_cache: dict[tuple[str, str], tuple[float, str]] = {}
         self._resolved_cache: dict[tuple[str, str], tuple[float, ResolvedItem]] = {}
@@ -403,7 +404,25 @@ class WebSourcesPlugin:
                         await asyncio.sleep(self._detail_spacing_sec)
 
                     try:
-                        item = await asyncio.to_thread(adapter.resolve_entry, entry, base_url, _fetch_html)
+                        if isinstance(adapter, YamlSiteAdapter):
+                            def _fetch_bytes(
+                                url: str,
+                                _a: Any = adapter,
+                                _p: bool = site_use_proxy,
+                            ) -> bytes:
+                                return self._fetch_bytes_for_adapter(
+                                    _a, url, timeout=15.0, use_proxy=_p, root_cfg=root_cfg,
+                                )
+
+                            item = await asyncio.to_thread(
+                                adapter.resolve_entry,
+                                entry,
+                                base_url,
+                                _fetch_html,
+                                fetch_bytes=_fetch_bytes,
+                            )
+                        else:
+                            item = await asyncio.to_thread(adapter.resolve_entry, entry, base_url, _fetch_html)
                     except Exception as exc:  # noqa: BLE001 - 单条详情失败不阻塞整轮
                         log.warning(
                             "网页资源源 %s 解析详情失败 (%s): %s",
@@ -571,13 +590,25 @@ class WebSourcesPlugin:
                 )
                 base_url = f"{parsed_url.scheme}://{parsed_url.netloc}"
                 try:
-                    item = adapter.resolve_entry(
-                        entry,
-                        base_url,
-                        lambda u, _a=adapter, _p=use_proxy: self._fetch_for_adapter(
-                            _a, u, timeout=15.0, use_proxy=_p, root_cfg=root_cfg
-                        ),
-                    )
+                    if isinstance(adapter, YamlSiteAdapter):
+                        item = adapter.resolve_entry(
+                            entry,
+                            base_url,
+                            lambda u, _a=adapter, _p=use_proxy: self._fetch_for_adapter(
+                                _a, u, timeout=15.0, use_proxy=_p, root_cfg=root_cfg
+                            ),
+                            fetch_bytes=lambda u, _a=adapter, _p=use_proxy: self._fetch_bytes_for_adapter(
+                                _a, u, timeout=15.0, use_proxy=_p, root_cfg=root_cfg
+                            ),
+                        )
+                    else:
+                        item = adapter.resolve_entry(
+                            entry,
+                            base_url,
+                            lambda u, _a=adapter, _p=use_proxy: self._fetch_for_adapter(
+                                _a, u, timeout=15.0, use_proxy=_p, root_cfg=root_cfg
+                            ),
+                        )
                 except Exception as exc:  # noqa: BLE001
                     raise ValueError(
                         f"解析「{adapter.label}」页面失败：{http_client.format_fetch_error(exc, used_proxy=use_proxy)}"
@@ -631,6 +662,36 @@ class WebSourcesPlugin:
                 kwargs.pop("method", None)
                 kwargs.pop("body", None)
             return self._fetcher(url, **kwargs)
+
+    def _fetch_bytes_for_adapter(
+        self,
+        adapter: Any,
+        url: str,
+        *,
+        timeout: float,
+        use_proxy: bool,
+        root_cfg: dict[str, Any],
+        max_bytes: int = 2 * 1024 * 1024,
+    ) -> bytes:
+        """复用站点代理模式、自定义 headers 与 cookie_env 下载二进制附件（如 .torrent），限制最大体积。"""
+        extra_headers = adapter.build_headers() if hasattr(adapter, "build_headers") else None
+        kwargs: dict[str, Any] = {
+            "timeout": timeout,
+            "use_proxy": use_proxy,
+            "cfg": root_cfg,
+            "max_bytes": max_bytes,
+        }
+        if extra_headers:
+            kwargs["extra_headers"] = extra_headers
+        try:
+            res = self._bytes_fetcher(url, **kwargs)
+        except TypeError:
+            kwargs.pop("extra_headers", None)
+            kwargs.pop("max_bytes", None)
+            res = self._bytes_fetcher(url, **kwargs)
+        if isinstance(res, tuple):
+            return bytes(res[0])
+        return bytes(res)
 
     def list_searchable_sites(self) -> list[dict[str, Any]]:
         """列出所有支持站内搜索的网页资源站（自定义 YAML 模板）。"""
@@ -707,7 +768,14 @@ class WebSourcesPlugin:
                         raise ValueError(
                             f"读取「{adapter.label}」详情页失败：{http_client.format_fetch_error(exc, used_proxy=use_proxy)}"
                         ) from None
-            resource, resolved_map = adapter.extract_work_downloads(entry, detail_html, base_url)
+            resource, resolved_map = adapter.extract_work_downloads(
+                entry,
+                detail_html,
+                base_url,
+                fetch_bytes=lambda u, _a=adapter, _p=use_proxy: self._fetch_bytes_for_adapter(
+                    _a, u, timeout=min(timeout, 12.0), use_proxy=_p, root_cfg=root_cfg,
+                ),
+            )
             now = time.monotonic()
             for item_id, parsed_item in resolved_map.items():
                 if len(self._resolved_cache) > 400:
@@ -764,7 +832,14 @@ class WebSourcesPlugin:
                 html_text = self._fetch_for_adapter(
                     adapter, entry.detail_url, timeout=min(max(timeout, 8.0), 10.0), use_proxy=use_proxy, root_cfg=root_cfg,
                 )
-                parsed_item = adapter.parse_detail(html_text, entry, base_url)
+                parsed_item = adapter.parse_detail(
+                    html_text,
+                    entry,
+                    base_url,
+                    fetch_bytes=lambda u, _a=adapter, _p=use_proxy: self._fetch_bytes_for_adapter(
+                        _a, u, timeout=min(max(timeout, 8.0), 10.0), use_proxy=_p, root_cfg=root_cfg,
+                    ),
+                )
                 if parsed_item and (parsed_item.magnet or parsed_item.ed2k):
                     return tid, parsed_item.magnet or "", parsed_item
             except Exception:  # noqa: BLE001
@@ -816,7 +891,14 @@ class WebSourcesPlugin:
             html_text = self._fetch_for_adapter(
                 adapter, sub.detail_url, timeout=max(timeout, 12.0), use_proxy=use_proxy, root_cfg=root_cfg,
             )
-            parsed_item = adapter.parse_detail(html_text, sub, base_url)
+            parsed_item = adapter.parse_detail(
+                html_text,
+                sub,
+                base_url,
+                fetch_bytes=lambda u, _a=adapter, _p=use_proxy: self._fetch_bytes_for_adapter(
+                    _a, u, timeout=max(timeout, 12.0), use_proxy=_p, root_cfg=root_cfg,
+                ),
+            )
             if parsed_item and (parsed_item.magnet or parsed_item.ed2k):
                 if not parsed_item.show_title and sub.extra.get("show_title"):
                     parsed_item.show_title = str(sub.extra["show_title"])
@@ -1091,6 +1173,15 @@ class WebSourcesPlugin:
                 body=body,
             )
 
+        def _fetch_bytes(url: str) -> bytes:
+            return self._fetch_bytes_for_adapter(
+                adapter,
+                url,
+                timeout=12.0,
+                use_proxy=use_proxy,
+                root_cfg=root_cfg,
+            )
+
         started = time.monotonic()
         listing_ok = False
         listing_error = ""
@@ -1109,7 +1200,16 @@ class WebSourcesPlugin:
                 if idx == 0 and not has_mag and entry.detail_url:
                     detail_checked = True
                     try:
-                        resolved = await asyncio.to_thread(adapter.resolve_entry, entry, base_url, lambda u: _fetch(u))
+                        if isinstance(adapter, YamlSiteAdapter):
+                            resolved = await asyncio.to_thread(
+                                adapter.resolve_entry,
+                                entry,
+                                base_url,
+                                lambda u: _fetch(u),
+                                fetch_bytes=_fetch_bytes,
+                            )
+                        else:
+                            resolved = await asyncio.to_thread(adapter.resolve_entry, entry, base_url, lambda u: _fetch(u))
                         if resolved and (resolved.magnet or resolved.ed2k):
                             has_mag = True
                             detail_magnet_ok = True
