@@ -87,12 +87,32 @@ def normalize(title: str | None) -> str:
     return re.sub(r"[\W_]+", "", text)
 
 
+_SEASON_SUFFIX = re.compile(
+    r"[\s\-_:：·]*(?:第[一二三四五六七八九十百\d]+季|season\s*\d+|s\d{1,2})\s*$", re.I)
+_YEAR_TOKEN = re.compile(r"(?:19|20)\d{2}")
+
+
+def strip_season_suffix(title: str | None) -> str:
+    """剥离标题末尾的季后缀（第一季 / Season 1 / S01）：TMDB 条目名不带季，带季查相似度会被拉低漏命中
+    （实证「黄蜂第一季」对「黄蜂」约 0.57 未过线，剥掉后 1.0）。剥完为空时保留原标题。"""
+    text = (title or "").strip()
+    stripped = _SEASON_SUFFIX.sub("", text).strip()
+    return stripped or text
+
+
+def _without_year_tokens(normalized: str) -> str:
+    """剔除年份 token 再比标题：年份只作一致性判断，不能靠「2021」子串给《学校2021》刷相似度。"""
+    return _YEAR_TOKEN.sub("", normalized)
+
+
 def title_similarity(query: str, candidate: dict) -> float:
-    wanted = normalize(query)
+    wanted = _without_year_tokens(normalize(strip_season_suffix(query)))
+    if not wanted:
+        return 0.0  # 纯年份查询（如误提取的 alt_title「2021」）直接拒绝匹配
     best = 0.0
     for name in (candidate.get("title"), candidate.get("name"),
                  candidate.get("original_title"), candidate.get("original_name")):
-        other = normalize(name)
+        other = _without_year_tokens(normalize(strip_season_suffix(name)))
         if not wanted or not other:
             continue
         if wanted == other:
@@ -138,6 +158,9 @@ def search(kind: str, title: str, year: int | None, *, language: str, timeout: f
 def best_match(kind: str, title: str, year: int | None, *, language: str,
                timeout: float) -> tuple[dict | None, list[dict]]:
     """返回 (可接受的最佳候选或 None, 前 3 个候选摘要)。"""
+    title = strip_season_suffix(title)
+    if not _without_year_tokens(normalize(title)):
+        return None, []  # 纯年份不是片名，不搜也不匹配
     ranked = []
     for index, candidate in enumerate(search(kind, title, year, language=language, timeout=timeout)):
         value, accepted = score(title, year, candidate)

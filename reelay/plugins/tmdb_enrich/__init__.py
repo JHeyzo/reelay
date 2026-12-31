@@ -36,6 +36,13 @@ def search_kinds(media_type: str | None, episodic: bool) -> list[str]:
     return ["movie", "tv"]
 
 
+def _valid_alt_title(value: str) -> str:
+    """英文原名候选必须含字母：纯数字/年份（如《黄蜂 第一季》(2021) 括号里的年份）不是原名，
+    拿它搜 TMDB 会靠年份子串误认《学校2021》这类条目。"""
+    text = (value or "").strip()
+    return text if any(ch.isalpha() for ch in text) else ""
+
+
 def _extract_alt_title(ctx: PipelineContext) -> str:
     """提取英文原名候选（优先站点结构化字段，其次正文中 《中文名》 (English Title) 括号写法）。"""
     import re
@@ -43,17 +50,17 @@ def _extract_alt_title(ctx: PipelineContext) -> str:
     p = ctx.parsed
     if p:
         for key in ("source_original_title", "original_title"):
-            val = str((p.raw_fields or {}).get(key) or "").strip()
+            val = _valid_alt_title(str((p.raw_fields or {}).get(key) or ""))
             if val:
                 return val
     structured = (ctx.raw.extra or {}).get("structured_media") or {}
     if isinstance(structured, dict):
-        val = str(structured.get("original_title") or "").strip()
+        val = _valid_alt_title(str(structured.get("original_title") or ""))
         if val:
             return val
     first_line = (ctx.raw.text or "").splitlines()[0] if (ctx.raw.text or "").strip() else ""
     m = re.search(r"《[^》]+》\s*[（(]([A-Za-z0-9][^()（）]{1,80})[)）]", first_line)
-    return m.group(1).strip() if m else ""
+    return _valid_alt_title(m.group(1)) if m else ""
 
 
 def _apply_site_fallback(ctx: PipelineContext, *, alt_title: str) -> None:
@@ -233,7 +240,10 @@ class TmdbEnrich:
             p.title = canonical
         if year:
             p.year = year
-        ns.update(matched=True, tmdbid=hit.get("id"), kind=hit["_kind"], score=hit["_score"])
+        ns.update(matched=True, tmdbid=hit.get("id"), kind=hit["_kind"], score=hit["_score"],
+                  source_title=title, alt_title=alt_title or None,
+                  canonical_title=canonical,
+                  canonical_original=hit.get("original_title") or hit.get("original_name"))
         if unknown or (p.media_type == "movie" and hit["_kind"] == "tv") or (
             p.media_type == "tv" and hit["_kind"] == "movie" and not has_positive_ep
         ):

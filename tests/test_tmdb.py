@@ -197,3 +197,78 @@ class TestResponseSizeCap(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestYearTokenMisidentification(unittest.IsolatedAsyncioTestCase):
+    """黄蜂 S01 被认成学校2021 的根因链回归：季后缀、纯年份 alt_title、年份子串刷分、置信度兜底。"""
+
+    YELLOWJACKETS = {"id": 117488, "name": "黄蜂", "original_name": "Yellowjackets",
+                     "first_air_date": "2021-11-14", "genre_ids": [18]}
+    SCHOOL_2021 = {"id": 999, "name": "学校2021", "original_name": "학교 2021",
+                   "first_air_date": "2021-11-24", "genre_ids": [18]}
+
+    def setUp(self):
+        tmdb._CACHE.clear()
+        no_details = patch.object(tmdb, "details", return_value={})
+        no_details.start()
+        self.addCleanup(no_details.stop)
+
+    def test_season_suffix_stripped_before_matching(self):
+        self.assertEqual(tmdb.strip_season_suffix("黄蜂第一季"), "黄蜂")
+        self.assertEqual(tmdb.strip_season_suffix("黄蜂 第一季"), "黄蜂")
+        self.assertEqual(tmdb.strip_season_suffix("Yellowjackets S01"), "Yellowjackets")
+        self.assertEqual(tmdb.strip_season_suffix("某剧 Season 2"), "某剧")
+        with patch.object(tmdb, "_request", return_value={"results": [self.SCHOOL_2021, self.YELLOWJACKETS]}):
+            hit, _ = tmdb.best_match("tv", "黄蜂第一季", 2021, language="zh-CN", timeout=1)
+        self.assertEqual(hit["id"], 117488)
+
+    def test_pure_year_query_never_matches_school_2021(self):
+        self.assertEqual(tmdb.title_similarity("2021", self.SCHOOL_2021), 0.0)
+        value, accepted = tmdb.score("2021", 2021, self.SCHOOL_2021)
+        self.assertFalse(accepted)
+        with patch.object(tmdb, "_request", return_value={"results": [self.SCHOOL_2021]}) as request:
+            hit, _ = tmdb.best_match("tv", "2021", 2021, language="zh-CN", timeout=1)
+        self.assertIsNone(hit)
+        request.assert_not_called()  # 纯年份连搜都不搜
+
+    def test_year_token_does_not_inflate_similarity(self):
+        # 查询带年份、候选名带年份：剔除年份后按真名比
+        self.assertEqual(tmdb.title_similarity("黄蜂2021", self.YELLOWJACKETS), 1.0)
+        self.assertLess(tmdb.title_similarity("吞噬星空", self.SCHOOL_2021), 0.6)
+        # 真查学校2021 本身仍能命中（年份剔除后 学校==学校）
+        with patch.object(tmdb, "_request", return_value={"results": [self.SCHOOL_2021]}):
+            hit, _ = tmdb.best_match("tv", "学校2021", 2021, language="zh-CN", timeout=1)
+        self.assertEqual(hit["id"], 999)
+
+    def test_alt_title_pure_year_rejected(self):
+        from reelay.plugins.tmdb_enrich import _extract_alt_title
+
+        ctx = message(text="《黄蜂 第一季》(2021) 全10集\nhttps://115.com/s/abc123?password=abcd")
+        ctx.parsed = ParsedResource(is_media=True, title="黄蜂第一季", year=2021, media_type="tv")
+        self.assertEqual(_extract_alt_title(ctx), "")
+        ctx = message(text="《黄蜂》(Yellowjackets) 全10集\nhttps://115.com/s/abc123?password=abcd")
+        ctx.parsed = ParsedResource(is_media=True, title="黄蜂", year=2021, media_type="tv")
+        self.assertEqual(_extract_alt_title(ctx), "Yellowjackets")
+
+    async def test_yellowjackets_end_to_end_and_confidence_guard(self):
+        from reelay.core import confidence
+
+        ctx = message(text="《黄蜂 第一季》(2021) 全10集\nhttps://115.com/s/abc123?password=abcd")
+        ctx.parsed = ParsedResource(is_media=True, title="黄蜂第一季", year=2021, media_type="tv",
+                                    season=1, episodes=list(range(1, 11)), share_code="abc123")
+        with secret_store.override(tmdb_api_key="k"), \
+                patch.object(tmdb, "_request", return_value={"results": [self.SCHOOL_2021, self.YELLOWJACKETS]}):
+            await TmdbEnrich().run(ctx)
+        self.assertEqual((ctx.parsed.title, ctx.meta["tmdb"]["tmdbid"]), ("黄蜂", 117488))
+        confidence.apply(ctx)
+        self.assertNotIn("tmdb_title_mismatch", ctx.meta["confidence"]["caps"])
+
+        # 规范名与来源无共同字词（误认形态）：置信度封顶转人工
+        ctx2 = message(text="Vampire Princess Miyu (1988) OVA\nhttps://115.com/s/abc123?password=abcd")
+        ctx2.parsed = ParsedResource(is_media=True, title="唐纳1988", year=1988, media_type="tv",
+                                     share_code="abc123")
+        ctx2.meta["tmdb"] = {"matched": True, "source_title": "Vampire Princess Miyu",
+                             "canonical_title": "唐纳1988", "canonical_original": "응답하라 1988"}
+        score, detail = confidence.assess(ctx2)
+        self.assertIn("tmdb_title_mismatch", detail["caps"])
+        self.assertLessEqual(score, 0.45)

@@ -47,6 +47,7 @@ export const STATE_GROUPS: Array<{ key: string; label: string; states: TaskState
 /** 置信度封顶原因（后端 confidence.caps）→ 给人看的说明。 */
 export const CONFIDENCE_CAP_LABELS: Record<string, string> = {
   tmdb_unmatched: 'TMDB 未匹配',
+  tmdb_title_mismatch: 'TMDB 疑似误认',
   parse_fallback: 'AI 识别失败，已降级',
   no_title: '缺少片名',
 };

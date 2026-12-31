@@ -16,6 +16,7 @@ from .contracts import PipelineContext
 
 WEIGHTS = {"title": 0.4, "type": 0.3, "year": 0.3}
 TMDB_UNMATCHED_CAP = 0.45
+TMDB_TITLE_MISMATCH_CAP = 0.45
 FALLBACK_CAP = 0.4
 NO_TITLE_CAP = 0.3
 
@@ -67,6 +68,32 @@ def effective(ctx: PipelineContext) -> tuple[float, list[str], bool, str]:
     return float(p.confidence), stored_caps, penalized, category
 
 
+def _title_tokens(title: str | None) -> set[str]:
+    """标题词元：拉丁词整词、CJK 逐字；年份与季后缀不算（防靠年份/「季」字蒙混过关）。"""
+    import re
+    import unicodedata
+
+    from .tmdb import strip_season_suffix
+
+    text = unicodedata.normalize("NFKC", strip_season_suffix(title or "")).lower()
+    text = re.sub(r"(?:19|20)\d{2}", " ", text)
+    tokens = set(re.findall(r"[a-z][a-z0-9]*", text))
+    tokens.update(ch for ch in text if "\u4e00" <= ch <= "\u9fff")
+    return tokens
+
+
+def _tmdb_title_mismatch(tmdb: dict) -> bool:
+    """TMDB 规范名与来源标题（中文名/英文原名）无任何共同字词：大概率误认（如黄蜂→学校2021、
+    Vampire Princess Miyu→唐纳1988），降级转人工。任一对有共同词元即放行，译名差异靠原名对齐。"""
+    sources = [_title_tokens(tmdb.get("source_title")), _title_tokens(tmdb.get("alt_title"))]
+    canonicals = [_title_tokens(tmdb.get("canonical_title")), _title_tokens(tmdb.get("canonical_original"))]
+    sources = [t for t in sources if t]
+    canonicals = [t for t in canonicals if t]
+    if not sources or not canonicals:
+        return False
+    return not any(src & can for src in sources for can in canonicals)
+
+
 def assess(ctx: PipelineContext) -> tuple[float, dict[str, Any]]:
     p = ctx.parsed
     if not p or not p.is_media or p.is_ad or not p.has_link():
@@ -86,6 +113,9 @@ def assess(ctx: PipelineContext) -> tuple[float, dict[str, Any]]:
         checks["tmdb"] = bool(tmdb["matched"])
         if not checks["tmdb"]:
             caps.append(("tmdb_unmatched", TMDB_UNMATCHED_CAP))
+        elif _tmdb_title_mismatch(tmdb):
+            checks["tmdb_title"] = False
+            caps.append(("tmdb_title_mismatch", TMDB_TITLE_MISMATCH_CAP))
     if is_fallback_penalized(ctx):
         caps.append(("parse_fallback", FALLBACK_CAP))
     if not checks["title"]:

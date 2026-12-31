@@ -149,7 +149,7 @@ def action(f: dict, threshold: float) -> str:
         return "reject"  # 过期或取消的分享转存时会被 115 拒绝
     if f.get("mismatch_reconfirm") or f.get("unavailable_reconfirm") or f.get("reconfirm_round"):
         return "review"
-    if f["fallback"] or "no_title" in f["caps"] or "tmdb_unmatched" in f["caps"] or f["confidence"] < threshold:
+    if f["fallback"] or "no_title" in f["caps"] or "tmdb_unmatched" in f["caps"] or "tmdb_title_mismatch" in f["caps"] or f["confidence"] < threshold:
         return "review"
     if f.get("upgrade_candidate"):
         return "review"
@@ -181,6 +181,8 @@ def rule_text(f: dict, act: str) -> str:
             if cat:
                 return f"AI 识别失败（{cat}），已降级规则识别，请核对片名与集数"
             return "AI 识别降级，片名与集数需要你核对"
+        if "tmdb_title_mismatch" in f["caps"]:
+            return "TMDB 匹配名与来源片名对不上，疑似误认，请核对"
         if "tmdb_unmatched" in f["caps"]:
             return "TMDB 没有可信匹配，片名可能不准"
         if "no_title" in f["caps"]:
