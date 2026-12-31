@@ -9,7 +9,7 @@ import logging
 import re
 from typing import Any
 
-from . import release, tmdb
+from . import ai_identify, release, tmdb
 from .media import is_extra, resolution_name, strip_ext
 
 log = logging.getLogger("reelay.collection_split")
@@ -38,6 +38,7 @@ _YEAR_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])((?:19|20)\d{2})(?![A-Za-z0-9])")
 _TECH_CUT_RE = re.compile(
     r"(?i)(?<![A-Za-z0-9])(?:"
     r"2160p|1080p|1080i|720p|480p|4k|8k|uhd|fhd|hd"
+    r"|[48]k\d{2,3}|\d{3,4}p\d{2,3}"  # 分辨率+编码粘连码形态（4K265 等），通用形态非词表
     r"|blu[._-]?ray|bdrip|bdremux|remux|web[._-]?dl|webrip|hdtv|dvdrip|hdrip|imax|open[._-]?matte"
     r"|hdr(?:10\+?)?|dv|dovi|dolby|sdr|10bit|8bit|hq|hi10p"
     r"|x265|x264|h[._-]?265|h[._-]?264|hevc|avc|av1|vc-?1"
@@ -122,6 +123,7 @@ def parse_movie_filename(filename: str) -> dict[str, Any]:
     return {
         "title": primary_title,
         "alt_title": alt_title,
+        "dirty": ai_identify.is_dirty_title(primary_title, year),
         "year": year,
         "resolution": resolution,
         "release": rel_info,
@@ -138,7 +140,8 @@ def _tmdb_movie_lookup(
     timeout: float,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """用片名 + 年份在 TMDB 电影库中查最佳匹配，兼容纯英文文件名在中文语言下反查。"""
-    queries = list(dict.fromkeys(q.strip() for q in (query, alt_query) if q and q.strip()))
+    queries = list(dict.fromkeys(
+        q.strip() for q in (query, *(alt_query or "").split("|")) if q and q.strip()))
     best_candidates: list[dict[str, Any]] = []
     for q in queries:
         hit, cands = tmdb.best_match("movie", q, year, language=language, timeout=timeout)
@@ -186,11 +189,18 @@ def identify_movie_file(
     query_title = (title_override or "").strip() or parsed["title"]
     query_year = year_override if type(year_override) is int and 1900 <= year_override <= 2100 else parsed["year"]
     alt_query = "" if (title_override or "").strip() else parsed["alt_title"]
+    if not (title_override or "").strip() and _CJK_RE.search(query_title):
+        # 通用护栏候选（非词表）：脏标题空格/括号前的首段多半是片名本体，
+        # AI 不可用或未命中时靠它查 TMDB；AI 命中时走 override，不受影响。
+        prefix = re.split(r"[\s（(【\[]", query_title, maxsplit=1)[0].strip()
+        if prefix and prefix != query_title and len(prefix) >= 2:
+            alt_query = "|".join(q for q in (alt_query, prefix) if q)
     has_manual_override = bool((title_override or "").strip() or (type(tmdbid_override) is int and tmdbid_override > 0))
 
     result: dict[str, Any] = {
         "file_name": filename,
         "guessed_title": parsed["title"],
+        "dirty": bool(parsed.get("dirty")),
         "guessed_year": parsed["year"],
         "resolution": parsed["resolution"],
         "release": parsed["release"],
@@ -239,6 +249,10 @@ def identify_movie_file(
                 language=language,
                 timeout=timeout,
             )
+            if not hit and query_year:
+                # AI/文件名年份可能是错的（幻觉或本季年份），无年份再查一轮护栏
+                hit, candidates = _tmdb_movie_lookup(
+                    query_title, None, alt_query=alt_query, language=language, timeout=timeout)
             result["candidates"] = candidates
             if hit and type(hit.get("id")) is int:
                 hit_id = int(hit["id"])

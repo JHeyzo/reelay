@@ -14,7 +14,7 @@ from dataclasses import asdict
 from typing import Any
 
 
-from .. import collection_split, cooldown, ignored, link_preview, messages, runtime, subscriptions, works
+from .. import ai_identify, collection_split, cooldown, ignored, link_preview, messages, runtime, subscriptions, works
 from ..contracts import ParsedResource, PipelineContext, RawMessage, TaskState
 from ..media import RESOLUTION_LABELS, incoming_movie_rank, incoming_pair_rank, is_episodic, is_video, planned_pairs
 from ..parse_rules import parse_115_url, parse_ed2k, parse_magnet
@@ -880,17 +880,21 @@ class TaskOpsMixin(ServiceBase):
 
         sem = asyncio.Semaphore(6)
 
-        async def _identify_one(video: dict[str, Any]) -> dict[str, Any]:
+        async def _identify_one(video: dict[str, Any], ai_hint: dict[str, Any] | None = None) -> dict[str, Any]:
             fname = str(video.get("name") or "")
             hint_name = str(video.get("hint_name") or "").strip() or None
             ov = override_map.get(fname) if isinstance(override_map.get(fname), dict) else {}
             title_ov = str(ov.get("title") or "").strip() or None
+            if title_ov is None and ai_hint and float(ai_hint.get("confidence") or 0) >= ai_identify.MIN_CONFIDENCE:
+                title_ov = str(ai_hint.get("title") or "").strip() or None
             raw_year = ov.get("year")
             year_ov: int | None = None
             if isinstance(raw_year, int) and not isinstance(raw_year, bool):
                 year_ov = raw_year
             elif isinstance(raw_year, str) and raw_year.strip().isdigit():
                 year_ov = int(raw_year.strip())
+            if year_ov is None and title_ov and ai_hint and type(ai_hint.get("year")) is int:
+                year_ov = ai_hint["year"]
             raw_tmdb = ov.get("tmdbid")
             tmdb_ov: int | None = None
             if isinstance(raw_tmdb, int) and not isinstance(raw_tmdb, bool) and raw_tmdb > 0:
@@ -951,9 +955,52 @@ class TaskOpsMixin(ServiceBase):
                 "candidates": list(info.get("candidates") or []),
                 "note": info.get("note") or "",
                 "error": info.get("error"),
+                "dirty": bool(info.get("dirty")),
+                "ai_assisted": bool(ai_hint and title_ov),
+                "ai_title": str((ai_hint or {}).get("title") or ""),
+                "ai_year": (ai_hint or {}).get("year"),
+                "ai_confidence": (ai_hint or {}).get("confidence"),
             }
 
-        return list(await asyncio.gather(*(_identify_one(v) for v in videos)))
+        if scan_only:
+            return list(await asyncio.gather(*(_identify_one(v) for v in videos)))
+
+        # 脏标题以 AI 解析为主路径：先本地快析分流，干净标题规则直查 TMDB 省调用，
+        # 脏标题批量 AI 提取片名/年份后再经 TMDB 校验；干净但未命中的再走一轮 AI 兜底。
+        scanned = [collection_split.parse_movie_filename(str(v.get("name") or "")) for v in videos]
+        def _has_override(v: dict[str, Any]) -> bool:
+            ov = override_map.get(str(v.get("name") or ""))
+            return isinstance(ov, dict) and bool(str(ov.get("title") or "").strip() or ov.get("tmdbid"))
+        dirty_idx = [i for i, (v, p) in enumerate(zip(videos, scanned))
+                     if p.get("dirty") and not p.get("is_extra") and not _has_override(v)]
+        ai_hints: dict[str, dict[str, Any]] = {}
+        if dirty_idx:
+            state = runtime.PluginState(self.store, ai_identify.CACHE_PLUGIN)
+            with self.pipeline.scope(ctx):
+                ai_hints = await ai_identify.identify_titles(
+                    [str(videos[i].get("name") or "") for i in dirty_idx],
+                    state=state, task_id=ctx.task_id,
+                    context=f"合集拆分：{ctx.parsed.title if ctx.parsed else ''}")
+        results = list(await asyncio.gather(*(
+            _identify_one(v, ai_hints.get(str(v.get("name") or ""))) for v in videos)))
+        retry_idx = [i for i, (v, r) in enumerate(zip(videos, results))
+                     if not r.get("matched") and not r.get("is_extra")
+                     and not _has_override(v) and str(v.get("name") or "") not in ai_hints]
+        if retry_idx:
+            state = runtime.PluginState(self.store, ai_identify.CACHE_PLUGIN)
+            with self.pipeline.scope(ctx):
+                more = await ai_identify.identify_titles(
+                    [str(videos[i].get("name") or "") for i in retry_idx],
+                    state=state, task_id=ctx.task_id,
+                    context=f"合集拆分未命中兜底：{ctx.parsed.title if ctx.parsed else ''}")
+            if more:
+                redone = await asyncio.gather(*(
+                    _identify_one(videos[i], more.get(str(videos[i].get("name") or "")))
+                    for i in retry_idx))
+                for i, item in zip(retry_idx, redone):
+                    if item.get("matched") or item.get("ai_assisted"):
+                        results[i] = item
+        return results
 
     def _split_jobs_store(self) -> dict[str, dict[str, Any]]:
         jobs = getattr(self, "_split_preview_jobs", None)
@@ -1093,7 +1140,7 @@ class TaskOpsMixin(ServiceBase):
             job["matched_done"] = 0
             job["updated_at"] = time.time()
 
-            batch_size = 8
+            batch_size = 60  # 大批量合并 AI 脏标题调用（内部 TMDB 并发仍限 6）
             for start in range(0, len(need_indices), batch_size):
                 batch_indices = need_indices[start:start + batch_size]
                 batch_videos = [videos[i] for i in batch_indices]

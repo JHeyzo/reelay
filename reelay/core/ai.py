@@ -37,9 +37,10 @@ _TRANSIENT_ERRORS = {"APITimeoutError", "APIConnectionError", "RateLimitError",
 class AIError(RuntimeError):
     """AI 调用没有得到可用结果；category 是失败类别（异常类型名、refused、invalid、unavailable）。"""
 
-    def __init__(self, category: str, detail: str = "") -> None:
+    def __init__(self, category: str, detail: str = "", status_code: int | None = None) -> None:
         super().__init__(detail or category)
         self.category = category
+        self.status_code = status_code
 
 
 log = logging.getLogger("reelay.ai")
@@ -234,7 +235,7 @@ def response_format(schema: dict, name: str, rule: dict | None) -> dict:
 
 async def complete_json(client, *, model: str, purpose: str, messages: list[dict], schema: dict, name: str,
                         validate: Callable[[Any], Any], rule: dict | None = None, task_id: str | None = None,
-                        timeout: float = 60, invalid_retries: int = 1) -> tuple[Any, int]:
+                        timeout: float = 60, invalid_retries: int = 1, **extra: Any) -> tuple[Any, int]:
     """结构化调用；返回 (validate 的返回值, 请求次数)。失败抛 AIError。
 
     默认超时按识别一条消息定：带推理的模型输出 500–1000 token，实测单条 11–28 秒，并发时更慢。
@@ -250,7 +251,7 @@ async def complete_json(client, *, model: str, purpose: str, messages: list[dict
                 response_format=response_format(schema, name, rule), temperature=0, timeout=timeout)
         except Exception as exc:
             # 不保留 SDK 异常正文（可能带网关凭证或请求头），只留类别。
-            raise AIError(type(exc).__name__) from None
+            raise AIError(type(exc).__name__, status_code=getattr(exc, "status_code", None)) from None
         usage = getattr(response, "usage", None)
         choices = getattr(response, "choices", None)
         if not choices:

@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from ...core import link_text, tmdb
+from ...core import ai_identify, link_text, tmdb
 from ...core.contracts import PipelineContext
 from ...core.registry import register
 
@@ -219,6 +219,47 @@ class TmdbEnrich:
             runtime.observe("tmdb", "failed", type(exc).__name__)
             await asyncio.to_thread(_apply_site_fallback, ctx, alt_title=alt_title)
             return True  # 失败不阻断
+
+        # 规则/候选名 TMDB 未命中：AI 解析脏标题兜底（字幕组/大包命名），结果仍经 TMDB 校验
+        if not hit:
+            try:
+                from ...core import runtime as _rt
+                state = _rt.PluginState(_rt.services().store, ai_identify.CACHE_PLUGIN)
+                raw_for_ai = title
+                first_line = (ctx.raw.text or "").splitlines()[0].strip() if (ctx.raw.text or "").strip() else ""
+                if first_line and len(first_line) > len(title):
+                    raw_for_ai = first_line[:300]
+                hints = await ai_identify.identify_titles(
+                    [raw_for_ai], state=state, task_id=ctx.task_id,
+                    context=f"单任务识别未命中，类型={p.media_type or 'unknown'}")
+                hint = hints.get(raw_for_ai) or {}
+                if hint.get("title") and float(hint.get("confidence") or 0) >= ai_identify.MIN_CONFIDENCE:
+                    ai_queries = [str(hint["title"])]
+                    if hint.get("original_title"):
+                        ai_queries.append(str(hint["original_title"]))
+                    ai_year = hint.get("year") if type(hint.get("year")) is int else query_year
+                    ai_kinds = search_kinds(
+                        hint.get("media_type") if hint.get("media_type") in ("movie", "tv", "anime") else p.media_type,
+                        has_positive_ep or bool(hint.get("episodes")))
+                    for query in dict.fromkeys(ai_queries):
+                        for kind in dict.fromkeys([*ai_kinds, "movie", "tv"]):
+                            found, found_candidates = await asyncio.to_thread(
+                                tmdb.best_match, kind, query, ai_year, language=language, timeout=timeout)
+                            if found and (hit is None or found["_score"] > hit["_score"]):
+                                hit, candidates = found, found_candidates
+                            elif not candidates:
+                                candidates = found_candidates
+                    if hit:
+                        ns["ai_assisted"] = True
+                        ctx.log(f"AI 兜底解析「{hint['title']}」后 TMDB 命中")
+                        if hint.get("media_type") == "anime" and p.media_type != "anime":
+                            p.media_type = "anime"
+                        if p.season is None and type(hint.get("season")) is int:
+                            p.season = hint["season"]
+                        if not p.episodes and hint.get("episodes"):
+                            p.episodes = list(hint["episodes"])
+            except Exception as exc:  # noqa: BLE001 - AI 兜底失败不阻断
+                log.warning("AI 兜底识别失败：%s", exc)
 
         runtime.observe("tmdb", "connected")
         ns["candidates"] = candidates
