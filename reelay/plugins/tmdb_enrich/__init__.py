@@ -198,10 +198,12 @@ class TmdbEnrich:
                     q for q in queries if tmdb.normalize(q)))[:4]
                 query_kinds = list(dict.fromkeys([*kinds, "movie", "tv"])) \
                     if (unknown or len(queries) > 1 or not has_positive_ep) else kinds
+                # 第二季起的年份是本季年份、长篇集数年份是播出年份，都不是 TMDB 首播年，带年份会误杀
+                query_year = None if (p.season or 0) >= 2 or (p.episodes and max(p.episodes) > 100) else p.year
                 for query in queries:
                     for kind in query_kinds:
                         found, found_candidates = await asyncio.to_thread(
-                            tmdb.best_match, kind, query, p.year, language=language, timeout=timeout)
+                            tmdb.best_match, kind, query, query_year, language=language, timeout=timeout)
                         if found and (hit is None or found["_score"] > hit["_score"]):
                             hit, candidates = found, found_candidates
                         elif not candidates:

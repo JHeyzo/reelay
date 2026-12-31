@@ -341,7 +341,7 @@ _SPEC_RE = re.compile(
 _FANSUB_EP_BRACKET_RE = re.compile(r"\[(\d{1,4})(?:v\d+)?(?:\s*[-~～]\s*(\d{1,4}))?\]")
 _FANSUB_EP_DASH_RE = re.compile(r"(?:^|[\s|])[-–—]\s*(\d{1,4})(?:v\d+)?(?:\s*[-~～]\s*(\d{1,4}))?(?=\s*(?:\[|\(|【|$))")
 _SEASON_TAIL_RE = re.compile(
-    rf"[\s\-_:：·]*(?:第\s*{CN_NUMBER}\s*[季期部分]|season[ ._-]*\d{{1,2}}|s\d{{1,2}}|part[ ._-]*\d{{1,2}})\s*$",
+    rf"[\s\-_:：·]*(?:第\s*{CN_NUMBER}\s*(?:季|期|部分)|season[ ._-]*\d{{1,2}}|s\d{{1,2}}|part[ ._-]*\d{{1,2}})\s*$",
     re.I)
 _ARC_TAIL_RE = re.compile(r"[\s·・]*(?:[^\s]{1,12}篇)\s*$")
 
@@ -363,6 +363,8 @@ def _clean_candidate(value: str) -> str:
         else:
             break
     text = re.sub(r"\s*[-–—]\s*\d{1,4}(?:v\d+)?\s*$", "", text)  # 尾部裸集号
+    text = re.sub(r"[~～]\s*\d{1,4}\s*$", "", text)
+    text = re.sub(r"\s*[（(](?:OVA|OAD|SP|剧场版|電影版)[)）]?\s*$", "", text, flags=re.I)
     text = _SEASON_TAIL_RE.sub("", text).strip(" -·•:：/")
     return text
 
@@ -420,7 +422,7 @@ def fansub_fields(line: str, source: str | None = None) -> dict | None:
                                or _FANSUB_EP_DASH_RE.search(text) or "★" in text or scene_like):
         return None  # 【繁花】2023 这类括号里就是片名本身，交给通用规则
 
-    body = re.sub(r"★[^★]*★", " ", text).strip()
+    body = re.sub(r"★[^★\[]*(?:★)?", " ", text).strip()
     episodes: set[int] = set()
     for match in _FANSUB_EP_BRACKET_RE.finditer(body):
         start, end = int(match.group(1)), int(match.group(2) or match.group(1))
@@ -505,7 +507,10 @@ def fansub_fields(line: str, source: str | None = None) -> dict | None:
             for part in dash_parts:
                 extra += _candidate_variants(re.sub(r"\s*[（(][^()（）]*[)）]\s*$", "", part))
             candidates = [c for c in extra if re.search(r"[\u4e00-\u9fff]", c)] + candidates + extra
-    candidates = list(dict.fromkeys(candidates))[:6]
+    candidates = list(dict.fromkeys(candidates))
+    # 中文候选优先（TMDB 中文名命中率最高），其余保持原序
+    candidates.sort(key=lambda c: 0 if re.search(r"[\u4e00-\u9fff]", c) else 1)
+    candidates = candidates[:6]
     if not candidates:
         return None
     year_match = re.search(r"[\[(（]((?:19|20)\d{2})[\])）]", body)
