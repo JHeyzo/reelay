@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -69,6 +70,24 @@ CLOUD_WAIT = 60.0  # 电驴链接加进云下载后等多久看文件到没到�
 CLOUD_BUSY_BASE_SEC = 120
 CLOUD_BUSY_MAX_SEC = 1800
 CLOUD_BUSY_WINDOW_SEC = 86400
+# 同一分享的只读文件清单在 worker 进程内缓存复用：存量拆包子任务（split_file 缺 size）回退列包时，
+# 第一个列、其余命中缓存，不再每个子任务全量递归列同一分享（129 个子任务列 129 遍是风控残余风险）。
+# 只缓存分享清单（视频/字幕记录），不缓存目标目录/暂存状态，转存落地核验照常实时读暂存目录。
+# TTL 2 小时覆盖一整批子任务队列（任务间隔 10 秒、129 个光启动就 20 多分钟）；分享内容变化时，
+# 已选文件在缓存清单里找不到会失效重列一次（见 prepare），分享被判不可用时也会失效（见 _verify_sync）。
+SHARE_LISTING_CACHE_TTL = 2 * 3600.0
+SHARE_LISTING_CACHE_MAX = 8  # 最多缓存几个分享的清单，超出淘汰最旧的（清单本身只有文件记录，内存可控）
+
+
+class _ShareListing(tuple):
+    """(videos, subtitles) 二元组，附带 cache_hit 标记供 prepare 判断是否要失效重列。"""
+
+    cache_hit: bool
+
+    def __new__(cls, videos: list[dict], subtitles: list[dict], cache_hit: bool = False):
+        self = super().__new__(cls, (videos, subtitles))
+        self.cache_hit = cache_hit
+        return self
 
 
 def _response_text(response: Any, limit: int = 300) -> str:
@@ -180,6 +199,17 @@ def _split_identity(storage_ns: dict) -> dict[str, str] | None:
     return {'file_id': file_id, 'name': name}
 
 
+def _identity_in_listing(identity: dict[str, str], listing: list[dict]) -> bool:
+    """已选文件是否在清单里（id 与 name 都给了时须同一条记录同时对上，防分享换文件后误认）。"""
+    for item in listing:
+        if identity['file_id'] and str(item.get('id') or '') != identity['file_id']:
+            continue
+        if identity['name'] and str(item.get('name') or '') != identity['name']:
+            continue
+        return True
+    return False
+
+
 def _split_fastpath_record(storage_ns: dict) -> dict | None:
     """拆包子任务快速通道的文件记录：有它就能跳过全量递归列包、直接按 file_id 转存。
 
@@ -277,6 +307,10 @@ class P115Storage(ShareStorage):
         self._auth = auth if auth is not None else auth115.get_store()
         self._fs_lock = threading.Lock()
         self._stage_root_lock = threading.Lock()
+        # 分享清单缓存：key 是分享码+提取码的哈希（不留明文），value=(到期 monotonic, videos, subtitles)
+        self._share_listing_cache: dict[str, tuple[float, list[dict], list[dict]]] = {}
+        self._share_listing_locks: dict[str, threading.Lock] = {}
+        self._share_listing_guard = threading.Lock()
         self._fs: tuple[Any, Any] | None = None  # (cookie 客户端, 它的 P115FileSystem)
 
     @property
@@ -622,28 +656,52 @@ class P115Storage(ShareStorage):
                 storage_ns.pop('manual_selection_needed', None)
                 selection = {'files': [fastpath], 'episodes': [], 'season': None, 'pairs': []}
                 return await run_blocking(self._stage_sync, ctx, selection)
-            listing, share_subs = await run_blocking(self._list_share_media_sync, ctx)
-            try:
-                selection = await self.select(ctx, listing)
-            except NeedsManual as exc:
-                if identity is not None:
-                    # 已选单文件的子任务校验失败：不写整包候选（详情页不能退化成父包拆分 UI），
-                    # 错误文案只写这一个文件的原因，重试仍按原选择走。
-                    storage_ns.pop('manual_candidates', None)
-                    storage_ns.pop('manual_selection_needed', None)
-                    chosen = identity['name'] or identity['file_id']
-                    raise NeedsManual(f'已选文件「{chosen}」转存前校验未通过：{exc}') from None
-                storage_ns['manual_candidates'] = [
-                    {
-                        **({'id': str(v['id'])} if v.get('id') is not None else {}),
-                        'name': str(v.get('name') or ''),
-                        'size': v.get('size') if type(v.get('size')) is int else None,
+            listing_result = await run_blocking(self._list_share_media_sync, ctx)
+            while True:
+                listing, share_subs = listing_result
+                try:
+                    selection = await self.select(ctx, listing)
+                    break
+                except NeedsManual as exc:
+                    if (identity is not None and getattr(listing_result, 'cache_hit', False)
+                            and not _identity_in_listing(identity, listing)):
+                        # 缓存清单里没有已选文件：分享内容可能已变化（文件被替换/新增），
+                        # 失效后真列一次再判，不能拿旧清单把子任务误判成校验失败。
+                        self._invalidate_share_listing(ctx.parsed.share_code, ctx.parsed.receive_code)
+                        listing_result = await run_blocking(
+                            lambda: self._list_share_media_sync(ctx, force_refresh=True))
+                        continue
+                    if identity is not None:
+                        # 已选单文件的子任务校验失败：不写整包候选（详情页不能退化成父包拆分 UI），
+                        # 错误文案只写这一个文件的原因，重试仍按原选择走。
+                        storage_ns.pop('manual_candidates', None)
+                        storage_ns.pop('manual_selection_needed', None)
+                        chosen = identity['name'] or identity['file_id']
+                        raise NeedsManual(f'已选文件「{chosen}」转存前校验未通过：{exc}') from None
+                    storage_ns['manual_candidates'] = [
+                        {
+                            **({'id': str(v['id'])} if v.get('id') is not None else {}),
+                            'name': str(v.get('name') or ''),
+                            'size': v.get('size') if type(v.get('size')) is int else None,
+                        }
+                        for v in listing[:50]
+                        if v.get('name')
+                    ]
+                    storage_ns['manual_selection_needed'] = True
+                    raise
+            if identity is not None and len(selection['files']) == 1:
+                # 存量子任务这次（多半靠缓存清单）选定了单文件：把完整记录回填持久化，
+                # 之后重试直接走快速通道，不再列包。校验没通过时不会走到这里，不会绕过校验。
+                chosen_file = selection['files'][0]
+                if (str(chosen_file.get('id') or '') == identity['file_id'] or not identity['file_id']) \
+                        and type(chosen_file.get('size')) is int and chosen_file['size'] > 0:
+                    storage_ns['split_file'] = {
+                        'id': str(chosen_file['id']),
+                        'name': str(chosen_file.get('name') or identity['name']),
+                        'size': chosen_file['size'],
+                        'sha1': str(chosen_file['sha1']) if chosen_file.get('sha1') else None,
                     }
-                    for v in listing[:50]
-                    if v.get('name')
-                ]
-                storage_ns['manual_selection_needed'] = True
-                raise
+                    storage_ns['split_file_id'] = str(chosen_file['id'])
             storage_ns.pop('manual_candidates', None)
             storage_ns.pop('manual_selection_needed', None)
             matched_subs = (
@@ -977,6 +1035,7 @@ class P115Storage(ShareStorage):
             problem = None  # 查不清分享状态，但 115 已明确拒绝过：按可以重发处理
         if problem:
             _forget_refusal(manifest)
+            self._invalidate_share_listing(p.share_code, p.receive_code)
             raise TransferRejected(problem, permanent=True)
         if refused:
             # 115 明确拒绝了上次转存（发送时没来得及读回暂存目录），现在暂存目录仍为空：确定没有转存，回到发送前重发。
@@ -985,23 +1044,80 @@ class P115Storage(ShareStorage):
             raise TransferRejected(refused, busy=busy)
         return self._reconcile_sync(manifest)
 
+    @staticmethod
+    def _share_listing_cache_key(share_code: str, receive_code: str | None, lenient: bool) -> str:
+        # lenient 清单可能跳过过深目录，与完整清单分开缓存，绝不拿 lenient 的当完整用（反之完整可不冒充 lenient 的进度语义）
+        raw = f"{share_code}\0{receive_code or ''}\0{'lenient' if lenient else 'full'}"
+        return hashlib.sha256(raw.encode()).hexdigest()
+
+    def _invalidate_share_listing(self, share_code: str | None, receive_code: str | None = None) -> None:
+        """分享内容已变化或被判不可用时清掉它的缓存清单（完整与 lenient 都清）。"""
+        if not share_code:
+            return
+        with self._share_listing_guard:
+            for lenient in (False, True):
+                self._share_listing_cache.pop(
+                    self._share_listing_cache_key(share_code, receive_code, lenient), None)
+
     def _list_share_media_sync(
         self,
         ctx: PipelineContext,
         *,
         lenient: bool = False,
         on_progress=None,
-    ) -> tuple[list[dict], list[dict]]:
+        force_refresh: bool = False,
+    ) -> _ShareListing:
+        """列分享清单；拆包子任务（已选定单文件）在 TTL 内复用进程内缓存，单飞防并发重复列。
+
+        只有拆包子任务复用：它们要找的文件已选定，清单新旧只影响找不找得到（找不到会失效重列）。
+        普通任务与拆分预览永远真列——同一分享可能已更新新集，拿旧清单会把新集误判成已入库跳过；
+        它们列到的新清单顺带刷新缓存，供后续子任务命中。
+        缓存只存只读的分享文件清单；目标目录、暂存目录、落地核验都不走缓存。
+        列包失败（分享不可用/风控/目录过深）不缓存，下次照常真列。force_refresh 跳过缓存真列并刷新缓存。
+        """
         p = ctx.parsed
-        client = self._require_client()
-        problem = share_problem(client, p.share_code, p.receive_code)
-        if problem:
-            raise ShareUnavailable(problem)
-        return self._collect_share_media(
-            P115Share(client, p.share_code, p.receive_code),
-            lenient=lenient,
-            on_progress=on_progress,
-        )
+        key = self._share_listing_cache_key(p.share_code, p.receive_code, lenient)
+        with self._share_listing_guard:
+            lock = self._share_listing_locks.setdefault(key, threading.Lock())
+            # 锁表防无限增长：太多时清掉没缓存、没人持有的锁（持锁的正在列，不能动）
+            if len(self._share_listing_locks) > 64:
+                for stale_key in [k for k, v in self._share_listing_locks.items()
+                                  if k != key and k not in self._share_listing_cache and not v.locked()]:
+                    del self._share_listing_locks[stale_key]
+        with lock:
+            reuse = not lenient and _split_identity(ctx.ns('storage')) is not None
+            if reuse and not force_refresh:
+                with self._share_listing_guard:
+                    cached = self._share_listing_cache.get(key)
+                if cached is not None and cached[0] > time.monotonic():
+                    videos = [dict(v) for v in cached[1]]
+                    subtitles = [dict(v) for v in cached[2]]
+                    if on_progress is not None:
+                        try:
+                            on_progress(0, len(videos))
+                        except Exception:  # noqa: BLE001
+                            pass
+                    return _ShareListing(videos, subtitles, cache_hit=True)
+            client = self._require_client()
+            problem = share_problem(client, p.share_code, p.receive_code)
+            if problem:
+                self._invalidate_share_listing(p.share_code, p.receive_code)
+                raise ShareUnavailable(problem)
+            videos, subtitles = self._collect_share_media(
+                P115Share(client, p.share_code, p.receive_code),
+                lenient=lenient,
+                on_progress=on_progress,
+            )
+            with self._share_listing_guard:
+                self._share_listing_cache[key] = (
+                    time.monotonic() + SHARE_LISTING_CACHE_TTL,
+                    [dict(v) for v in videos],
+                    [dict(v) for v in subtitles],
+                )
+                while len(self._share_listing_cache) > SHARE_LISTING_CACHE_MAX:
+                    oldest = min(self._share_listing_cache, key=lambda k: self._share_listing_cache[k][0])
+                    del self._share_listing_cache[oldest]
+            return _ShareListing(videos, subtitles, cache_hit=False)
 
     def _list_share_sync(
         self,
@@ -1129,6 +1245,8 @@ class P115Storage(ShareStorage):
         except Exception as error:  # noqa: BLE001 - 查不清分享状态：按可以重试的拒绝处理，不当作结果不明
             log.warning('转存被拒后查询分享状态失败，按可以重试处理：%s', error)
             problem = None
+        if problem:
+            self._invalidate_share_listing(p.share_code, p.receive_code)
         raise TransferRejected(problem or reason, permanent=bool(problem)) from None
 
     def _cloud_receive_sync(

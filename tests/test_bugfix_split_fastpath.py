@@ -15,7 +15,7 @@ from unittest import mock
 import yaml
 
 from reelay.core.bootstrap import open_service
-from reelay.core.contracts import NeedsManual, ParsedResource, PipelineContext, RawMessage, TaskState, TransferUncertain
+from reelay.core.contracts import NeedsManual, ParsedResource, PipelineContext, RawMessage, ShareUnavailable, TaskState, TransferUncertain
 from reelay.providers.storage import p115 as p115_module
 from reelay.providers.storage.p115 import P115Storage, _await_landing, _split_fastpath_record, _strict_subtitles
 
@@ -184,6 +184,137 @@ class SplitFastpathPrepareTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertEqual(_await_landing(verify, 180.0), "ok")
         self.assertEqual(delays, [5.0, 10.0, 20.0, 30.0])
+
+
+class ShareListingCacheTests(unittest.IsolatedAsyncioTestCase):
+    """存量拆包子任务回退列包：同一分享只真列一次，其余命中缓存并回填 split_file。"""
+
+    LISTING = [
+        {"id": "801", "name": "Kung.Fu.Hustle.2004.1080p.mkv", "size": 3_000_000_000, "sha1": "SHA801", "is_dir": False},
+        {"id": "802", "name": "Curry.Pepper.1990.1080p.mkv", "size": 2_000_000_000, "sha1": "SHA802", "is_dir": False},
+        {"id": "803", "name": "Fight.Back.To.School.1991.1080p.mkv", "size": 2_500_000_000, "sha1": "SHA803", "is_dir": False},
+    ]
+
+    def _cached_storage(self, listings):
+        storage = _storage()
+        storage._stage_sync = lambda ctx, selection: {"to_cid": 100, "staging_cid": 300, **selection}
+        collect = mock.Mock(side_effect=[([dict(v) for v in x], []) for x in listings])
+        storage._collect_share_media = collect
+        return storage, collect
+
+    def _legacy_ctx(self, file_id, name, title):
+        return _ctx({
+            "split_file_id": file_id,
+            "selection_hints": {"movie_file": name, "user_selected": True},
+        }, title=title)
+
+    async def test_same_share_children_list_once_and_backfill_split_file(self):
+        storage, collect = self._cached_storage([self.LISTING])
+        with mock.patch.object(p115_module, "share_problem", return_value=None) as problem:
+            for file_id, name, title, size in [
+                ("801", self.LISTING[0]["name"], "功夫", 3_000_000_000),
+                ("802", self.LISTING[1]["name"], "咖喱辣椒", 2_000_000_000),
+                ("803", self.LISTING[2]["name"], "逃学威龙", 2_500_000_000),
+            ]:
+                ctx = self._legacy_ctx(file_id, name, title)
+                manifest = await storage.prepare(ctx)
+                self.assertEqual([f["id"] for f in manifest["files"]], [file_id])
+                # 命中/列包后回填完整 split_file，后续重试走快速通道不再列包
+                self.assertEqual(ctx.meta["storage"]["split_file"]["size"], size)
+                self.assertEqual(ctx.meta["storage"]["split_file_id"], file_id)
+        collect.assert_called_once()
+        problem.assert_called_once()  # 缓存命中连 share_problem 都不再打 115
+
+    def test_cache_ttl_expiry_and_lenient_isolation(self):
+        storage, collect = self._cached_storage([self.LISTING, self.LISTING, self.LISTING, self.LISTING])
+        ctx = self._legacy_ctx("801", self.LISTING[0]["name"], "功夫")
+        with mock.patch.object(p115_module, "share_problem", return_value=None):
+            first = storage._list_share_media_sync(ctx)
+            self.assertFalse(first.cache_hit)
+            first[0][0]["name"] = "mutated.mkv"  # 返回的是副本，污染不了缓存
+            hit = storage._list_share_media_sync(ctx)
+            self.assertTrue(hit.cache_hit)
+            self.assertEqual(hit[0][0]["name"], self.LISTING[0]["name"])
+            # lenient 清单与完整清单分开缓存，不能互相冒充
+            self.assertFalse(storage._list_share_media_sync(ctx, lenient=True).cache_hit)
+            # TTL 过期后真列
+            key = storage._share_listing_cache_key("swpack", "abcd", False)
+            expires, videos, subs = storage._share_listing_cache[key]
+            storage._share_listing_cache[key] = (0.0, videos, subs)
+            self.assertFalse(storage._list_share_media_sync(ctx).cache_hit)
+            # 普通任务永远真列（同分享可能更新了新集），但列完刷新缓存供子任务命中
+            self.assertFalse(storage._list_share_media_sync(_ctx({})).cache_hit)
+            self.assertTrue(storage._list_share_media_sync(ctx).cache_hit)
+        self.assertEqual(collect.call_count, 4)
+
+
+    def test_dedupe_queued_split_children_keeps_one_and_skips_done_overlap(self):
+        """存量重复拆包子任务启动去重：同文件多条 queued 只留字段最全的一条，已入库的直接 skip。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / "config.yaml").write_text(
+                yaml.safe_dump({"save_dirs": {"默认": "100", "电影": "100"},
+                                "defaults": {"storage": "p115", "save_to": "默认", "parser": "regex"}},
+                               allow_unicode=True), encoding="utf-8")
+            svc = open_service(data)
+            try:
+                def child(task_id, file_id, name, *, state=TaskState.QUEUED, complete=False):
+                    ctx = _ctx({"split_file_id": file_id,
+                                "selection_hints": {"movie_file": name, "user_selected": True}})
+                    ctx.task_id = task_id
+                    ctx.state = state
+                    ctx.meta["task"] = {"split_from": "parent-pack"}
+                    if complete:
+                        ctx.meta["storage"]["split_file"] = {
+                            "id": file_id, "name": name, "size": 1000, "sha1": "SHA"}
+                    svc.store.save_task(ctx)
+                    return ctx
+
+                child("dup-legacy", "801", self.LISTING[0]["name"])
+                child("dup-complete", "801", self.LISTING[0]["name"], complete=True)
+                child("single", "802", self.LISTING[1]["name"])
+                child("done-one", "803", self.LISTING[2]["name"], state=TaskState.DONE)
+                child("queued-done-overlap", "803", self.LISTING[2]["name"])
+                ordinary = _ctx({})
+                ordinary.task_id = "ordinary"
+                ordinary.state = TaskState.QUEUED
+                svc.store.save_task(ordinary)
+
+                result = svc.store.dedupe_queued_split_children()
+                self.assertEqual(result, {"queued": 5, "unique": 3, "skipped": 2, "done_overlap": 1})
+                states = {tid: svc.store.get_task(tid).state for tid in
+                          ["dup-legacy", "dup-complete", "single", "queued-done-overlap", "ordinary"]}
+                self.assertEqual(states["dup-complete"], TaskState.QUEUED)  # 字段最全的保留
+                self.assertEqual(states["dup-legacy"], TaskState.SKIPPED)
+                self.assertEqual(states["single"], TaskState.QUEUED)
+                self.assertEqual(states["queued-done-overlap"], TaskState.SKIPPED)
+                self.assertEqual(states["ordinary"], TaskState.QUEUED)
+                self.assertIn("保留 dup-complete", svc.store.get_task_record("dup-legacy")["error"])
+                # 幂等：再跑一次不再跳过
+                self.assertEqual(svc.store.dedupe_queued_split_children()["skipped"], 0)
+            finally:
+                svc.store.close()
+
+    async def test_stale_cache_missing_identity_relists_once(self):
+        """分享内容变化后缓存里没有已选文件：失效重列一次，不能误判校验失败。"""
+        storage, collect = self._cached_storage([self.LISTING[:1], self.LISTING])
+        with mock.patch.object(p115_module, "share_problem", return_value=None):
+            await storage.prepare(self._legacy_ctx("801", self.LISTING[0]["name"], "功夫"))
+            ctx = self._legacy_ctx("802", self.LISTING[1]["name"], "咖喱辣椒")
+            manifest = await storage.prepare(ctx)
+        self.assertEqual([f["id"] for f in manifest["files"]], ["802"])
+        self.assertEqual(ctx.meta["storage"]["split_file"]["size"], 2_000_000_000)
+        self.assertEqual(collect.call_count, 2)
+
+    def test_listing_failure_not_cached(self):
+        storage, collect = self._cached_storage([self.LISTING])
+        ctx = self._legacy_ctx("801", self.LISTING[0]["name"], "功夫")
+        with mock.patch.object(p115_module, "share_problem", side_effect=["分享已取消", None]):
+            with self.assertRaises(ShareUnavailable):
+                storage._list_share_media_sync(ctx)
+            self.assertFalse(storage._list_share_media_sync(ctx).cache_hit)
+            self.assertTrue(storage._list_share_media_sync(ctx).cache_hit)
+        collect.assert_called_once()
 
 
 class SplitIdempotencyTests(unittest.IsolatedAsyncioTestCase):

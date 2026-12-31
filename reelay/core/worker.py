@@ -125,6 +125,10 @@ class Worker:
         tasks: list[asyncio.Task] = []
         try:
             self.store.recover_interrupted()  # 只改状态：到期的由 _poll 领取，退避中的照旧等到点
+            deduped = self.store.dedupe_queued_split_children()  # 存量重复拆包子任务只留一条，不打网盘
+            if deduped["skipped"]:
+                log.info("存量重复拆包子任务已去重：queued %s 条、唯一文件 %s 个、跳过 %s 条（其中已入库 %s 条）",
+                         deduped["queued"], deduped["unique"], deduped["skipped"], deduped["done_overlap"])
             self.check_cooldown()  # 先同步冷却再领取：重启不会在风控冷却期内发出请求
 
             async def produce():

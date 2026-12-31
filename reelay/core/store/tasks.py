@@ -451,6 +451,89 @@ class TaskRepository(Database):
     _RECOVER = ((TaskState.PARSED, TaskState.RECEIVED), (TaskState.SAVING, TaskState.QUEUED),
                 (TaskState.ORGANIZING, TaskState.STORED))
 
+    def dedupe_queued_split_children(self) -> dict[str, int]:
+        """启动时清理存量重复拆包子任务：同分享同一文件排了多条 queued 只保留一条，其余标 skipped。
+
+        背景：拆分幂等修复前重复拆包会生成成对子任务（实证 129 条 queued 只有 66 个唯一文件），
+        每条都要转存一遍，既慢又放大 115 请求。已 done 的文件对应的 queued 条直接 skip。
+        只动还没发出转存的 queued 任务（有清单/已进入 receiving 的不动，怕误杀已转存的）；
+        保留字段最全的一条（有完整 split_file 的优先），同等完整保留最早创建的。
+        保存目录不同视为有意各存一份，不去重。只改 DB 状态，不发任何网盘请求。
+        返回 {queued, unique, skipped, done_overlap} 统计。
+        """
+        def split_info(snapshot: dict) -> tuple[tuple, str, dict] | None:
+            meta = snapshot.get("meta") or {}
+            storage = meta.get("storage") or {}
+            split_file = storage.get("split_file") if isinstance(storage.get("split_file"), dict) else {}
+            file_id = str(storage.get("split_file_id") or split_file.get("id") or "").strip()
+            if not file_id:
+                return None
+            share_code = str((snapshot.get("parsed") or {}).get("share_code") or "")
+            split_from = str((meta.get("task") or {}).get("split_from") or "")
+            key = (share_code or split_from, share_code, file_id, str(snapshot.get("save_dir_cid") or ""))
+            return key, file_id, storage
+
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            done_keys: set[tuple] = set()
+            done_share_files: set[tuple[str, str]] = set()
+            for row in self._conn.execute(
+                    "SELECT snapshot FROM tasks WHERE state=?", (TaskState.DONE.value,)):
+                snapshot = json.loads(row["snapshot"])
+                info = split_info(snapshot)
+                if info:
+                    done_keys.add(info[0])
+                    done_share_files.add((info[0][1], info[1]))
+                # 整包 done 的清单文件也算已入库：同分享同文件的 queued 子任务不用再转
+                share_code = str((snapshot.get("parsed") or {}).get("share_code") or "")
+                manifest = ((snapshot.get("meta") or {}).get("storage") or {}).get("manifest") or {}
+                for item in manifest.get("files") or [] if isinstance(manifest, dict) else []:
+                    if isinstance(item, dict) and item.get("id") is not None and share_code:
+                        done_share_files.add((share_code, str(item["id"])))
+            rows = self._conn.execute(
+                "SELECT task_id, created_at, snapshot FROM tasks WHERE state=? ORDER BY created_at, task_id",
+                (TaskState.QUEUED.value,)).fetchall()
+            groups: dict[tuple, list[dict[str, Any]]] = {}
+            for row in rows:
+                snapshot = json.loads(row["snapshot"])
+                info = split_info(snapshot)
+                if not info:
+                    continue
+                key, file_id, storage = info
+                if storage.get("manifest") or storage.get("phase") in ("receiving", "ready"):
+                    continue  # 转存可能已发出，不动
+                split_file = storage.get("split_file") if isinstance(storage.get("split_file"), dict) else {}
+                score = (2 if type(split_file.get("size")) is int and split_file["size"] > 0 else 0) \
+                    + (1 if split_file.get("sha1") else 0) + (1 if split_file.get("name") else 0)
+                groups.setdefault(key, []).append(
+                    {"task_id": row["task_id"], "created_at": row["created_at"],
+                     "snapshot": snapshot, "score": score, "share_file": (key[1], file_id)})
+            skipped = done_overlap = 0
+            now = time.time()
+            for key, members in groups.items():
+                members.sort(key=lambda m: (-m["score"], m["created_at"], m["task_id"]))
+                keeper = members[0]
+                already_done = key in done_keys or keeper["share_file"] in done_share_files
+                victims = members if already_done else members[1:]
+                for victim in victims:
+                    if already_done:
+                        done_overlap += 1
+                        reason = "重复拆分子任务：该文件已入库，跳过"
+                    else:
+                        reason = f"重复拆分子任务，保留 {keeper['task_id']}"
+                    snapshot = victim["snapshot"]
+                    snapshot["state"] = TaskState.SKIPPED.value
+                    self._conn.execute(
+                        "UPDATE tasks SET state=?, snapshot=?, error=?, updated_at=?, not_before=0, "
+                        "version=version+1 WHERE task_id=? AND state=?",
+                        (TaskState.SKIPPED.value, json.dumps(snapshot, ensure_ascii=False), reason,
+                         now, victim["task_id"], TaskState.QUEUED.value))
+                    self._conn.execute(
+                        "DELETE FROM resource_claims WHERE task_id=?", (victim["task_id"],))
+                    skipped += 1
+            return {"queued": len(rows), "unique": len(groups),
+                    "skipped": skipped, "done_overlap": done_overlap}
+
     def recover_interrupted(self) -> int:
         """主进程启动时把中断的中间态放回可领取的阶段：识别到一半的重新识别；没有转存清单的 saving 还没发出转存
         （清单先于写请求落库）、有清单的按检查点只核验；整理到一半的按文件实际位置续跑。
