@@ -54,6 +54,9 @@ BUSY_RETRY_SEC = 30
 # 要操作的文件或目录（含父目录、目标目录）已不存在（p115client.check_response 判为 ENOENT 的码与说明）
 MISSING_ERRNOS = {10014, 20009, 20013, 20018, 31003, 50015, 70005, 70008, 90008, 231011, 430004, 800001}
 MISSING_MARKERS = ("文件不存在", "目录不存在", "不存在或已删除", "不存在或已经删除")
+# 普通业务拒绝码：20004「该目录名称已存在」是建目录撞名（整理字幕/重复任务高频出现），不是风控，未知码熔断不计数
+BUSINESS_ERRNOS = {20004}
+BUSINESS_MARKERS = ("已存在",)
 # Cookie 扫码绑定的设备：独立 TV 会话，降低与网页端/手机端既有会话互踢概率。
 COOKIE_QR_APP = "tv"
 # OAuth access_token 按 2 小时估算有效期，提前 15 分钟主动刷新。
@@ -258,12 +261,12 @@ def unknown_errno(value: Any) -> tuple[int, str] | None:
         return None
     code = codes[0]
     if code in RISK_ERRNOS or code in OPEN_AUTH_CODES or code in MISSING_ERRNOS \
-            or code == OPEN_REFRESH_THROTTLED:
+            or code == OPEN_REFRESH_THROTTLED or code in BUSINESS_ERRNOS:
         return None
     message = response_message(value)
     unquoted = _QUOTED.sub("", message)
     if any(mark in unquoted for mark in (*SHARE_GONE_MARKERS, *BUSY_MARKERS, *AUTH_MARKERS, *RISK_MARKERS,
-                                          *MISSING_MARKERS)):
+                                          *MISSING_MARKERS, *BUSINESS_MARKERS)):
         return None
     return code, message
 

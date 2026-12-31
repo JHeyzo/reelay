@@ -179,7 +179,8 @@ class RiskErrnoBugfixTests(unittest.TestCase):
     def test_known_business_error_never_fuses(self):
         store = auth115.CredentialStore()
         for outcome in ({"state": False, "errno": 20018, "error": "文件不存在"},
-                        {"state": False, "errno": 123456, "error": "分享已取消或过期"}):
+                        {"state": False, "errno": 123456, "error": "分享已取消或过期"},
+                        {"state": False, "errno": 20004, "error": "很抱歉，该目录名称已存在。"}):
             for _ in range(errors.UNKNOWN_ERRNO_FUSE_COUNT + 2):
                 self.assertIs(self._governed(store, outcome), outcome)
         self.assertIsNone(store.cooldown())
