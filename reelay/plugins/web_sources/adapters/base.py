@@ -49,6 +49,8 @@ class SiteAdapter(ABC):
             header += " [电影]"
         elif item.media_type == "tv":
             header += " [剧集]"
+        elif item.media_type == "anime":
+            header += " [动漫]"
 
         lines = [header]
         if item.release_title and item.release_title != title:
@@ -75,6 +77,8 @@ class SiteAdapter(ABC):
                 "group_key": group_key,
                 "structured_media": {
                     "title": item.show_title or item.release_title,
+                    "title_candidates": [item.show_title or item.release_title,
+                                         *(part.strip() for part in (item.aliases or "").split("/") if part.strip())],
                     "original_title": (item.aliases.split("/")[0].strip() if item.aliases else "") or None,
                     "media_type": item.media_type,
                     "year": item.year,

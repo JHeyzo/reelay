@@ -185,38 +185,31 @@ class TmdbEnrich:
             if imdb_id:
                 hit = await asyncio.to_thread(tmdb.find_by_imdb, imdb_id, language=language, timeout=timeout)
 
-            # 2) 中文片名查询
+            # 2) 多候选名查询：字幕组三名（中/日/罗马音）+ 英文原名逐个查，取最高分；
+            #    精确命中（>=1.0）才提前停，避免 tv 先误配（如你的名字）挡住 movie 正解
             if not hit:
-                for kind in kinds:
-                    found, found_candidates = await asyncio.to_thread(
-                        tmdb.best_match, kind, title, p.year, language=language, timeout=timeout)
-                    if found and (hit is None or found["_score"] > hit["_score"]):
-                        hit, candidates = found, found_candidates
-                    elif not candidates:
-                        candidates = found_candidates
-                    if hit and not unknown:
+                queries = [title]
+                for cand in (p.raw_fields or {}).get("title_candidates") or []:
+                    if isinstance(cand, str) and cand.strip():
+                        queries.append(cand.strip())
+                if alt_title:
+                    queries.append(alt_title)
+                queries = list(dict.fromkeys(
+                    q for q in queries if tmdb.normalize(q)))[:4]
+                query_kinds = list(dict.fromkeys([*kinds, "movie", "tv"])) \
+                    if (unknown or len(queries) > 1 or not has_positive_ep) else kinds
+                for query in queries:
+                    for kind in query_kinds:
+                        found, found_candidates = await asyncio.to_thread(
+                            tmdb.best_match, kind, query, p.year, language=language, timeout=timeout)
+                        if found and (hit is None or found["_score"] > hit["_score"]):
+                            hit, candidates = found, found_candidates
+                        elif not candidates:
+                            candidates = found_candidates
+                        if hit and hit["_score"] >= 1.0 and not unknown:
+                            break
+                    if hit and hit["_score"] >= 1.0 and not unknown:
                         break
-
-            # 3) 未命中时用英文原名重试（并覆盖双库）
-            if not hit and alt_title and tmdb.normalize(alt_title) != tmdb.normalize(title):
-                retry_kinds = list(dict.fromkeys([*kinds, "movie", "tv"]))
-                for kind in retry_kinds:
-                    found, found_candidates = await asyncio.to_thread(
-                        tmdb.best_match, kind, alt_title, p.year, language=language, timeout=timeout)
-                    if found and (hit is None or found["_score"] > hit["_score"]):
-                        hit, candidates = found, found_candidates
-                    elif not candidates and found_candidates:
-                        candidates = found_candidates
-                    if hit:
-                        break
-
-            # 4) 中文名仅搜了单库且未命中时，对无正片集数（如 S00 电影）补搜另一库
-            if not hit and len(kinds) == 1 and not has_positive_ep:
-                other = "movie" if kinds[0] == "tv" else "tv"
-                found, found_candidates = await asyncio.to_thread(
-                    tmdb.best_match, other, title, p.year, language=language, timeout=timeout)
-                if found:
-                    hit, candidates = found, found_candidates
         except Exception as exc:
             log.warning("TMDB 查询失败：%s", exc)
             ns["matched"] = False

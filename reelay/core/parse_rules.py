@@ -323,10 +323,207 @@ def _generic_episodes(text: str) -> list[int]:
     return sorted(found)
 
 
-def regex_fields(text: str, rules: dict | None = None) -> dict:
+# --------------------------------------------------------------------------- #
+# 字幕组标题解析（日漫/国漫主流命名）
+# --------------------------------------------------------------------------- #
+# 动漫来源：这类站点条目默认按 anime 处理，不等 TMDB genre 判断
+ANIME_SOURCES = {"mikan", "nyaa_anime", "dmhy"}
+_BRACKET_RE = re.compile(r"\[([^\[\]]*)\]|【([^【】]*)】")
+_GROUP_HINT_RE = re.compile(
+    r"字幕|汉化|压制|制作|搬运|合集|新番|月番|国漫|日漫|番剧|raws?|subs?|team|house|acg|ani|enc",
+    re.I)
+_SPEC_RE = re.compile(
+    r"(?i)^(?:\d{3,4}[pi]|4k|8k|uhd|fhd|hd|web[ ._-]?(?:dl|rip)?|bd(?:rip)?|blu[ ._-]?ray|remux|hdtv|"
+    r"hevc|avc|av1|x26[45]|h\.?26[45]|10[ ._-]?bit|8[ ._-]?bit|aac(?:\d(?:\.\d)?)?|flac|opus|mp4|mkv|dcprip|"
+    r"baha|cr|nf|cht|chs|gb|jp|big5|简[繁体日双语]*|繁[体日双语]*|内[嵌封]|双语|字幕|官字|多国.*|招募.*|"
+    r"end|fin|complete|v\d+|(?:19|20)\d{2}(?:年\d{1,2}月番)?|\d{1,2}月番|国漫|日漫|合集|搬运|"
+    r"[\d.]+ ?[kmgt]i?b|ddp\d(?:\.\d)?|atmos|hdr10\+?|dv|dolby.*)$")
+_FANSUB_EP_BRACKET_RE = re.compile(r"\[(\d{1,4})(?:v\d+)?(?:\s*[-~～]\s*(\d{1,4}))?\]")
+_FANSUB_EP_DASH_RE = re.compile(r"(?:^|[\s|])[-–—]\s*(\d{1,4})(?:v\d+)?(?:\s*[-~～]\s*(\d{1,4}))?(?=\s*(?:\[|\(|【|$))")
+_SEASON_TAIL_RE = re.compile(
+    rf"[\s\-_:：·]*(?:第\s*{CN_NUMBER}\s*[季期部分]|season[ ._-]*\d{{1,2}}|s\d{{1,2}}|part[ ._-]*\d{{1,2}})\s*$",
+    re.I)
+_ARC_TAIL_RE = re.compile(r"[\s·・]*(?:[^\s]{1,12}篇)\s*$")
+
+
+def _is_spec_token(value: str) -> bool:
+    parts = [part for part in re.split(r"[\s_]+", (value or "").strip()) if part]
+    return bool(parts) and all(_SPEC_RE.match(part) for part in parts)
+
+
+def _clean_candidate(value: str) -> str:
+    """清洗一个候选片名：剥规格尾巴、季/部分后缀、年份括号与尾部集号。"""
+    text = " ".join((value or "").split()).strip(" -·•:：/（(【[】)]★")
+    text = re.sub(r"[（(](?:19|20)\d{2}[)）]\s*$", "", text).strip()
+    # 尾部规格词逐个剥：「你的名字。 Your Name. 君の名は。 4K DCPRip MKV」
+    while True:
+        head, _, tail = text.rpartition(" ")
+        if head and _is_spec_token(tail):
+            text = head.strip()
+        else:
+            break
+    text = re.sub(r"\s*[-–—]\s*\d{1,4}(?:v\d+)?\s*$", "", text)  # 尾部裸集号
+    text = _SEASON_TAIL_RE.sub("", text).strip(" -·•:：/")
+    return text
+
+
+def _candidate_variants(value: str) -> list[str]:
+    """一个名字段展开成候选：原名、剥篇章后缀版、中英并列拆分版。"""
+    cleaned = _clean_candidate(value)
+    if not cleaned or _is_spec_token(cleaned) or re.fullmatch(r"(?:19|20)\d{2}", cleaned):
+        return []
+    out = [cleaned]
+    arc = _ARC_TAIL_RE.sub("", cleaned).strip()
+    if arc and arc != cleaned and len(arc) >= 2:
+        out.append(arc)
+    # 中英/中日并列无斜杠：「学生会也有洞！ Seitokai ni mo Ana wa Aru!」
+    bilingual = re.fullmatch(r"([^\x00-\x7f][^A-Za-z]*?)\s+([A-Za-z][\w :'’.&!,-]*)", cleaned)
+    if bilingual:
+        out += [bilingual.group(1).strip(" ！!。"), bilingual.group(2).strip()]
+    # 英文在前中文在后：「Kamen Rider MYTH 假面骑士 MY-TH」已由斜杠切分覆盖；此处补空格并列
+    reverse = re.fullmatch(r"([A-Za-z][\w :'’.&!,-]*?)\s+([^\x00-\x7f].*)", cleaned)
+    if reverse and not bilingual:
+        out += [reverse.group(2).strip(), reverse.group(1).strip()]
+    # 三语并列：「你的名字。 Your Name. 君の名は。」按空格切段，CJK 段与英文段分别作候选
+    if not bilingual and not reverse:
+        parts = [part.strip(" 。") for part in cleaned.split(" ") if part.strip()]
+        if len(parts) >= 3 and any(re.search(r"[^\x00-\x7f]", part) for part in parts):
+            out = [part for part in parts if len(part) >= 2] + out
+    return [item for item in dict.fromkeys(out) if item and len(item) >= 2]
+
+
+def fansub_fields(line: str, source: str | None = None) -> dict | None:
+    """字幕组命名标题 → {title, title_candidates, episodes, season, year, anime_hint}；不像字幕组命名时返回 None。
+
+    认三种主流格式：
+    - ``[字幕组] 中文名 / 日文名 / 罗马音 - 09 [WebRip][1080p][简繁内封]``
+    - ``【字幕组】★01月新番★[中文名 / English][03][1080p]``
+    - ``[组][国漫][中文名][English][2021][256][1080P]``（全括号）
+    网页源组装消息把发布标题包在《》里，这里先解包。
+    """
+    text = _LABEL_RE.sub("", (line or "").strip())
+    quoted = re.match(r"^《([^》]+)》\s*(?:\((?:19|20)\d{2}\))?\s*(?:\[(?:剧集|电影|动漫)\])?\s*$", text)
+    if quoted:
+        text = quoted.group(1).strip()
+    if not text:
+        return None
+    anime_hint = bool(re.search(r"新番|月番|国漫|日漫|番剧", text))
+    brackets = [(m.group(1) if m.group(1) is not None else m.group(2) or "").strip()
+                for m in _BRACKET_RE.finditer(text)]
+    has_bracket_ep = bool(_FANSUB_EP_BRACKET_RE.search(text))
+    starts_bracket = text[:1] in "[【"
+    scene_like = bool(re.search(r"(?i)(?<![a-z0-9])S\d{1,2}E\d{1,4}|(?<![a-z0-9])EP\d{2,4}(?!\d)"
+                                r"|\b\d{3,4}p\b|\b4k\b|\b(?:web[ ._-]?dl|blu[ ._-]?ray|remux|dcprip|hevc|mkv)\b", text))
+    if not (starts_bracket or has_bracket_ep or "★" in text or (source in ANIME_SOURCES and scene_like)):
+        return None
+    if starts_bracket and not (len(brackets) >= 2 or " / " in text or has_bracket_ep
+                               or _FANSUB_EP_DASH_RE.search(text) or "★" in text or scene_like):
+        return None  # 【繁花】2023 这类括号里就是片名本身，交给通用规则
+
+    body = re.sub(r"★[^★]*★", " ", text).strip()
+    episodes: set[int] = set()
+    for match in _FANSUB_EP_BRACKET_RE.finditer(body):
+        start, end = int(match.group(1)), int(match.group(2) or match.group(1))
+        if start <= end <= start + 999 and start not in (480, 576, 720, 1080, 2160) and not 1900 <= start <= 2099:
+            episodes.update(range(start, end + 1))
+    title_part = ""
+    if re.fullmatch(r"(?:\[[^\[\]]*\]|【[^【】]*】\s*)+", body):
+        # 全括号格式：非规格、非字幕组名的括号内容依次是候选名
+        names = []
+        for content in brackets:
+            if (not content or _is_spec_token(content) or _GROUP_HINT_RE.search(content)
+                    or re.fullmatch(r"\d{1,4}(?:v\d+)?(?:\s*[-~～]\s*\d{1,4})?", content)):
+                continue
+            names.append(content)
+        # 【字幕组】[中文名 / English][03]：带斜杠的标题段之前的括号是组名/分类，不是片名
+        slash_at = next((i for i, name in enumerate(names) if " / " in name), None)
+        if slash_at:
+            names = names[slash_at:]
+        title_part = " / ".join(names)
+    else:
+        rest = body
+        # 剥开头连续的字幕组/分类括号；紧跟的括号若是标题段（[中文名 / English][03]）则保留为标题
+        while True:
+            match = re.match(r"^\s*(?:\[([^\[\]]*)\]|【([^【】]*)】)\s*", rest)
+            if not match:
+                break
+            content = (match.group(1) if match.group(1) is not None else match.group(2) or "").strip()
+            after = rest[match.end():]
+            # 标题括号的特征：内容带斜杠三名，或剥掉它后面只剩集数/规格括号
+            next_bracket = re.match(r"^\s*(?:\[([^\[\]]*)\]|【([^【】]*)】)", after)
+            next_content = ""
+            if next_bracket:
+                next_content = (next_bracket.group(1) if next_bracket.group(1) is not None
+                                else next_bracket.group(2) or "").strip()
+            after_only_tags = bool(next_content and (_is_spec_token(next_content)
+                                   or re.fullmatch(r"\d{1,4}(?:v\d+)?(?:\s*[-~～]\s*\d{1,4})?", next_content)))
+            is_title_bracket = bool(after[:1] in "[【" and (" / " in content or after_only_tags)
+                                    and not _GROUP_HINT_RE.search(content) and not _is_spec_token(content)
+                                    and not re.fullmatch(r"\d{1,4}(?:v\d+)?", content))
+            if is_title_bracket:
+                title_part = content
+                rest = after
+                break
+            if _GROUP_HINT_RE.search(content) or not re.search(r"[^\x00-\x7f]", content) \
+                    or after[:1] in "[【" or " / " in after or _FANSUB_EP_DASH_RE.search(after):
+                rest = after
+                continue
+            break
+        if not title_part:
+            # 标题段到第一个规格括号、集号横线或规格括号组为止
+            cut = len(rest)
+            for pattern in (r"\s*\[", r"\s*【", r"\s+[-–—]\s*\d{1,4}(?:v\d+)?(?:\s*[-~～]\s*\d{1,4})?(?=\s*(?:\[|\(|【|$))",
+                            r"\s*\((?:web|bd|blu|1080|720|2160|4k)",
+                            r"\s+(?i:S\d{1,2}E\d{1,4}|EP?\d{3,4}(?!\d)|\d{3,4}p\b|(?:19|20)\d{2}\b)",
+                            r"\s*[（(](?:19|20)\d{2}[)）]"):
+                found = re.search(pattern, rest, re.I)
+                if found:
+                    cut = min(cut, found.start())
+            title_part = rest[:cut]
+            if " " not in title_part and "." in title_part:
+                # 点分文件名：丁丁历险记.The.Adventures.of.Tintin.S01.FRENCH.1080p...
+                tokens = []
+                for token in title_part.split("."):
+                    if (re.fullmatch(r"(?i)S\d{1,2}(?:E\d{1,4})?|EP?\d{1,4}|\d{3,4}p|(?:19|20)\d{2}", token)
+                            or _is_spec_token(token)):
+                        break
+                    tokens.append(token)
+                title_part = " ".join(tokens)
+    if not episodes:
+        dash = _FANSUB_EP_DASH_RE.search(body)
+        if dash:
+            start, end = int(dash.group(1)), int(dash.group(2) or dash.group(1))
+            if start <= end <= start + 999:
+                episodes.update(range(start, end + 1))
+    candidates: list[str] = []
+    for segment in re.split(r"\s*/\s*|\s*\|\s*", title_part):
+        candidates += _candidate_variants(segment)
+        # 「English - 中文名 (Pinyin)」横线并列：各段也作候选，中文段优先排前
+        dash_parts = [part for part in re.split(r"\s+[-–—]\s+", segment) if part.strip()]
+        if len(dash_parts) > 1:
+            extra: list[str] = []
+            for part in dash_parts:
+                extra += _candidate_variants(re.sub(r"\s*[（(][^()（）]*[)）]\s*$", "", part))
+            candidates = [c for c in extra if re.search(r"[\u4e00-\u9fff]", c)] + candidates + extra
+    candidates = list(dict.fromkeys(candidates))[:6]
+    if not candidates:
+        return None
+    year_match = re.search(r"[\[(（]((?:19|20)\d{2})[\])）]", body)
+    return {
+        "title": candidates[0],
+        "title_candidates": candidates,
+        "episodes": sorted(episodes),
+        "season": season_of(body),
+        "year": int(year_match.group(1)) if year_match else None,
+        "anime_hint": anime_hint,
+    }
+
+
+def regex_fields(text: str, rules: dict | None = None, source: str | None = None) -> dict:
     """按规则从正文取片名、年份、季、集、分辨率、大小；from_rules 是来源规则匹配到的字段。
 
     来源自己的识别规则（rules，见 core/parse_rules.py）优先，没写或没匹配到的字段沿用通用规则。
+    source 是来源标识：动漫来源（mikan/nyaa_anime/dmhy）默认 media_type=anime。
     """
     metadata = link_text.metadata_text(text)
     line = _title_line(metadata)
@@ -334,16 +531,34 @@ def regex_fields(text: str, rules: dict | None = None) -> dict:
     size = _SIZE_RE.search(metadata)
     fields = {
         "title": _title(line),
+        "title_candidates": [],
         "year": int(next(group for group in year.groups() if group)) if year else None,
         "season": season_of(metadata),
         "episodes": _generic_episodes(metadata),
         "resolution": resolution_name(metadata),
         "size": f"{size.group(1)} {(size.group(2) or size.group(3)).upper()}B" if size else None,
     }
+    fansub = fansub_fields(line, source=source)
+    if fansub:
+        fields["title"] = fansub["title"]
+        fields["title_candidates"] = fansub["title_candidates"]
+        if fansub["episodes"]:
+            fields["episodes"] = sorted(set(fields["episodes"]) | set(fansub["episodes"]))
+        if fields["season"] is None:
+            fields["season"] = fansub["season"]
+        if fields["year"] is None:
+            fields["year"] = fansub["year"]
     custom = extract(rules, text)
     fields.update(custom)
+    if "title" in custom:
+        fields["title_candidates"] = [custom["title"]]
+    elif not fields["title_candidates"] and fields["title"]:
+        fields["title_candidates"] = [fields["title"]]
     # 看不出是剧集时不猜电影：留空，由 TMDB（剧集与电影都搜）和读取分享补上
-    fields["media_type"] = "tv" if fields["season"] or fields["episodes"] or _SERIES_RE.search(metadata) else None
+    if source in ANIME_SOURCES or (fansub and fansub["anime_hint"]):
+        fields["media_type"] = "anime"
+    else:
+        fields["media_type"] = "tv" if fields["season"] or fields["episodes"] or _SERIES_RE.search(metadata) else None
     fields["from_rules"] = list(custom)
     return fields
 

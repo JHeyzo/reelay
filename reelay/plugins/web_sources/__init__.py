@@ -967,6 +967,7 @@ class WebSourcesPlugin:
                 "web_source_item_ids": [it.entry_id for it in resolved_items],
                 "structured_media": {
                     "title": title,
+                    "title_candidates": [title, *(part.strip() for part in (first.aliases or "").split("/") if part.strip())],
                     "media_type": media_type,
                     "year": year,
                     "season": None if media_type == "movie" else eff_season,

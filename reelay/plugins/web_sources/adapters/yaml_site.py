@@ -386,7 +386,7 @@ class YamlSiteAdapter(SiteAdapter):
 
         raw_types = spec.get("default_media_types") or ["movie", "tv"]
         if isinstance(raw_types, list):
-            self.default_media_types = [t for t in raw_types if t in ("movie", "tv")] or ["movie", "tv"]
+            self.default_media_types = [t for t in raw_types if t in ("movie", "tv", "anime")] or ["movie", "tv"]
         else:
             self.default_media_types = ["movie", "tv"]
 
@@ -619,7 +619,7 @@ class YamlSiteAdapter(SiteAdapter):
         out: list[dict[str, Any]] = []
         for entry in entries[:40]:
             self._search_entries[entry.entry_id] = entry
-            parsed = parse_rules.regex_fields(entry.raw_title)
+            parsed = parse_rules.regex_fields(entry.raw_title, source=self.site_id)
             season = parsed.get("season") if isinstance(parsed.get("season"), int) else None
             episodes = [int(ep) for ep in (parsed.get("episodes") or []) if isinstance(ep, int)]
             res_hint = resolution_name(entry.raw_title) or (
@@ -629,7 +629,7 @@ class YamlSiteAdapter(SiteAdapter):
             m_yr = _YEAR_FALLBACK_RE.search(entry.raw_title)
             if m_yr:
                 year = int(m_yr.group(1))
-            media_type = "tv" if (season is not None or episodes) else (
+            media_type = ("anime" if self.site_id in parse_rules.ANIME_SOURCES else "tv") if (season is not None or episodes) else (
                 self.default_media_types[0] if len(self.default_media_types) == 1 else "movie"
             )
             subtitle = " · ".join(p for p in (res_hint, entry.size_text, entry.published_at) if p)
@@ -1120,7 +1120,7 @@ class YamlSiteAdapter(SiteAdapter):
                 m_sz = _SIZE_FALLBACK_RE.search(name)
                 if m_sz:
                     size_text = m_sz.group(1)
-            parsed = parse_rules.regex_fields(f"{title}\n{name}")
+            parsed = parse_rules.regex_fields(f"{title}\n{name}", source=self.site_id)
             if year is None and parsed.get("year"):
                 year = int(parsed["year"])
             norm_res = resolution_name(name) or (str(parsed.get("resolution")) if parsed.get("resolution") else "其他")
@@ -1164,7 +1164,7 @@ class YamlSiteAdapter(SiteAdapter):
             {it["resolution"] for it in ui_items if it["resolution"]},
             key=lambda r: (-res_rank.get(r, 0), r),
         )
-        media_type = "tv" if (seasons or any(it["episodes"] for it in ui_items)) else (
+        media_type = ("anime" if self.site_id in parse_rules.ANIME_SOURCES else "tv") if (seasons or any(it["episodes"] for it in ui_items)) else (
             self.default_media_types[0] if len(self.default_media_types) == 1 else "movie"
         )
         resource = {
@@ -1232,7 +1232,7 @@ class YamlSiteAdapter(SiteAdapter):
             item_id = hashlib.sha1(f"{self.site_id}:{entry.entry_id}:{url}".encode("utf-8", errors="ignore")).hexdigest()[:12]
             link_name = self._name_from_link(kind, url)
             rel_title = link_name or (base_resolved.release_title if idx == 0 else f"{base_resolved.release_title} #{idx + 1}")
-            parsed = parse_rules.regex_fields(f"{base_resolved.show_title}\n{rel_title}")
+            parsed = parse_rules.regex_fields(f"{base_resolved.show_title}\n{rel_title}", source=self.site_id)
             ep_list = [int(ep) for ep in (parsed.get("episodes") or []) if isinstance(ep, int)]
             ep_season = parsed.get("season") if isinstance(parsed.get("season"), int) else base_resolved.season
             if not ep_list and len(links) == 1:
@@ -1243,7 +1243,7 @@ class YamlSiteAdapter(SiteAdapter):
                 m_sz = _SIZE_FALLBACK_RE.search(rel_title)
                 if m_sz:
                     size_text = m_sz.group(1)
-            item_media_type = "tv" if (ep_season is not None or ep_list) else (base_resolved.media_type or "movie")
+            item_media_type = (base_resolved.media_type if base_resolved.media_type == "anime" else "tv") if (ep_season is not None or ep_list) else (base_resolved.media_type or "movie")
 
             resolved = ResolvedItem(
                 site=self.site_id,
@@ -1284,7 +1284,7 @@ class YamlSiteAdapter(SiteAdapter):
             {it["resolution"] for it in ui_items if it["resolution"]},
             key=lambda r: (-res_rank.get(r, 0), r),
         )
-        work_media_type = "tv" if seasons or any(it["episodes"] for it in ui_items) else (base_resolved.media_type or "movie")
+        work_media_type = (base_resolved.media_type if base_resolved.media_type == "anime" else "tv") if seasons or any(it["episodes"] for it in ui_items) else (base_resolved.media_type or "movie")
         resource = {
             "source": self.site_id,
             "id": entry.entry_id,
@@ -1384,9 +1384,22 @@ class YamlSiteAdapter(SiteAdapter):
             if m_yr:
                 year = int(m_yr.group(1))
 
-        parsed = parse_rules.regex_fields(f"{show_title}\n{release_title}")
+        parsed = parse_rules.regex_fields(f"{show_title}\n{release_title}", source=self.site_id)
         season = parsed.get("season") if isinstance(parsed.get("season"), int) else None
         episodes = [int(ep) for ep in (parsed.get("episodes") or []) if isinstance(ep, int)]
+        # 字幕组发布名清洗：show_title 换成干净片名，其余候选名进 aliases 供 TMDB 多候选查询
+        aliases = ""
+        fansub = parse_rules.fansub_fields(release_title, source=self.site_id) \
+            or parse_rules.fansub_fields(show_title, source=self.site_id)
+        if fansub:
+            show_title = fansub["title"]
+            aliases = " / ".join(fansub["title_candidates"][1:])
+            if not episodes:
+                episodes = fansub["episodes"]
+            if season is None:
+                season = fansub["season"]
+            if year is None:
+                year = fansub["year"]
         resolution = resolution_name(release_title) or (
             str(parsed.get("resolution")) if parsed.get("resolution") else None
         )
@@ -1395,7 +1408,9 @@ class YamlSiteAdapter(SiteAdapter):
         title_probe = f"{release_title} {show_title}"
         probe = f"{title_probe} {_strip_html(detail_text)[:600]}"
         raw_head = (detail_text or "")[:4000]
-        if season is not None or episodes:
+        if self.site_id in parse_rules.ANIME_SOURCES or "anime" in self.default_media_types:
+            media_type = "anime"
+        elif season is not None or episodes:
             media_type = "tv"
         else:
             title_tv = bool(self.tv_hint_re and self.tv_hint_re.search(title_probe))
@@ -1428,6 +1443,7 @@ class YamlSiteAdapter(SiteAdapter):
             detail_url=entry.detail_url,
             release_title=release_title,
             show_title=show_title,
+            aliases=aliases,
             media_type=media_type,
             year=year,
             season=season,

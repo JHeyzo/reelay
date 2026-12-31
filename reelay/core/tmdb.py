@@ -121,6 +121,11 @@ def title_similarity(query: str, candidate: dict) -> float:
         # 一方完整包含另一方（如带副标题）给较高分，但不视为完全一致。
         if wanted in other or other in wanted:
             ratio = max(ratio, 0.85 * min(len(wanted), len(other)) / max(len(wanted), len(other)) + 0.15)
+            # 只差一个字且多出的不是篇/季/章等后缀字时多半是另一部作品（海贼王 vs 海贼王女），压到不可接受
+            longer, shorter = (other, wanted) if len(other) > len(wanted) else (wanted, other)
+            if len(longer) - len(shorter) == 1 and longer.startswith(shorter) \
+                    and longer[-1] not in "篇季章期部集话話":
+                ratio = min(ratio, 0.59)
         best = max(best, ratio)
     return best
 

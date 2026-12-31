@@ -112,7 +112,7 @@ def _regex_parse(ctx: PipelineContext) -> ParsedResource:
     is_ad = any(kw in text for kw in AD_KEYWORDS) and not has_any_link
     is_media = has_any_link
     source_text = _link_fallback_text(text, ed2k, magnet) if is_media else text
-    fields = regex_fields(source_text, (ctx.source_rule or {}).get("parse_rules"))
+    fields = regex_fields(source_text, (ctx.source_rule or {}).get("parse_rules"), source=ctx.raw.source)
     if not is_media:  # 不是资源时只留集数、清晰度这些不影响判断的字段
         fields.update(title=None, year=None, season=None, from_rules=[])
     reason = "regex 规则解析"
@@ -137,7 +137,7 @@ def _regex_parse(ctx: PipelineContext) -> ParsedResource:
         magnet=magnet,
         links=links,
         reason=reason,
-        raw_fields={"share_url": share_url},
+        raw_fields={"share_url": share_url, "title_candidates": fields.get("title_candidates") or []},
     )
 
 
@@ -176,10 +176,25 @@ def _structured_parse(ctx: PipelineContext) -> ParsedResource | None:
         return None
     resource.is_media = True
     resource.is_ad = False
+    # 结构化标题也可能是字幕组原始发布名（动漫源 show_title 未清洗时）：切干净并保留多候选
+    fansub = parse_rules.fansub_fields(title, source=ctx.raw.source)
+    candidates = [str(c).strip() for c in (structured.get("title_candidates") or [])
+                  if isinstance(c, str) and c.strip()]
+    if fansub:
+        title = fansub["title"]
+        candidates = list(dict.fromkeys([*candidates, *fansub["title_candidates"]]))
+        if not resource.episodes and fansub["episodes"]:
+            resource.episodes = fansub["episodes"]
+        if resource.season is None:
+            resource.season = fansub["season"]
     resource.title = title
+    if candidates:
+        resource.raw_fields["title_candidates"] = candidates[:6]
     media_type = structured.get("media_type")
     if media_type in ("movie", "tv", "anime"):
         resource.media_type = media_type
+    if ctx.raw.source in parse_rules.ANIME_SOURCES and resource.media_type in (None, "tv"):
+        resource.media_type = "anime"
     year = structured.get("year")
     if isinstance(year, int) and 1900 <= year <= 2100:
         resource.year = year
@@ -252,15 +267,18 @@ _SYSTEM_PROMPT = (
 _EXAMPLES_PROMPT = "前面的对话是同一来源经人工修正过的识别结果，请参照其中的片名写法、季集与类型判断。"
 _HINT_PROMPT = ("消息里的 rule_hint 是按这个来源的识别规则（正则）提取的参考结果，可能不准或不全，"
                 "与正文矛盾时以正文为准。")
-_HINT_FIELDS = ("title", "year", "season", "episodes", "media_type", "resolution", "size")
+_HINT_FIELDS = ("title", "title_candidates", "year", "season", "episodes", "media_type", "resolution", "size")
 
 
 def rule_hint(ctx: PipelineContext) -> dict:
     """规则识别的结果（去掉空字段），作为 AI 识别的参考。"""
     _, _, _, ed2k, magnet, _ = _extract_links(ctx)
     source_text = _link_fallback_text(ctx.raw.text or "", ed2k, magnet)
-    fields = regex_fields(source_text, (ctx.source_rule or {}).get("parse_rules"))
-    return {key: fields[key] for key in _HINT_FIELDS if fields[key] not in (None, "", [])}
+    fields = regex_fields(source_text, (ctx.source_rule or {}).get("parse_rules"), source=ctx.raw.source)
+    hint = {key: fields[key] for key in _HINT_FIELDS if fields[key] not in (None, "", [])}
+    if len(hint.get("title_candidates") or []) <= 1:
+        hint.pop("title_candidates", None)
+    return hint
 
 
 def correction_examples(ctx: PipelineContext) -> list[dict]:
