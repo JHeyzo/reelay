@@ -335,7 +335,7 @@ _GROUP_HINT_RE = re.compile(
 _SPEC_RE = re.compile(
     r"(?i)^(?:\d{3,4}[pi]|4k|8k|uhd|fhd|hd|web[ ._-]?(?:dl|rip)?|bd(?:rip)?|blu[ ._-]?ray|remux|hdtv|"
     r"hevc|avc|av1|x26[45]|h\.?26[45]|10[ ._-]?bit|8[ ._-]?bit|aac(?:\d(?:\.\d)?)?|flac|opus|mp4|mkv|dcprip|"
-    r"baha|cr|nf|cht|chs|gb|jp|big5|简[繁体日双语]*|繁[体日双语]*|内[嵌封]|双语|字幕|官字|多国.*|招募.*|"
+    r"baha|cr|nf|cht|chs|gb|jp|big5|简[繁体日双语]*|繁[体體日双语]*|簡[體繁]*|内[嵌封]|双语|字幕|官字|多国.*|招募.*|"
     r"end|fin|complete|v\d+|(?:19|20)\d{2}(?:年\d{1,2}月番)?|\d{1,2}月番|国漫|日漫|合集|搬运|"
     r"[\d.]+ ?[kmgt]i?b|ddp\d(?:\.\d)?|atmos|hdr10\+?|dv|dolby.*)$")
 _FANSUB_EP_BRACKET_RE = re.compile(r"\[(\d{1,4})(?:v\d+)?(?:\s*[-~～]\s*(\d{1,4}))?\]")
@@ -375,6 +375,12 @@ def _candidate_variants(value: str) -> list[str]:
     if not cleaned or _is_spec_token(cleaned) or re.fullmatch(r"(?:19|20)\d{2}", cleaned):
         return []
     out = [cleaned]
+    no_paren = re.sub(r"\s*[（(][^()（）]*[)）]?\s*$", "", cleaned).strip()
+    if no_paren and no_paren != cleaned:
+        out.append(_SEASON_TAIL_RE.sub("", no_paren).strip())
+    first_seg = cleaned.split(" ")[0]
+    if len(first_seg) >= 4 and re.search(r"[\u4e00-\u9fff]", first_seg) and first_seg != cleaned:
+        out.append(first_seg)
     arc = _ARC_TAIL_RE.sub("", cleaned).strip()
     if arc and arc != cleaned and len(arc) >= 2:
         out.append(arc)
