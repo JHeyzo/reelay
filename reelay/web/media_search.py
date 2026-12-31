@@ -12,6 +12,9 @@ class MediaSubmitPayload(BaseModel):
     save_dir_alias: str | None = None
     season: int | None = None
     replace_task_id: str | None = None
+    # 多集包勾选只要的集数（搜片页展开集号 chips 时传）；不传 = 整包
+    wanted_episodes: list[int] | None = None
+    wanted_pairs: list[list[int]] | None = None
 
 
 class SourceImportUrlPayload(BaseModel):
@@ -48,6 +51,8 @@ def router(service) -> APIRouter:
             save_dir_alias=payload.save_dir_alias,
             season=payload.season,
             replace_task_id=payload.replace_task_id,
+            wanted_episodes=payload.wanted_episodes,
+            wanted_pairs=payload.wanted_pairs,
         )
 
     @api.post("/api/search/probe")

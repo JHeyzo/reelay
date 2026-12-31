@@ -36,12 +36,20 @@ HTTP_UNAUTHORIZED = 401
 QR_TTL = 240
 # 风控：HTTP 状态码 429（请求过多）、405（被 115 的防火墙拦下）
 RISK_STATUSES = {429, 405}
-# 回应里的风控错误码：同样含义的 429 / 405，以及 911「请验证账号」（访问异常，115 要求人工验证）
-RISK_ERRNOS = RISK_STATUSES | {911}
+# 回应里的风控错误码：同样含义的 429 / 405，911「请验证账号」（访问异常，115 要求人工验证），
+# 以及 190044（大包批量转存实测触发的 115 风控码，说明常不带「频繁/风控」字样，只能按码认）
+RISK_ERRNOS = RISK_STATUSES | {911, 190044}
+# 未知错误码熔断：不在任何已知分类里的 errno 短时连续出现这么多次，判定为疑似风控并进冷却
+# （计数在 rate._TrafficMixin._observe，分类判断见 unknown_errno）
+UNKNOWN_ERRNO_FUSE_COUNT = 5
+UNKNOWN_ERRNO_FUSE_WINDOW_SEC = 600
 # 990009 是 115 的「请稍后再试」，既用于操作过于频繁，也用于上一个操作还没执行完，只按说明判断
 RISK_MARKERS = ("访问上限", "操作频繁", "操作太频繁", "过于频繁", "风控")
 # 115 还在执行上一个操作（如同一时间只处理一个删除）：这次请求被推迟、没有执行，稍后再发即可，不是风控
 BUSY_MARKERS = ("尚未执行完成",)
+# 分享本身不可用（访问码错误、已取消/过期/删除等）的说明语：普通业务拒绝，未知码熔断不计数
+# （与 selection.SHARE_GONE 同口径，那边判分享失效、这边判熔断豁免）
+SHARE_GONE_MARKERS = ("访问码", "提取码", "取消", "不存在", "过期", "失效", "删除", "违规", "禁止")
 BUSY_RETRY_SEC = 30
 # 要操作的文件或目录（含父目录、目标目录）已不存在（p115client.check_response 判为 ENOENT 的码与说明）
 MISSING_ERRNOS = {10014, 20009, 20013, 20018, 31003, 50015, 70005, 70008, 90008, 231011, 430004, 800001}
@@ -231,6 +239,33 @@ def risk_reason(value: Any) -> str:
     if any(code in RISK_ERRNOS for code in codes) or any(mark in unquoted for mark in RISK_MARKERS):
         return f"code={codes[0] if codes else None}; {message}"[:200]
     return ""
+
+
+def unknown_errno(value: Any) -> tuple[int, str] | None:
+    """回应或请求异常是「未知错误码的业务拒绝」时返回 (errno, 说明)，否则为 None——未知码熔断的分类入口。
+
+    已知分类一律不算未知：风控码（risk_reason 已即时冷却）、鉴权失效、文件/目录不存在、换令牌太频繁，
+    以及说明能认出的分享失效（SHARE_GONE）、上一个操作未执行完（BUSY_MARKERS）、鉴权/风控说明。
+    这类普通业务错误重复出现再多也不熔断；只有认不出的 errno 短时连发才疑似新风控码。
+    成功回应、无错误码的异常（如网络超时）不算。
+    """
+    if isinstance(value, BaseException):
+        return next(filter(None, (unknown_errno(arg) for arg in value.args if isinstance(arg, Mapping))), None)
+    if not isinstance(value, Mapping) or not failed(value):
+        return None
+    codes = response_codes(value)
+    if not codes:
+        return None
+    code = codes[0]
+    if code in RISK_ERRNOS or code in OPEN_AUTH_CODES or code in MISSING_ERRNOS \
+            or code == OPEN_REFRESH_THROTTLED:
+        return None
+    message = response_message(value)
+    unquoted = _QUOTED.sub("", message)
+    if any(mark in unquoted for mark in (*SHARE_GONE_MARKERS, *BUSY_MARKERS, *AUTH_MARKERS, *RISK_MARKERS,
+                                          *MISSING_MARKERS)):
+        return None
+    return code, message
 
 
 def risk_cooldown_sec() -> int:

@@ -100,7 +100,15 @@ export const mediaSearchApi = {
     source: ConcreteMediaSource,
     id: string,
     itemIds: string[],
-    options?: { saveDirAlias?: string; season?: number | null; replaceTaskId?: string },
+    options?: {
+      saveDirAlias?: string;
+      season?: number | null;
+      replaceTaskId?: string;
+      /** 多集包展开选集时只要的集号；不传/空 = 整包转存。 */
+      wantedEpisodes?: number[];
+      /** 只要的 (季, 集) 对（可跨季），后端优先于 wantedEpisodes 并持久化到 selection_hints。 */
+      wantedPairs?: Array<[number, number]>;
+    },
   ) =>
     post<ITaskDetail>('search/submit', {
       source,
@@ -109,6 +117,8 @@ export const mediaSearchApi = {
       save_dir_alias: options?.saveDirAlias || null,
       season: options?.season ?? null,
       replace_task_id: options?.replaceTaskId || null,
+      wanted_episodes: options?.wantedEpisodes?.length ? options.wantedEpisodes : null,
+      wanted_pairs: options?.wantedPairs?.length ? options.wantedPairs : null,
     }, 60_000),
 };
 

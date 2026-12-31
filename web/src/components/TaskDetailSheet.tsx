@@ -25,6 +25,7 @@ import { confirmDialog } from '@/lib/confirm';
 import { CONFLICT_DONE, confirmAbandon, type ConflictChoice } from '@/lib/conflict';
 import { episodeLabel, friendlySourceName, fullTime, mediaTypeLabel, rawSourceTitle, relativeTime } from '@/lib/format';
 import { CONFIDENCE_CAP_LABELS, MEDIA_TYPE_LABELS } from '@/lib/status';
+import { resolveSplitChild } from '@/lib/splitChild';
 import { openSubmitDialog } from '@/lib/submitDialog';
 import { announceIgnoredWork, announceSubscription, confirmIgnoreWork } from '@/lib/subscriptions';
 import {
@@ -97,7 +98,14 @@ interface TaskDetailSheetProps {
 interface TaskMeta {
   confidence?: { score?: number; caps?: string[] };
   organize?: { plan?: Array<{ target_dir: string; target_name: string }>; error?: string; pending_conflict?: IOrganizeConflict };
-  storage?: { partial?: ITransferPartial };
+  storage?: {
+    partial?: ITransferPartial;
+    landed?: unknown[];
+    /** 拆包子任务/单选文件身份（存量任务兜底，字段类型防御式读取见 resolveSplitChild）。 */
+    split_file_id?: unknown;
+    split_file?: unknown;
+    selection_hints?: unknown;
+  };
   task?: { approval_round?: number };
   external_library?: {
     movie_in_library?: boolean;
@@ -317,12 +325,14 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
 
   const isShareCollection = Boolean(
     parsed?.share_code
-    && !(Array.isArray((meta.storage as { landed?: unknown[] } | undefined)?.landed)
-      && ((meta.storage as { landed?: unknown[] }).landed?.length ?? 0) > 0),
+    && !(Array.isArray(meta.storage?.landed) && (meta.storage.landed?.length ?? 0) > 0),
   );
+  // 拆包子任务守卫：已选定单文件（split_context / meta.storage.split_file_id /
+  // selection_hints.movie_file）时不再渲染父包拆分/多候选块，改为已选文件提示 + 重试。
+  const splitChild = detail ? resolveSplitChild(detail.split_context, meta.storage) : null;
   // 多正片候选列表：支持待人工暂存任务与转存前校验拦截的 115 分享多候选任务（含历史 failed 任务兜底解析）
   const manualCandidates: Array<{ name: string; size?: number | null }> = (() => {
-    if (!detail) return [];
+    if (!detail || splitChild) return [];
     const eligibleState = detail.state === 'need_manual' || (detail.state === 'failed' && isShareCollection);
     if (!eligibleState) return [];
     if (detail.manual_candidates?.length) return detail.manual_candidates;
@@ -784,8 +794,33 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
             </div>
           ) : null}
 
+          {/* 拆包子任务：已选定单文件，不再拆包；失败时直接重试该文件 */}
+          {splitChild ? (
+            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-primary/40 bg-primary/8 px-3.5 py-3">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="text-[13px] font-semibold text-foreground">
+                  拆包子任务 · 已选文件
+                  {splitChild.fileName ? (
+                    <span className="ml-1 break-all font-mono text-xs font-medium">{splitChild.fileName}</span>
+                  ) : splitChild.fileId ? (
+                    <span className="ml-1 font-mono text-xs font-medium">ID {splitChild.fileId}</span>
+                  ) : null}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  该任务只转存上面这一个文件，不再按整包拆分；失败后点重试会继续处理这个文件。
+                </p>
+              </div>
+              {can('retry') ? (
+                <Button type="button" size="sm" disabled={busy} onClick={() => void run('retry')} className="shrink-0">
+                  {busy ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+                  重试
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+
           {/* 多个正片候选：电影支持合集拆分或单选，剧集/动漫支持勾选多集正片原地入库 */}
-          {manualCandidates.length > 0 ? (
+          {!splitChild && manualCandidates.length > 0 ? (
             isMovie ? (
               <div className="rounded-xl border border-primary/40 bg-primary/8 p-3.5 space-y-3">
                 <div className="space-y-0.5">
@@ -1090,7 +1125,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
       )}
     </Sheet>
     <CollectionSplitSheet
-      open={splitOpen && Boolean(detail)}
+      open={splitOpen && Boolean(detail) && !splitChild}
       taskId={detail?.task_id ?? null}
       parentTitle={parsed?.title ?? undefined}
       isShare={isShareCollection}

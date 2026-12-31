@@ -69,6 +69,34 @@ def _pick_same_stem_container(videos: list[dict]) -> dict | None:
     )
 
 
+def _wanted_hint_pairs(hints: dict) -> set[tuple[int, int]] | None:
+    """hints.wanted_pairs（[[季, 集], ...]）→ {(季, 集)}；没给时为 None，给了但解析不出任何一对时转人工，
+    不能静默退化成整包全选。"""
+    raw = hints.get('wanted_pairs')
+    if raw is None:
+        return None
+    pairs: set[tuple[int, int]] = set()
+    if isinstance(raw, (list, tuple)):
+        for entry in raw:
+            if isinstance(entry, (list, tuple)) and len(entry) == 2 \
+                    and all(type(v) is int and v > 0 for v in entry):
+                pairs.add((entry[0], entry[1]))
+    if not pairs:
+        raise NeedsManual('指定的 wanted_pairs 无效，需人工确认要补的集数')
+    return pairs
+
+
+def _wanted_hint_episodes(hints: dict) -> list[int] | None:
+    """hints.wanted_episodes（[集, ...]，季号另行确定）；没给时为 None，给了但无效时转人工。"""
+    raw = hints.get('wanted_episodes')
+    if raw is None:
+        return None
+    episodes = [v for v in raw if type(v) is int and v > 0] if isinstance(raw, (list, tuple)) else []
+    if not episodes:
+        raise NeedsManual('指定的 wanted_episodes 无效，需人工确认要补的集数')
+    return episodes
+
+
 def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: str = 'share',
                         hints: dict | None = None, tmdb_ns: dict | None = None,
                         upgrade_check: dict[str, int] | None = None) -> dict:
@@ -85,7 +113,8 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
     """
     hints = hints or {}
     episodic = is_episodic(parsed, tmdb_ns)
-    raw_keep = hints.get('keep_files') if hints.get('user_selected') and isinstance(hints.get('keep_files'), list) else None
+    user_selected = bool(hints.get('user_selected'))
+    raw_keep = hints.get('keep_files') if user_selected and isinstance(hints.get('keep_files'), list) else None
     if raw_keep:
         keep_set = {str(n).strip() for n in raw_keep if str(n or '').strip()}
         videos = [x for x in video_items if x.get('name', '') in keep_set]
@@ -93,6 +122,11 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
             raise NeedsManual('所选保留文件在当前目录中不存在')
     else:
         videos = [x for x in video_items if not is_extra(x.get('name', ''))]
+        # 用户显式选定的电影文件即使文件名像花絮也直接采纳（AI 方案仍按花絮规则拒绝）
+        chosen_name = hints.get('movie_file')
+        if user_selected and chosen_name and not episodic \
+                and all(x.get('name', '') != chosen_name for x in videos):
+            videos += [x for x in video_items if x.get('name', '') == chosen_name]
         if not videos and not episodic:
             # 原盘、合集的文件名常列出附带内容（如「花絮中字」）：分享里总有正片，按文件名全像花絮时改按大小判断
             videos = [x for x in video_items if type(x.get('size')) is int and x['size'] >= MOVIE_MIN_SIZE]
@@ -103,27 +137,35 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
         if name not in names:
             raise NeedsManual(f'方案引用了分享里没有的正片文件：{name}')
     if not episodic:
-        sizes = [x.get('size') for x in videos]
-        if all(type(size) is int and size > 0 for size in sizes):
-            largest = max(sizes)
-            videos = [x for x in videos if x['size'] >= largest * MOVIE_EXTRA_RATIO]
-        if len(videos) > 1:
-            chosen = hints.get('movie_file')
-            if not chosen:
-                same_stem_best = _pick_same_stem_container(videos)
-                if same_stem_best is not None:
-                    videos = [same_stem_best]
-                else:
-                    names = '、'.join(x.get('name', '') for x in videos[:5])
-                    raise NeedsManual(f'电影分享包含 {len(videos)} 个正片候选，需人工选择：{names}')
+        chosen = hints.get('movie_file') or None
+        # 用户显式选定（movie_file / keep_files）绕过大小过滤：合集里选定的正片可能远小于
+        # 最大文件（如整蛊专家 2-3GB 对 30GB 最大文件），按比例过滤会把选定的片误杀成花絮，
+        # 甚至只剩最大文件时静默选错片。AI 方案（非 user_selected）保持原过滤与校验。
+        if not (user_selected and (chosen or raw_keep)):
+            sizes = [x.get('size') for x in videos]
+            if all(type(size) is int and size > 0 for size in sizes):
+                largest = max(sizes)
+                videos = [x for x in videos if x['size'] >= largest * MOVIE_EXTRA_RATIO]
+        if chosen:
+            # 有 chosen 时最终选中的必须就是 chosen：被大小过滤掉、或过滤后只剩别的片，
+            # 都明确转人工，绝不静默返回另一部片。
+            picked = [x for x in videos if x.get('name') == chosen]
+            if not picked:
+                raise NeedsManual(f'方案选择的「{chosen}」不是正片候选（可能已被大小过滤），需人工确认')
+            if not user_selected:
+                problem = _movie_choice_problem(videos, chosen, parsed)
+                if problem:
+                    raise NeedsManual(problem)
+            videos = picked
+        elif raw_keep:
+            pass  # 用户显式保留的文件原样保留（含小文件），不再按候选数转人工
+        elif len(videos) > 1:
+            same_stem_best = _pick_same_stem_container(videos)
+            if same_stem_best is not None:
+                videos = [same_stem_best]
             else:
-                if not hints.get('user_selected'):
-                    problem = _movie_choice_problem(videos, chosen, parsed)
-                    if problem:
-                        raise NeedsManual(problem)
-                videos = [x for x in videos if x.get('name') == chosen]
-                if not videos:
-                    raise NeedsManual(f'方案选择的「{chosen}」不是正片候选')
+                names = '、'.join(x.get('name', '') for x in videos[:5])
+                raise NeedsManual(f'电影分享包含 {len(videos)} 个正片候选，需人工选择：{names}')
         return {'files': videos, 'episodes': [], 'season': None, 'pairs': []}
 
     detected: list[tuple[dict, list[tuple[int | None, int]], bool]] = []
@@ -150,12 +192,24 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
         raise NeedsManual(f'无法从文件名识别集号：{"、".join(unknown[:5])}')
     marked = {s for _, ps, _ in detected for s, _ in ps if s is not None}
     chosen = hints.get('season') if hints.get('season') in marked else None
+    # 补集指定集数：wanted_pairs 优先，wanted_episodes 配 parsed.season / 分享唯一季（见下方解析）
+    wanted_hint = _wanted_hint_pairs(hints)
+    wanted_episodes = None if wanted_hint is not None else _wanted_hint_episodes(hints)
+    wanted_seasons = {s for s, _ in wanted_hint} if wanted_hint else set()
+    # wanted_pairs 跨季、或与消息季号不一致时按多季分组，否则仍走单季（wanted 唯一季也可定季）
+    cross_season_wanted = bool(wanted_hint) and (
+        len(wanted_seasons) > 1
+        or (parsed.season is not None and wanted_seasons != {parsed.season}))
     groups: dict[tuple[int, int], list[dict]] = {}
     multi_items: list[tuple[dict, list[tuple[int, int]]]] = []
-    if parsed.season is not None or len(marked) <= 1 or chosen is not None:
-        # 单季：消息指定的季、分享里唯一的季，或 AI 按消息选出的那一季；文件名不带季号的视为该季
+    if not cross_season_wanted and (parsed.season is not None or len(marked) <= 1 or chosen is not None
+                                    or len(wanted_seasons) == 1):
+        # 单季：消息指定的季、分享里唯一的季、AI 按消息选出的那一季，或 wanted 指定的唯一季；
+        # 文件名不带季号的视为该季
         season = parsed.season if parsed.season is not None else (
-            chosen if chosen is not None else (marked.pop() if marked else 1))
+            chosen if chosen is not None else (
+                next(iter(wanted_seasons)) if len(wanted_seasons) == 1
+                else (next(iter(marked)) if marked else 1)))
         for item, ps, is_multi in detected:
             matched_ps = [(season, ep) for s, ep in ps if s in (None, season)]
             if not matched_ps:
@@ -166,14 +220,17 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
                 groups.setdefault(matched_ps[0], []).append(item)
     else:
         # 跨多季的合集：按文件名中的季号逐季转存；不带季号的文件无法判断属于哪一季
+        # （wanted_pairs / 消息已给出唯一季时，不带季号的按该季算）
+        bare_season = parsed.season if parsed.season is not None else (
+            next(iter(wanted_seasons)) if len(wanted_seasons) == 1 else None)
         bare = [item.get('name', '') for item, ps, _ in detected if any(s is None for s, _ in ps)]
-        if bare:
+        if bare and bare_season is None:
             raise NeedsManual(f'分享包含多季 {sorted(marked)}，但有文件名不带季号：{"、".join(bare[:5])}')
-        if scope == 'message' and parsed.episodes:
+        if scope == 'message' and parsed.episodes and not wanted_hint:
             raise NeedsManual(f'分享包含多季 {sorted(marked)}，消息只写了集数，需先指定季号')
         season = None
         for item, ps, is_multi in detected:
-            resolved_ps = [(int(s), ep) for s, ep in ps if s is not None]
+            resolved_ps = [(int(s) if s is not None else bare_season, ep) for s, ep in ps]
             if is_multi:
                 multi_items.append((item, resolved_ps))
             else:
@@ -181,19 +238,43 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
     all_pairs = set(groups) | {pair for _, ps in multi_items for pair in ps}
     if not all_pairs:
         raise NeedsManual(f'分享内没有第 {season} 季的视频')
+    if wanted_episodes is not None:
+        # wanted_episodes 的季号：消息指定的季、单季分组的季，或分享里唯一的季；定不下来转人工
+        wanted_season = parsed.season if parsed.season is not None else (
+            season if season is not None else (next(iter(marked)) if len(marked) == 1 else None))
+        if wanted_season is None:
+            raise NeedsManual(f'分享包含多季 {sorted(marked)}，wanted_episodes 未指定季号，需人工确认')
+        wanted_hint = {(wanted_season, ep) for ep in wanted_episodes}
+    if wanted_hint:
+        missing_wanted = sorted(wanted_hint - all_pairs)
+        if missing_wanted:
+            raise NeedsManual('分享内未找到要补的集数：'
+                              + '、'.join(f'第 {s} 季第 {ep} 集' for s, ep in missing_wanted))
     target_pairs: set[tuple[int, int]] | None = None
     if scope == 'message' and parsed.episodes:
-        target_pairs = {(season, ep) for ep in parsed.episodes}
+        if season is not None:
+            target_pairs = {(season, ep) for ep in parsed.episodes}
+        else:  # 跨季时消息集数按 wanted 涉及的季展开，与 wanted 取交集
+            target_pairs = {(s, ep) for s in wanted_seasons for ep in parsed.episodes}
         missing = set(parsed.episodes) - {ep for _, ep in all_pairs}
         if missing:
             raise NeedsManual(f'分享内未找到消息声明的集数 {sorted(missing)}')
-        groups = {pair: items for pair, items in groups.items() if pair in target_pairs}
-        multi_items = [(item, ps) for item, ps in multi_items if set(ps) & target_pairs]
+    # 本次选择范围：wanted 与消息范围（target_pairs）共存时取交集；只有其一时用其一
+    scope_pairs = wanted_hint
+    if target_pairs is not None:
+        scope_pairs = target_pairs if scope_pairs is None else scope_pairs & target_pairs
+        if wanted_hint and not scope_pairs:
+            raise NeedsManual('要补的集数与消息声明的集数没有交集，需人工确认')
+    if scope_pairs is not None:
+        groups = {pair: items for pair, items in groups.items() if pair in scope_pairs}
+        multi_items = [(item, ps) for item, ps in multi_items if set(ps) & scope_pairs]
     # 先剔除已入库或超出选择范围的单文件多集：仅当确实需要接收（含缺集或潜在洗版）该合并文件时才转人工
     stored_set = {(int(s), int(ep)) for s, ep in stored}
     for item, ps in multi_items:
-        relevant = [p for p in ps if target_pairs is None or p in target_pairs]
-        needed_in_item = [p for p in relevant if p not in stored_set]
+        relevant = [p for p in ps if scope_pairs is None or p in scope_pairs]
+        # user_selected 指定补集时已入库不拦截（允许洗版），单文件多集覆盖 wanted 集仍转人工
+        needed_in_item = [p for p in relevant
+                          if p not in stored_set or (user_selected and wanted_hint)]
         upgradable_in_item = [
             p for p in relevant
             if p in stored_set and upgrade_check
@@ -203,8 +284,9 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
         if needed_in_item or upgradable_in_item:
             span = pairs_text(ps, with_season=True)
             raise NeedsManual(f'分享内存在单文件多集「{item.get("name", "")}」（覆盖 {span}），需人工确认')
-    # 开启剧集洗版时，先对已入库的重叠集按实际文件清晰度检查是否可升级，再执行普通去重
-    if upgrade_check:
+    # 开启剧集洗版时，先对已入库的重叠集按实际文件清晰度检查是否可升级，再执行普通去重；
+    # 用户已显式指定补集（user_selected + wanted）即已确认洗版，不再拦下复核
+    if upgrade_check and not (user_selected and wanted_hint):
         upgrade_hits: list[tuple[int, int]] = []
         up_file_ranks: dict[str, int] = {}
         for pair in sorted(set(groups) & stored_set):
@@ -230,9 +312,13 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
                 share_pair_ranks=share_pair_ranks,
                 missing_pairs=missing_after_stored,
             )
-    wanted = sorted(set(groups) - stored_set)
+    # wanted 指定时只选 wanted 集：user_selected 时已入库不拦截（洗版），否则仍减已入库
+    if wanted_hint and user_selected:
+        wanted = sorted(set(groups))
+    else:
+        wanted = sorted(set(groups) - stored_set)
     if not wanted:
-        covered = set(groups) | {p for _, ps in multi_items for p in ps if target_pairs is None or p in target_pairs}
+        covered = set(groups) | {p for _, ps in multi_items for p in ps if scope_pairs is None or p in scope_pairs}
         raise AlreadyStored(f'分享内第 {season} 季的 {len(covered)} 集均已入库' if season is not None
                             else f'分享内 {len({s for s, _ in covered})} 季共 {len(covered)} 集均已入库')
     dropped = set(hints.get('drop', []))

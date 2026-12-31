@@ -14,7 +14,7 @@ from dataclasses import asdict
 from typing import Any
 
 
-from .. import collection_split, ignored, link_preview, messages, runtime, subscriptions, works
+from .. import collection_split, cooldown, ignored, link_preview, messages, runtime, subscriptions, works
 from ..contracts import ParsedResource, PipelineContext, RawMessage, TaskState
 from ..media import RESOLUTION_LABELS, incoming_movie_rank, incoming_pair_rank, is_episodic, is_video, planned_pairs
 from ..parse_rules import parse_115_url, parse_ed2k, parse_magnet
@@ -608,9 +608,29 @@ class TaskOpsMixin(ServiceBase):
         storage = ctx.ns("storage")
         if kept:
             storage["selection_hints"] = {"keep_files": kept, "user_selected": True}
+            storage.pop("split_file", None)
+            storage.pop("split_file_id", None)
             note = f"管理端选定保留 {len(kept)} 个视频文件，开始{'按选定文件转存' if mode == 'share' else '核验'}并整理入库"
         else:
             storage["selection_hints"] = {"movie_file": chosen, "user_selected": True}
+            # 候选里有这文件的完整记录时一并持久化 split_file，执行走快速通道不再全量列包；
+            # 没有（或改选了别的文件）就清掉旧记录，避免拿旧 file_id 转存错文件。
+            cand = next(
+                (c for c in storage.get("manual_candidates") or []
+                 if isinstance(c, dict) and str(c.get("name") or "") == chosen and c.get("id") is not None),
+                None,
+            )
+            if cand is not None and type(cand.get("size")) is int and cand["size"] > 0:
+                storage["split_file"] = {
+                    "id": str(cand["id"]),
+                    "name": chosen,
+                    "size": cand["size"],
+                    "sha1": str(cand["sha1"]) if cand.get("sha1") else None,
+                }
+                storage["split_file_id"] = str(cand["id"])
+            else:
+                storage.pop("split_file", None)
+                storage.pop("split_file_id", None)
             note = f"管理端选定正片文件「{chosen}」，开始{'按选定文件转存' if mode == 'share' else '核验'}并整理入库"
         storage.pop("manual_selection_needed", None)
         storage.pop("accept_partial", None)
@@ -623,6 +643,26 @@ class TaskOpsMixin(ServiceBase):
         ctx.state = TaskState.QUEUED
         ctx.log(note)
         self._update(ctx, expected=prev_state, reset_retries=(mode == "share"))
+
+    @staticmethod
+    def _split_child_id(parent_task_id: str, file_id: str) -> str:
+        """拆包子任务 id 由父任务+文件确定性派生（12 位 hex，与普通任务 id 同格式）：
+        双击/并发拆分/中途崩溃重试都落到同一子任务，不产生重复子任务。"""
+        return uuid.uuid5(uuid.NAMESPACE_URL, f"reelay:split:{parent_task_id}:{file_id}").hex[:12]
+
+    @staticmethod
+    def _split_file_record(file_rec: dict[str, Any]) -> dict[str, Any]:
+        """持久化进子任务 storage.split_file 的完整文件记录（执行端快速通道据此跳过全量列包）。"""
+        record: dict[str, Any] = {
+            "id": str(file_rec["id"]),
+            "name": str(file_rec.get("name") or ""),
+            "size": file_rec.get("size") if type(file_rec.get("size")) is int else None,
+            "sha1": str(file_rec["sha1"]) if file_rec.get("sha1") else None,
+        }
+        for key in ("hint_name", "vdi"):
+            if file_rec.get(key) is not None:
+                record[key] = file_rec[key]
+        return record
 
     @staticmethod
     def _natural_sort_key(name: str) -> list[Any]:
@@ -640,7 +680,43 @@ class TaskOpsMixin(ServiceBase):
                 return True
         return False
 
+    def _sync_storage_cooldown(self, ctx: PipelineContext, *, push: bool = False) -> None:
+        """拆包路径的冷却跨进程同步：入口 pull（别进程触发的冷却本进程也要暂停列目录），
+        出口 push（本进程触发的冷却写库让 Worker 知道）。同步失败只记日志，不阻断拆包本身。"""
+        try:
+            storage = self.pipeline.services.storage_for(ctx)
+            if push:
+                cooldown.push(self.services, storage)
+            else:
+                cooldown.pull(self.services, storage)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("拆包路径同步存储冷却失败（%s）：%s", "push" if push else "pull", exc)
+
     async def _staged_videos_for_split(
+        self,
+        ctx: PipelineContext,
+        *,
+        allow_fallback_candidates: bool = False,
+        source_mode: str = "staged",
+        use_cache: bool = False,
+        force_refresh: bool = False,
+        on_progress=None,
+    ) -> list[dict[str, Any]]:
+        """拆包列目录的冷却同步外壳：预览与执行都经这里列 115，入口 pull、出口 push。"""
+        self._sync_storage_cooldown(ctx)
+        try:
+            return await self._staged_videos_for_split_inner(
+                ctx,
+                allow_fallback_candidates=allow_fallback_candidates,
+                source_mode=source_mode,
+                use_cache=use_cache,
+                force_refresh=force_refresh,
+                on_progress=on_progress,
+            )
+        finally:
+            self._sync_storage_cooldown(ctx, push=True)
+
+    async def _staged_videos_for_split_inner(
         self,
         ctx: PipelineContext,
         *,
@@ -1232,14 +1308,53 @@ class TaskOpsMixin(ServiceBase):
                 meta["year"] = user_year
             return meta
 
-        prepared_metas = await asyncio.gather(*(_prepare_child_meta(raw_item, file_rec) for raw_item, file_rec in selected_specs))
+        # 幂等：子任务 id 确定性派生，已存在的（上次拆分中途崩溃/双击/并发）直接跳过并计入结果，
+        # 绝不 save_task 覆盖——upsert 会把已推进的子任务状态重置。save_task 本身无 CAS，
+        # 并发窗口内两路同时查不到时仍可能先后写入同一 id，但不会产生重复子任务。
+        existing_children: dict[str, PipelineContext] = {}
+        for _, file_rec in selected_specs:
+            child_id = self._split_child_id(ctx.task_id, str(file_rec["id"]))
+            found = self.store.get_task(child_id)
+            if found is None:
+                continue
+            if str((found.meta.get("task") or {}).get("split_from") or "") != ctx.task_id:
+                raise ConflictError(f"拆分子任务 id 冲突（{child_id}），请稍后重试")
+            existing_children[str(file_rec["id"])] = found
+
+        new_specs = [spec for spec in selected_specs if str(spec[1]["id"]) not in existing_children]
+        prepared_metas = await asyncio.gather(
+            *(_prepare_child_meta(raw_item, file_rec) for raw_item, file_rec in new_specs))
+        meta_by_fid = {
+            str(file_rec["id"]): meta
+            for (_, file_rec), meta in zip(new_specs, prepared_metas, strict=True)
+        }
 
         created_summary: list[dict[str, Any]] = []
         created_ids: list[str] = []
+        existing_count = 0
 
-        for (_, file_rec), meta in zip(selected_specs, prepared_metas, strict=True):
+        for _, file_rec in selected_specs:
             fid = str(file_rec["id"])
             fname = str(file_rec.get("name") or "")
+            existing = existing_children.get(fid)
+            if existing is not None:
+                existing_count += 1
+                created_ids.append(existing.task_id)
+                created_summary.append(
+                    {
+                        "task_id": existing.task_id,
+                        "file_id": fid,
+                        "file_name": fname,
+                        "title": (existing.parsed.title if existing.parsed else None) or "",
+                        "year": existing.parsed.year if existing.parsed else None,
+                        "tmdbid": (existing.meta.get("tmdb") or {}).get("tmdbid"),
+                        "state": existing.state.value,
+                        "target_preview": (existing.meta.get("library") or {}).get("preview") or "",
+                        "existing": True,
+                    }
+                )
+                continue
+            meta = meta_by_fid[fid]
             final_title = str(meta.get("title") or meta.get("guessed_title") or "").strip()
             final_year = meta.get("year")
             child_share_code = parent_share_code if mode == "share" else f"{parent_code}#split:{fid}"
@@ -1290,7 +1405,7 @@ class TaskOpsMixin(ServiceBase):
             )
             child_ctx = PipelineContext(
                 raw=child_raw,
-                task_id=uuid.uuid4().hex[:12],
+                task_id=self._split_child_id(ctx.task_id, fid),
                 source_rule=dict(ctx.source_rule),
                 parsed=child_parsed,
                 save_dir_alias=routed["alias"],
@@ -1316,13 +1431,16 @@ class TaskOpsMixin(ServiceBase):
 
             child_storage = child_ctx.ns("storage")
             child_storage["provider"] = provider_name
+            # 选择上下文持久化成一等公民：完整文件记录 + 兼容存量的 split_file_id/selection_hints，
+            # 执行/重试走快速通道，不再全量列包重新筛选。
+            child_storage["split_file"] = self._split_file_record(file_rec)
+            child_storage["split_file_id"] = fid
             child_task_ns = child_ctx.ns("task")
             child_task_ns["approved_by_user"] = True
             child_task_ns["split_from"] = ctx.task_id
 
             if mode == "share":
                 # 115 分享合集：按单文件精准选定后直接排队独立转存 + 整理，互不撞去重锁
-                child_storage["split_file_id"] = fid
                 child_storage["selection_hints"] = {"movie_file": fname, "user_selected": True}
                 child_task_ns["retry_from"] = TaskState.QUEUED.value
                 if final_title:
@@ -1392,6 +1510,7 @@ class TaskOpsMixin(ServiceBase):
                     "tmdbid": meta.get("tmdbid"),
                     "state": child_ctx.state.value,
                     "target_preview": routed["preview"],
+                    "existing": False,
                 }
             )
 
@@ -1399,8 +1518,12 @@ class TaskOpsMixin(ServiceBase):
             # 清理父任务的云下载记录（不删暂存目录中的已下载文件，由最后一部子电影整理完后自动清理）
             storage_provider = self.pipeline.services.storage_for(ctx)
             if hasattr(storage_provider, "drop_cloud_records"):
-                with self.pipeline.scope(ctx):
-                    await storage_provider.drop_cloud_records(ctx)
+                self._sync_storage_cooldown(ctx)
+                try:
+                    with self.pipeline.scope(ctx):
+                        await storage_provider.drop_cloud_records(ctx)
+                finally:
+                    self._sync_storage_cooldown(ctx, push=True)
 
         for key in ("manual_candidates", "manual_selection_needed", "auto_recheck", "selection_hints", "abandon"):
             parent_storage.pop(key, None)
@@ -1421,6 +1544,7 @@ class TaskOpsMixin(ServiceBase):
             "ok": True,
             "parent_task_id": task_id,
             "created_count": len(created_summary),
+            "existing_count": existing_count,
             "children": created_summary,
         }
 
@@ -1481,6 +1605,9 @@ class TaskOpsMixin(ServiceBase):
                 ctx.save_dir_cid = None
         if share_changed:
             ctx.meta.pop("share", None)
+            # 分享换了，旧分享的已选文件记录作废，执行端不能拿旧 file_id 走快速通道
+            storage.pop("split_file", None)
+            storage.pop("split_file_id", None)
         ctx.ns("organize").pop("plan", None)
         ctx.log("管理端修正了解析结果")
         self._update(ctx, expected=ctx.state)

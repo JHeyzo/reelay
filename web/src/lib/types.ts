@@ -395,8 +395,23 @@ interface ITaskContext {
   trail: string[];
 }
 
+/** 拆包子任务（或用户已单选文件）的选择上下文：有它时详情页不渲染父包拆分 UI。 */
+export interface ISplitContext {
+  split_file?: { id?: string; name?: string; size?: number | null; sha1?: string | null } | null;
+  split_file_id?: string | null;
+  selection_hints?: {
+    movie_file?: string | null;
+    user_selected?: boolean;
+    keep_files?: string[];
+    wanted_pairs?: Array<[number, number]>;
+  } | null;
+  split_from?: string | null;
+}
+
 export interface ITaskDetail extends ITaskSummary {
   context: ITaskContext;
+  /** 拆包子任务身份摘要（后端 get_task 扩展）；普通任务为 null/缺省。 */
+  split_context?: ISplitContext | null;
   auto_dir?: string | null;
   auto_path?: string | null;
   /** 115 云下载 / 转存落盘的后台自动蹲守状态。 */

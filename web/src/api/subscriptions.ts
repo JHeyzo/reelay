@@ -113,7 +113,18 @@ export interface IBackfillRunResp {
   target_episodes: number[];
   submitted_episodes: number[];
   unmatched_episodes: number[];
-  tasks: Array<{ task_id?: string; source: string; episodes: number[]; items: number }>;
+  tasks: Array<{
+    task_id?: string;
+    source: string;
+    episodes: number[];
+    items: number;
+    /** 本任务实际选用的资源条目名（多集包时即包名），后端扩展字段，旧响应可能缺省。 */
+    names?: string[];
+    /** 是否为多集/整季包提交（只转存 episodes 里的缺集，不整包重复入库）。 */
+    is_pack?: boolean;
+    /** 无集号「全集」包、覆盖为推测：包里没有目标集时该任务会自然失败/待人工。 */
+    presumed_coverage?: boolean;
+  }>;
   sources_checked: string[];
   errors?: string[];
   note: string;

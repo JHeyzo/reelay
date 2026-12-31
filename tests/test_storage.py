@@ -384,7 +384,7 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
         self.reg = Registry()
         self.reg.add_provider('storage', self.storage)
         self.reg.add_hook(self.organizer)
-        self.cfg = {'save_dirs': {'默认': '1', '新目录': '2'}, 'defaults': {'save_to': '默认'}, 'providers': {'notify': []}}
+        self.cfg = {'save_dirs': {'默认': '1', '新目录': '2'}, 'defaults': {'save_to': '默认'}, 'providers': {'notify': []}, 'p115': {'task_interval_sec': 0}}  # 测试不等待任务间隔
         self.pipeline = Pipeline(self.reg, self.store, self.cfg)
         self.service = ManagementService(self.store, self.pipeline, config_path=Path(self.tempdir.name) / 'config.yaml')
 

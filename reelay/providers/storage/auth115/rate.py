@@ -11,7 +11,15 @@ from urllib.parse import urlsplit
 from ....core import filelock, runtime
 from ....core.contracts import StorageBusy
 from ..settings import MIN_QPS, P115_DEFAULTS
-from .errors import RiskRefused, cooldown_text, risk_cooldown_sec, risk_reason
+from .errors import (
+    UNKNOWN_ERRNO_FUSE_COUNT,
+    UNKNOWN_ERRNO_FUSE_WINDOW_SEC,
+    RiskRefused,
+    cooldown_text,
+    risk_cooldown_sec,
+    risk_reason,
+    unknown_errno,
+)
 
 log = logging.getLogger("reelay.115auth")
 
@@ -134,9 +142,42 @@ class _TrafficMixin:
             return nullcontext()
         return filelock.exclusive(self.path.with_name(self.path.name + ".refresh"))
 
+    # 未知错误码熔断的计数表懒初始化（CredentialStore.__init__ 不在本模块）：errno → 近窗口内的出现时刻
+    _fuse_init_lock = threading.Lock()
+
+    def _errno_fuse_hits(self) -> dict[int, list[float]]:
+        hits = self.__dict__.get("_unknown_errno_hits")
+        if hits is None:
+            with _TrafficMixin._fuse_init_lock:
+                hits = self.__dict__.setdefault("_unknown_errno_hits", {})
+        return hits
+
+    def _fuse_reason(self, outcome: Any) -> str:
+        """未知 errno 在窗口内连续出现达到阈值时返回熔断原因（并清掉该码计数），否则记一次并返回空串。
+
+        已知业务错误（分享失效、文件不存在、鉴权失效等）由 errors.unknown_errno 分类排除，不计数。
+        """
+        unknown = unknown_errno(outcome)
+        if unknown is None:
+            return ""
+        code, message = unknown
+        now = time.time()
+        hits = self._errno_fuse_hits()
+        with _TrafficMixin._fuse_init_lock:
+            recent = [t for t in hits.get(code, []) if now - t <= UNKNOWN_ERRNO_FUSE_WINDOW_SEC]
+            recent.append(now)
+            if len(recent) >= UNKNOWN_ERRNO_FUSE_COUNT:
+                hits.pop(code, None)
+                minutes = UNKNOWN_ERRNO_FUSE_WINDOW_SEC // 60
+                return (f"未知错误码 {code} 在 {minutes} 分钟内连续出现 {len(recent)} 次，"
+                        f"疑似 115 风控熔断：{message}")[:200]
+            hits[code] = recent
+        return ""
+
     def _observe(self, outcome: Any) -> None:
-        """回应或异常是风控时进入全局冷却并抛 RiskRefused（异常时以它为起因）。"""
-        reason = risk_reason(outcome)
+        """回应或异常是风控时进入全局冷却并抛 RiskRefused（异常时以它为起因）；
+        未知错误码短时连发达到熔断阈值时同样进冷却（见 _fuse_reason）。"""
+        reason = risk_reason(outcome) or self._fuse_reason(outcome)
         if reason:
             refused = RiskRefused(reason, self._enter_cooldown(reason), outcome)
             if isinstance(outcome, BaseException):

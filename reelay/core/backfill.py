@@ -5,7 +5,9 @@
 - 缺集以 TMDB 已播集号减去当前已入库集号（含外部影视库）为准，绝不重复下载已入库集，也不搜未播集；
 - 复用统一搜片接口（已启用的可搜索网页/YAML 站与外部资源插件）与 release.compare 版本偏好，磁力优先做公网
   Tracker 活种探活，避开 0 活种死链；
-- 缺集 >= 3 且命中完整覆盖这些缺集的整季合集包时优先提交合集包，否则按集择优并分批提交，保护 115 配额。
+- 缺集 >= 3 且命中完整覆盖这些缺集的整季合集包时优先提交合集包，否则按集择优并分批提交，保护 115 配额；
+  缺 1-2 集且无单集条目时允许选覆盖目标集的多集包（含无集号「全集」包，推测覆盖），
+  按多余集数升序排序，提交时把 wanted_pairs 持久化进任务，只转存缺集。
 """
 from __future__ import annotations
 
@@ -171,7 +173,11 @@ def select_backfill_candidates(
 ) -> list[dict[str, Any]]:
     """从多个来源资源中选出覆盖 missing_eps 的最佳提交条目列表。
 
-    每条返回 ``{"source", "resource_id", "item_id", "name", "episodes", "is_pack"}``。
+    每条返回 ``{"source", "resource_id", "item_id", "name", "episodes", "is_pack",
+    "wanted_pairs", "presumed_coverage"}``。``episodes`` 是该条目实际要补的缺集，
+    ``wanted_pairs`` 为 ``[[season, ep], ...]``，提交时持久化进任务
+    ``storage.selection_hints``，多集包只转存 wanted 集、不整包重复入库。
+    ``presumed_coverage`` 表示无集号「全集」包、覆盖为推测。
     """
     remaining = set(missing_eps)
     if not remaining:
@@ -221,6 +227,22 @@ def select_backfill_candidates(
 
         return sorted(cands, key=functools.cmp_to_key(_cmp), reverse=True)
 
+    def _is_dead(entry: dict[str, Any]) -> bool:
+        p_info = entry["probe"].get(entry["item_id"]) or {}
+        return p_info.get("status") == "dead" and not entry["item"].get("has_ed2k")
+
+    def _pick_dict(entry: dict[str, Any], covered_now: list[int], *, is_pack: bool) -> dict[str, Any]:
+        return {
+            "source": entry["source"],
+            "resource_id": entry["resource_id"],
+            "item_id": entry["item_id"],
+            "name": entry["name"],
+            "episodes": covered_now,
+            "is_pack": is_pack,
+            "wanted_pairs": [[season, ep] for ep in covered_now],
+            "presumed_coverage": not entry["exact_eps"],
+        }
+
     chosen: list[dict[str, Any]] = []
     chosen_keys: set[tuple[str, str, str]] = set()
 
@@ -237,22 +259,35 @@ def select_backfill_candidates(
         if ranked_packs:
             best_pack = ranked_packs[0]
             # 排除明确死种的合集包，避免卡死整季
-            p_info = best_pack["probe"].get(best_pack["item_id"]) or {}
-            if not (p_info.get("status") == "dead" and not best_pack["item"].get("has_ed2k")):
+            if not _is_dead(best_pack):
                 key = (best_pack["source"], best_pack["resource_id"], best_pack["item_id"])
                 chosen_keys.add(key)
                 covered_now = sorted(set(best_pack["covered"]) & remaining)
-                chosen.append({
-                    "source": best_pack["source"],
-                    "resource_id": best_pack["resource_id"],
-                    "item_id": best_pack["item_id"],
-                    "name": best_pack["name"],
-                    "episodes": covered_now,
-                    "is_pack": True,
-                })
+                chosen.append(_pick_dict(best_pack, covered_now, is_pack=True))
                 remaining -= set(covered_now)
 
-    # 2. 对剩余缺集逐集挑选最优单集条目
+    # 2. 对剩余缺集逐集挑选：单集条目优先；缺 1-2 集且无单集条目时允许选覆盖
+    #    目标集的多集包（如只缺 E24、源里只有 E21-E24 包），提交时靠 wanted_pairs
+    #    只转存缺集。排序：明确死种靠后 -> 多余集数（包内非缺集）升序 ->
+    #    覆盖缺集多优先 -> 版本偏好/活种比较。
+    def _ep_cmp(x: dict[str, Any], y: dict[str, Any]) -> int:
+        dx, dy = _is_dead(x), _is_dead(y)
+        if dx != dy:
+            return -1 if dx else 1
+        extra_x = len(set(x["exact_eps"]) - remaining)
+        extra_y = len(set(y["exact_eps"]) - remaining)
+        if extra_x != extra_y:
+            return 1 if extra_x < extra_y else -1
+        cov_x = len(set(x["exact_eps"]) & remaining)
+        cov_y = len(set(y["exact_eps"]) & remaining)
+        if cov_x != cov_y:
+            return 1 if cov_x > cov_y else -1
+        merged_probe = {
+            x["item_id"]: (x["probe"].get(x["item_id"]) or {}),
+            y["item_id"]: (y["probe"].get(y["item_id"]) or {}),
+        }
+        return _compare_candidates(x["item"], y["item"], prefs=prefs, probe=merged_probe)
+
     for ep in sorted(remaining):
         if ep not in remaining:
             continue
@@ -262,24 +297,29 @@ def select_backfill_candidates(
         ]
         if not ep_cands:
             continue
-        # 单集优先匹配集数更精准的条目（单集 > 合并两集 > 整季包）
-        ep_cands.sort(key=lambda e: len(e["exact_eps"]))
-        min_span = len(ep_cands[0]["exact_eps"])
-        tight = [e for e in ep_cands if len(e["exact_eps"]) <= max(min_span, 2)]
-        ranked = _rank_list(tight or ep_cands)
-        pick = ranked[0]
+        pick = sorted(ep_cands, key=functools.cmp_to_key(_ep_cmp), reverse=True)[0]
         key = (pick["source"], pick["resource_id"], pick["item_id"])
         chosen_keys.add(key)
-        covered_now = sorted(set(pick["exact_eps"]) & remaining)
-        chosen.append({
-            "source": pick["source"],
-            "resource_id": pick["resource_id"],
-            "item_id": pick["item_id"],
-            "name": pick["name"],
-            "episodes": covered_now or [ep],
-            "is_pack": len(covered_now) >= 3,
-        })
-        remaining -= set(covered_now or [ep])
+        covered_now = sorted(set(pick["exact_eps"]) & remaining) or [ep]
+        # 多集包单独提交（不与单集混批），保证 wanted 只作用于该包
+        chosen.append(_pick_dict(pick, covered_now, is_pack=len(pick["exact_eps"]) > 1))
+        remaining -= set(covered_now)
+
+    # 3. 仍剩 1-2 集且没有任何带集号的条目覆盖时，允许选无集号「全集/Complete」
+    #    包（推测覆盖）：wanted_pairs 只写目标集，执行端只入库缺集，包里没有
+    #    目标集则该任务自然失败/待人工，不会整包重复入库。
+    if 0 < len(remaining) <= 2:
+        presumed = [
+            e for e in all_entries
+            if e["is_pack"] and not e["exact_eps"]
+            and (e["source"], e["resource_id"], e["item_id"]) not in chosen_keys
+            and not _is_dead(e)
+        ]
+        if presumed:
+            pick = _rank_list(presumed)[0]
+            covered_now = sorted(remaining)
+            chosen.append(_pick_dict(pick, covered_now, is_pack=True))
+            remaining.clear()
 
     return chosen
 
@@ -548,6 +588,7 @@ async def run_backfill(
             batches.append(singles[idx:idx + MAX_SUBMIT_BATCH])
         for batch in batches:
             item_ids = [e["item_id"] for e in batch]
+            batch_eps = sorted({ep for e in batch for ep in e["episodes"]})
             try:
                 task = await service.media_submit(
                     src_id,
@@ -555,14 +596,20 @@ async def run_backfill(
                     item_ids,
                     save_dir_alias=save_dir_alias,
                     season=season,
+                    # 想要哪几集全链路持久化到任务 storage.selection_hints：
+                    # 多集/全集包只转存缺集，已入库集不重复、不撞冲突
+                    wanted_episodes=batch_eps,
+                    wanted_pairs=[[season, ep] for ep in batch_eps],
                 )
-                batch_eps = sorted({ep for e in batch for ep in e["episodes"]})
                 submitted_eps.update(batch_eps)
                 submitted_tasks.append({
                     "task_id": task.get("task_id"),
                     "source": src_id,
                     "episodes": batch_eps,
                     "items": len(item_ids),
+                    "names": [e["name"] for e in batch],
+                    "is_pack": any(e["is_pack"] for e in batch),
+                    "presumed_coverage": any(e.get("presumed_coverage") for e in batch),
                 })
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"{src_id}: {exc}")

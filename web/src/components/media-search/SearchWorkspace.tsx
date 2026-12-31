@@ -1,5 +1,5 @@
 import {
-  Activity, AlertTriangle, ArrowLeft, CheckSquare, Film, LoaderCircle, Plus, Search, Square, Tv,
+  Activity, AlertTriangle, ArrowLeft, CheckSquare, ChevronDown, Film, LoaderCircle, Plus, Search, Square, Tv,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -23,6 +23,7 @@ import { compactEpisodes } from '@/lib/format';
 import type { SubmitDialogOwnedEpisodes, SubmitDialogReplaceTask } from '@/lib/submitDialog';
 import type { ITaskDetail } from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
+import { buildWantedPayload, defaultWantedEpisodes } from '@/lib/wantedEpisodes';
 
 const DIRECT_LINK_RE = /(?:magnet:\?|ed2k:\/\/|115(?:cdn)?\.com\/s\/|anxia\.com\/s\/)/i;
 const DV_TOKEN_RE = /(?:^|[^A-Za-z0-9])(?:DV|DoVi|Dolby[ .]?Vision)(?=$|[^A-Za-z0-9])|杜比视界/i;
@@ -139,6 +140,10 @@ export function SearchWorkspace({
   const [probeMap, setProbeMap] = useState<Record<string, IMediaProbeItem>>({});
   const [avoidPureDv, setAvoidPureDv] = useState(false);
   const [hidePureDv, setHidePureDv] = useState(false);
+  // 多集条目展开选集：expanded 为展开了集号 chips 的条目；wantedByItem 只存用户手动改过的勾选，
+  // 未改过的条目按「缺集默认勾、已入库默认不勾」实时解析（见 effectiveWanted）。
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [wantedByItem, setWantedByItem] = useState<Record<string, number[]>>({});
 
   const sourceLabelMap = useMemo(() => {
     const map: Record<string, string> = {};
@@ -197,6 +202,8 @@ export function SearchWorkspace({
       setSeason(defaultSeason);
       setResFilter('');
       setPicked(new Set());
+      setExpanded(new Set());
+      setWantedByItem({});
     } catch (err) {
       toast.error(errorMessage(err, '读取作品资源列表失败'));
     } finally {
@@ -227,6 +234,8 @@ export function SearchWorkspace({
 
     setResource(null);
     setPicked(new Set());
+    setExpanded(new Set());
+    setWantedByItem({});
     setProbeMap({});
     setSourceNotes({});
     setResults([]);
@@ -462,13 +471,56 @@ export function SearchWorkspace({
   }, [visibleItems, ownedEpisodes, probeMap, avoidPureDv, ownedVisibleCount]);
   const allVisiblePicked = visibleItems.length > 0 && visibleItems.every((it) => picked.has(it.item_id));
 
-  const togglePick = (id: string) => {
+  /** 条目当前有效勾选集：用户手动改过用手动值，否则缺集默认勾、已入库默认不勾。 */
+  const effectiveWanted = (item: IMediaResource['items'][number]): number[] => {
+    const manual = wantedByItem[item.item_id];
+    if (manual) return manual;
+    const cov = episodeCoverage(item);
+    return defaultWantedEpisodes(cov.eps, cov.ownedEps);
+  };
+
+  const togglePick = (item: IMediaResource['items'][number]) => {
+    const id = item.item_id;
+    const willPick = !picked.has(id);
     setPicked((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
+    // 勾选多集包时自动展开集号 chips，让用户确认只要哪几集（缺集已默认勾）
+    if (willPick && itemEpisodes(item).length > 1) {
+      setExpanded((prev) => new Set(prev).add(id));
+    }
+  };
+
+  const toggleExpanded = (id: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  /** 切换某个集号 chip：已入库集可手动勾选（洗版）；勾空则顺带取消勾选该条目。 */
+  const toggleEpisodeChip = (item: IMediaResource['items'][number], ep: number) => {
+    const current = effectiveWanted(item);
+    const next = current.includes(ep)
+      ? current.filter((x) => x !== ep)
+      : [...current, ep].sort((a, b) => a - b);
+    setWantedByItem((prev) => ({ ...prev, [item.item_id]: next }));
+    if (next.length === 0) {
+      setPicked((prev) => {
+        if (!prev.has(item.item_id)) return prev;
+        const copy = new Set(prev);
+        copy.delete(item.item_id);
+        return copy;
+      });
+    } else if (!picked.has(item.item_id)) {
+      // 在未勾选条目上点 chip 等同于勾选该条目并按当前选集提交
+      setPicked((prev) => new Set(prev).add(item.item_id));
+    }
   };
 
   const pickMissingVisible = () => {
@@ -482,19 +534,58 @@ export function SearchWorkspace({
       }
       return next;
     });
+    // 「仅选缺集」语义下多集包只补缺集：清掉手动选集，回到缺集默认勾
+    setWantedByItem((prev) => {
+      const next = { ...prev };
+      for (const id of chosen) delete next[id];
+      return next;
+    });
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      for (const it of visibleItems) {
+        if (chosen.has(it.item_id) && itemEpisodes(it).length > 1) next.add(it.item_id);
+      }
+      return next;
+    });
   };
 
   const togglePickAllVisible = () => {
     const ids = visibleItems.map((it) => it.item_id);
     if (!ids.length) return;
+    const allSelected = ids.every((id) => picked.has(id));
     setPicked((prev) => {
-      const allSelected = ids.every((id) => prev.has(id));
       const next = new Set(prev);
       if (allSelected) ids.forEach((id) => next.delete(id));
       else ids.forEach((id) => next.add(id));
       return next;
     });
+    if (!allSelected) {
+      // 「全选」即整包：多集条目选集重置为全集，提交时不带 wanted
+      setWantedByItem((prev) => {
+        const next = { ...prev };
+        for (const it of visibleItems) {
+          const eps = itemEpisodes(it);
+          if (eps.length > 1) next[it.item_id] = eps;
+        }
+        return next;
+      });
+    }
   };
+
+  /** 已选条目的 wanted 汇总（子集选集时非空）；底部按钮与提交共用。 */
+  const pickedWanted = useMemo(() => {
+    if (!resource || picked.size === 0) return null;
+    return buildWantedPayload(
+      resource.items
+        .filter((it) => picked.has(it.item_id))
+        .map((it) => ({
+          season: it.season ?? season,
+          episodes: itemEpisodes(it),
+          selected: effectiveWanted(it),
+        })),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resource, picked, wantedByItem, ownedEpisodes, season]);
 
   const handleProbeLiveness = async () => {
     if (!resource || !visibleItems.length) return;
@@ -568,6 +659,9 @@ export function SearchWorkspace({
         saveDirAlias: dir || undefined,
         season,
         replaceTaskId: replaceTask?.taskId,
+        // 多集包子集选集时带 wanted，后端持久化到 selection_hints 只转存勾选集
+        wantedEpisodes: pickedWanted?.wantedEpisodes,
+        wantedPairs: pickedWanted?.wantedPairs,
       });
       const title = task.context.parsed?.title || resource.title;
       const unignored = (task.context.meta?.task as { auto_unignored?: string } | undefined)?.auto_unignored;
@@ -578,6 +672,8 @@ export function SearchWorkspace({
           : `已直接加入 115 转存队列「${title}」（共 ${itemIds.length} 条）${unignoreSuffix}`,
       );
       setPicked(new Set());
+      setExpanded(new Set());
+      setWantedByItem({});
       onDirChange('');
       void refreshDashboard();
       onSubmitted?.(task);
@@ -623,6 +719,8 @@ export function SearchWorkspace({
               setProbeProgress(null);
               setResource(null);
               setPicked(new Set());
+              setExpanded(new Set());
+              setWantedByItem({});
               setProbeMap({});
             }}
           >
@@ -637,13 +735,15 @@ export function SearchWorkspace({
             className="flex-1 sm:flex-initial"
           >
             {busy ? <LoaderCircle className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
-            {busy ? '正在换链入队…' : `直接收进 115（已选 ${picked.size} 条）`}
+            {busy
+              ? '正在换链入队…'
+              : `直接收进 115（已选 ${picked.size} 条${pickedWanted ? ` · 选集 ${compactEpisodes(pickedWanted.wantedEpisodes, 4)}` : ''}）`}
           </Button>
         </div>
       </div>,
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, resource, dir, dirOptions, busy, picked.size]);
+  }, [active, resource, dir, dirOptions, busy, picked.size, pickedWanted]);
 
   if (!active) return null;
 
@@ -683,7 +783,7 @@ export function SearchWorkspace({
                 <button
                   key={s}
                   type="button"
-                  onClick={() => { setSeason(s); setPicked(new Set()); }}
+                  onClick={() => { setSeason(s); setPicked(new Set()); setExpanded(new Set()); setWantedByItem({}); }}
                   className={cn(
                     'press shrink-0 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors',
                     season === s
@@ -805,13 +905,15 @@ export function SearchWorkspace({
               const owned = cov.allOwned;
               const hdrKind = detectHdrKind(item.name);
               const probe = probeMap[item.item_id];
+              const isMulti = cov.eps.length > 1;
+              const isExpanded = isMulti && expanded.has(item.item_id);
+              const wanted = isMulti ? effectiveWanted(item) : [];
+              const ownedSet = new Set(cov.ownedEps);
               return (
-                <button
+                <div
                   key={item.item_id}
-                  type="button"
-                  onClick={() => togglePick(item.item_id)}
                   className={cn(
-                    'press flex w-full items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-colors',
+                    'rounded-xl border transition-colors',
                     checked
                       ? 'border-primary/65 bg-primary/8'
                       : owned
@@ -819,53 +921,117 @@ export function SearchWorkspace({
                         : 'border-border/80 bg-card hover:border-primary/40',
                   )}
                 >
-                  <span className={cn('mt-0.5 shrink-0', checked ? 'text-primary-ink' : 'text-muted-foreground')}>
-                    {checked ? <CheckSquare className="size-4" /> : <Square className="size-4" />}
-                  </span>
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <p className="break-all text-xs font-medium leading-5 text-foreground">{item.name}</p>
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                      {item.resolution ? (
-                        <span className="rounded bg-secondary px-1.5 py-0.5 font-mono font-medium text-foreground">
-                          {item.resolution}
+                  <div className="flex items-start gap-1 px-3 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => togglePick(item)}
+                      className="press flex min-w-0 flex-1 items-start gap-2.5 text-left"
+                    >
+                      <span className={cn('mt-0.5 shrink-0', checked ? 'text-primary-ink' : 'text-muted-foreground')}>
+                        {checked ? <CheckSquare className="size-4" /> : <Square className="size-4" />}
+                      </span>
+                      <span className="min-w-0 flex-1 space-y-1">
+                        <span className="block break-all text-xs font-medium leading-5 text-foreground">{item.name}</span>
+                        <span className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                          {item.resolution ? (
+                            <span className="rounded bg-secondary px-1.5 py-0.5 font-mono font-medium text-foreground">
+                              {item.resolution}
+                            </span>
+                          ) : null}
+                          {hdrKind === 'pure_dv' ? (
+                            <span className="rounded bg-warn/15 px-1.5 py-0.5 font-medium text-warn-ink">
+                              纯 DV · 易发绿/黑屏
+                            </span>
+                          ) : hdrKind === 'hdr_dv' ? (
+                            <span className="rounded bg-secondary/80 px-1.5 py-0.5 font-mono text-foreground/85">HDR+DV</span>
+                          ) : hdrKind === 'hdr' ? (
+                            <span className="rounded bg-secondary/80 px-1.5 py-0.5 font-mono text-foreground/85">HDR</span>
+                          ) : null}
+                          {item.size ? <span className="tabular-nums">{item.size}</span> : null}
+                          {item.has_magnet ? <span className="rounded bg-secondary/80 px-1.5 py-0.5">磁力</span> : null}
+                          {item.has_ed2k ? <span className="rounded bg-secondary/80 px-1.5 py-0.5">电驴</span> : null}
+                          {owned ? (
+                            <span className="rounded bg-ok/15 px-1.5 py-0.5 font-medium text-ok-ink">影库已有</span>
+                          ) : cov.partial ? (
+                            <span className="rounded bg-primary/15 px-1.5 py-0.5 font-medium text-primary-ink">
+                              含缺集 {compactEpisodes(cov.missingEps, 4)} · 只转存勾选集，跳过已有 {cov.ownedEps.length} 集
+                            </span>
+                          ) : null}
+                          {probe ? (
+                            <span
+                              className={cn(
+                                'rounded px-1.5 py-0.5 font-mono font-medium',
+                                probe.seeders >= 10
+                                  ? 'bg-ok/15 text-ok-ink'
+                                  : probe.seeders > 0
+                                    ? 'bg-warn/15 text-warn-ink'
+                                    : 'bg-muted text-muted-foreground',
+                              )}
+                            >
+                              做种 {probe.seeders}
+                            </span>
+                          ) : null}
                         </span>
-                      ) : null}
-                      {hdrKind === 'pure_dv' ? (
-                        <span className="rounded bg-warn/15 px-1.5 py-0.5 font-medium text-warn-ink">
-                          纯 DV · 易发绿/黑屏
-                        </span>
-                      ) : hdrKind === 'hdr_dv' ? (
-                        <span className="rounded bg-secondary/80 px-1.5 py-0.5 font-mono text-foreground/85">HDR+DV</span>
-                      ) : hdrKind === 'hdr' ? (
-                        <span className="rounded bg-secondary/80 px-1.5 py-0.5 font-mono text-foreground/85">HDR</span>
-                      ) : null}
-                      {item.size ? <span className="tabular-nums">{item.size}</span> : null}
-                      {item.has_magnet ? <span className="rounded bg-secondary/80 px-1.5 py-0.5">磁力</span> : null}
-                      {item.has_ed2k ? <span className="rounded bg-secondary/80 px-1.5 py-0.5">电驴</span> : null}
-                      {owned ? (
-                        <span className="rounded bg-ok/15 px-1.5 py-0.5 font-medium text-ok-ink">影库已有</span>
-                      ) : cov.partial ? (
-                        <span className="rounded bg-primary/15 px-1.5 py-0.5 font-medium text-primary-ink">
-                          含缺集 {compactEpisodes(cov.missingEps, 4)} · 入库自动跳过已有 {cov.ownedEps.length} 集
-                        </span>
-                      ) : null}
-                      {probe ? (
-                        <span
-                          className={cn(
-                            'rounded px-1.5 py-0.5 font-mono font-medium',
-                            probe.seeders >= 10
-                              ? 'bg-ok/15 text-ok-ink'
-                              : probe.seeders > 0
-                                ? 'bg-warn/15 text-warn-ink'
-                                : 'bg-muted text-muted-foreground',
-                          )}
-                        >
-                          做种 {probe.seeders}
-                        </span>
-                      ) : null}
-                    </div>
+                      </span>
+                    </button>
+                    {isMulti ? (
+                      <button
+                        type="button"
+                        onClick={() => toggleExpanded(item.item_id)}
+                        aria-expanded={isExpanded}
+                        title="展开选集：缺集默认勾，已入库集灰显、勾选为洗版"
+                        className={cn(
+                          'press mt-0.5 inline-flex shrink-0 items-center gap-0.5 rounded-md border px-1.5 py-1 font-mono text-[11px] font-medium transition-colors',
+                          isExpanded
+                            ? 'border-primary/60 bg-primary/12 text-primary-ink'
+                            : 'border-border/75 bg-card text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        选集 {wanted.length}/{cov.eps.length}
+                        <ChevronDown className={cn('size-3 transition-transform', isExpanded && 'rotate-180')} />
+                      </button>
+                    ) : null}
                   </div>
-                </button>
+                  {isExpanded ? (
+                    <div className="space-y-1.5 px-3 pb-2.5 pl-9">
+                      <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto">
+                        {cov.eps.map((ep) => {
+                          const epOwned = ownedSet.has(ep);
+                          const epChecked = wanted.includes(ep);
+                          return (
+                            <button
+                              key={ep}
+                              type="button"
+                              onClick={() => toggleEpisodeChip(item, ep)}
+                              aria-pressed={epChecked}
+                              title={epOwned
+                                ? (epChecked ? '已入库 · 已勾选洗版覆盖' : '已入库 · 点击勾选洗版')
+                                : (epChecked ? '缺集 · 已勾选' : '缺集 · 点击勾选')}
+                              className={cn(
+                                'press rounded-md px-2 py-1 font-mono text-[11px] font-medium transition-colors',
+                                epChecked && epOwned
+                                  ? 'border border-warn/60 bg-warn/15 text-warn-ink'
+                                  : epChecked
+                                    ? 'bg-primary text-primary-foreground shadow-sm'
+                                    : epOwned
+                                      ? 'border border-border/60 bg-muted/50 text-faint hover:text-muted-foreground'
+                                      : 'border border-border/80 bg-card text-muted-foreground hover:text-foreground',
+                              )}
+                            >
+                              E{String(ep).padStart(2, '0')}
+                              {epOwned ? <span className="ml-1 text-[10px]">已有</span> : null}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="text-[11px] leading-4 text-muted-foreground">
+                        {cov.ownedEps.length > 0
+                          ? '缺集默认勾选；灰色为已入库，勾选将洗版覆盖。提交后只转存勾选集。'
+                          : '提交后只转存勾选集；全选则整包转存。'}
+                      </p>
+                    </div>
+                  ) : null}
+                </div>
               );
             })}
           </div>

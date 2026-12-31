@@ -154,16 +154,111 @@ def _collect_bdmv_main(
 
 def _await_landing(verify, wait: float):
     """反复核验直到通过：115 后台落地期间核验不通过（TransferUncertain）时退避重查，最多等 wait 秒；
-    任务被取消时立即停止。"""
+    任务被取消时立即停止。起步 5 秒、每次翻倍、封顶 30 秒：大包落地本就慢，密查只会放大请求量。"""
     deadline = time.monotonic() + wait
-    delay = 2.0
+    delay = 5.0
     while True:
         try:
             return verify()
         except TransferUncertain:
             if cancelled() or time.monotonic() + delay > deadline or wait_cancel(delay):
                 raise
-            delay = min(delay * 1.5, 20.0)
+            delay = min(delay * 2, 30.0)
+
+
+def _split_identity(storage_ns: dict) -> dict[str, str] | None:
+    """拆包子任务（或用户已单选文件）的身份：storage.split_file / split_file_id / selection_hints.movie_file。
+
+    有身份的任务已经选定单个文件：失败时不能把整包候选写回任务（详情页会退化成父包拆分 UI），
+    字幕也只能搬与本片匹配的，不能拖全包。返回 {'file_id', 'name'}（可能只有其一），无身份返回 None。"""
+    split_file = storage_ns.get('split_file') if isinstance(storage_ns.get('split_file'), dict) else {}
+    hints = storage_ns.get('selection_hints') if isinstance(storage_ns.get('selection_hints'), dict) else {}
+    file_id = str(split_file.get('id') or storage_ns.get('split_file_id') or '').strip()
+    name = str(split_file.get('name') or hints.get('movie_file') or '').strip()
+    if not file_id and not name:
+        return None
+    return {'file_id': file_id, 'name': name}
+
+
+def _split_fastpath_record(storage_ns: dict) -> dict | None:
+    """拆包子任务快速通道的文件记录：有它就能跳过全量递归列包、直接按 file_id 转存。
+
+    receive 只需要 id，但落地核验（verified_files）要按 name+size（sha1 可选）对账，
+    所以记录必须 id/name/size 齐全（size 为正整数）才走快速通道；缺 size 的存量任务回退列包。
+    存量任务只有 split_file_id+movie_file 时，尝试从失败时写回的 manual_candidates 里补 size/sha1。
+    选择上下文互相矛盾（用户改选了别的文件、keep_files/wanted 多选）时不走快速通道，交回列包筛选。"""
+    hints = storage_ns.get('selection_hints') if isinstance(storage_ns.get('selection_hints'), dict) else {}
+    if hints.get('keep_files') or hints.get('wanted_pairs') or hints.get('wanted_episodes'):
+        return None
+    split_file = storage_ns.get('split_file') if isinstance(storage_ns.get('split_file'), dict) else None
+    record: dict[str, Any] = dict(split_file) if split_file else {}
+    if not record:
+        file_id = str(storage_ns.get('split_file_id') or '').strip()
+        name = str(hints.get('movie_file') or '').strip()
+        if not file_id or not name:
+            return None
+        record = {'id': file_id, 'name': name}
+        for cand in storage_ns.get('manual_candidates') or []:
+            if not isinstance(cand, dict):
+                continue
+            if str(cand.get('id') or '') == file_id or str(cand.get('name') or '') == name:
+                if type(cand.get('size')) is int:
+                    record['size'] = cand['size']
+                if cand.get('sha1'):
+                    record['sha1'] = cand['sha1']
+                break
+    file_id = str(record.get('id') or '').strip()
+    name = str(record.get('name') or '').strip()
+    size = record.get('size')
+    if not file_id or not name or not is_video(name) or type(size) is not int or size <= 0:
+        return None
+    if str(storage_ns.get('split_file_id') or '').strip() not in ('', file_id):
+        return None
+    if str(hints.get('movie_file') or '').strip() not in ('', name):
+        return None
+    out: dict[str, Any] = {
+        'id': file_id,
+        'name': name,
+        'size': size,
+        'sha1': str(record['sha1']) if record.get('sha1') else None,
+        'is_dir': False,
+    }
+    for key in ('hint_name', 'vdi'):
+        if record.get(key) is not None:
+            out[key] = record[key]
+    return out
+
+
+def _strict_subtitles(files: list[dict], subtitles: list[dict], title: str | None = None) -> list[dict]:
+    """拆包子任务/单选文件的字幕：只搬与本片匹配的（同 stem、前后缀 stem，或字幕名含片名）。
+
+    不能用 match_subtitles_to_videos 的单视频兜底——那会把全包字幕都绑到这一部上（实证单部搬 49 个）。"""
+    if len(files) != 1 or not subtitles:
+        return []
+    video = files[0]
+    vname = str(video.get('name') or '')
+    vstem = vname.rsplit('.', 1)[0].strip().lower() if '.' in vname else vname.strip().lower()
+    title_key = str(title or '').strip().lower()
+    matched: list[dict] = []
+    seen: set[str] = set()
+    for sub in subtitles:
+        sname = str(sub.get('name') or '')
+        if not sname or not is_subtitle(sname):
+            continue
+        sid = str(sub.get('id') or sname)
+        if sid in seen:
+            continue
+        sstem = sname.rsplit('.', 1)[0].strip().lower() if '.' in sname else sname.strip().lower()
+        stem_hit = bool(vstem) and (
+            sstem == vstem
+            or (sstem.startswith(vstem) and len(sstem) > len(vstem) and sstem[len(vstem)] in '._- ')
+            or (len(sstem) >= 4 and vstem.startswith(sstem) and len(vstem) > len(sstem)
+                and vstem[len(sstem)] in '._- ')
+        )
+        if stem_hit or (len(title_key) >= 2 and title_key in sstem):
+            seen.add(sid)
+            matched.append({**sub, 'video_name': vname, 'video_id': video.get('id')})
+    return matched
 
 
 @register(kind='provider', ptype='storage')
@@ -512,11 +607,32 @@ class P115Storage(ShareStorage):
     async def prepare(self, ctx: PipelineContext) -> dict[str, Any]:
         self._require_client()
         if ctx.parsed.share_code:
-            listing, share_subs = await run_blocking(self._list_share_media_sync, ctx)
             storage_ns = ctx.ns('storage')
+            identity = _split_identity(storage_ns)
+            fastpath = _split_fastpath_record(storage_ns)
+            if fastpath is not None:
+                # 拆包子任务快速通道：拆分时已选定单文件并持久化完整记录，直接按它转存，
+                # 不再全量递归列整个分享（243 个子任务列 243 遍是风控主因）。字幕无从得知，不拖全包字幕。
+                if not isinstance(storage_ns.get('split_file'), dict):
+                    # 存量任务靠 manual_candidates 补齐的记录回填，下次重试直接走快速通道
+                    storage_ns['split_file'] = {
+                        key: fastpath.get(key) for key in ('id', 'name', 'size', 'sha1')
+                    }
+                storage_ns.pop('manual_candidates', None)
+                storage_ns.pop('manual_selection_needed', None)
+                selection = {'files': [fastpath], 'episodes': [], 'season': None, 'pairs': []}
+                return await run_blocking(self._stage_sync, ctx, selection)
+            listing, share_subs = await run_blocking(self._list_share_media_sync, ctx)
             try:
                 selection = await self.select(ctx, listing)
-            except NeedsManual:
+            except NeedsManual as exc:
+                if identity is not None:
+                    # 已选单文件的子任务校验失败：不写整包候选（详情页不能退化成父包拆分 UI），
+                    # 错误文案只写这一个文件的原因，重试仍按原选择走。
+                    storage_ns.pop('manual_candidates', None)
+                    storage_ns.pop('manual_selection_needed', None)
+                    chosen = identity['name'] or identity['file_id']
+                    raise NeedsManual(f'已选文件「{chosen}」转存前校验未通过：{exc}') from None
                 storage_ns['manual_candidates'] = [
                     {
                         **({'id': str(v['id'])} if v.get('id') is not None else {}),
@@ -530,7 +646,11 @@ class P115Storage(ShareStorage):
                 raise
             storage_ns.pop('manual_candidates', None)
             storage_ns.pop('manual_selection_needed', None)
-            matched_subs = match_subtitles_to_videos(selection['files'], share_subs)
+            matched_subs = (
+                _strict_subtitles(selection['files'], share_subs, ctx.parsed.title)
+                if identity is not None
+                else match_subtitles_to_videos(selection['files'], share_subs)
+            )
             if matched_subs:
                 used_names = {f['name'] for f in selection['files']}
                 dedup_subs: list[dict] = []
@@ -1216,6 +1336,14 @@ class P115Storage(ShareStorage):
                 hints=user_hints,
             )
         except NeedsManual as exc:
+            identity = _split_identity(storage_ns)
+            if identity is not None:
+                # 已选单文件的子任务：不写整包候选，详情页不退化成父包拆分 UI
+                storage_ns.pop('manual_candidates', None)
+                storage_ns.pop('manual_selection_needed', None)
+                chosen = identity['name'] or identity['file_id']
+                raise TransferUncertain(
+                    f'115 云下载已完成，但已选文件「{chosen}」校验未通过：{exc}') from None
             storage_ns['manual_candidates'] = [
                 {
                     **({'id': str(v['id'])} if v.get('id') is not None else {}),
@@ -1271,7 +1399,11 @@ class P115Storage(ShareStorage):
         manifest['episodes'] = selection['episodes']
         manifest['season'] = selection['season']
         manifest['pairs'] = selection['pairs']
-        matched_subs = match_subtitles_to_videos(selection['files'], staged_subs)
+        matched_subs = (
+            _strict_subtitles(selection['files'], staged_subs, ctx.parsed.title)
+            if _split_identity(storage_ns) is not None
+            else match_subtitles_to_videos(selection['files'], staged_subs)
+        )
         try:
             cloud_drop(client, [t['id'] for t in magnet_tasks])
         except Exception as exc:  # noqa: BLE001 - 记录删不掉不影响已入库的文件

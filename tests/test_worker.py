@@ -370,10 +370,10 @@ class TestTaskInterval(PipelineCase):
         worker.pipeline.execute_save = execute_save
         return worker
 
-    async def test_default_keeps_tasks_back_to_back(self):
+    async def test_default_interval_spaces_tasks(self):
         worker = self.worker(0)
         first, second = self.queued(2)
-        self.assertEqual(normalize_config({})["p115"]["task_interval_sec"], 0)
+        self.assertEqual(normalize_config({})["p115"]["task_interval_sec"], 10)  # 大包防风控默认间隔
         await worker._handle(first.task_id, TaskState.QUEUED)
         await worker._handle(second.task_id, TaskState.QUEUED)
         self.assertEqual(len(self.started), 2)

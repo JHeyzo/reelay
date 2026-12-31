@@ -284,6 +284,40 @@ class OverviewMixin(ServiceBase):
         path = self.pipeline.display_target(label, paths=paths)
         return {"auto_dir": label, "auto_path": path if path != label else None}
 
+    @staticmethod
+    def _split_context(ctx: PipelineContext | None) -> dict[str, Any] | None:
+        """拆包子任务（或用户已单选文件）的选择上下文摘要，供前端判断详情页形态：
+        有它时不渲染父包拆分 UI，改为「拆包子任务 · 已选文件 X」+ 重试。无身份返回 None。"""
+        if ctx is None:
+            return None
+        storage = ctx.meta.get("storage") or {}
+        split_file = storage.get("split_file") if isinstance(storage.get("split_file"), dict) else None
+        hints = storage.get("selection_hints") if isinstance(storage.get("selection_hints"), dict) else {}
+        split_file_id = str(storage.get("split_file_id") or (split_file or {}).get("id") or "").strip()
+        movie_file = str(hints.get("movie_file") or (split_file or {}).get("name") or "").strip()
+        if not split_file and not split_file_id and not movie_file:
+            return None
+        return {
+            "split_file": (
+                {
+                    "id": str(split_file.get("id") or ""),
+                    "name": str(split_file.get("name") or ""),
+                    "size": split_file.get("size") if type(split_file.get("size")) is int else None,
+                    "sha1": str(split_file["sha1"]) if split_file.get("sha1") else None,
+                }
+                if split_file else None
+            ),
+            "split_file_id": split_file_id or None,
+            "selection_hints": {
+                "movie_file": movie_file or None,
+                "user_selected": bool(hints.get("user_selected")),
+                "keep_files": list(hints.get("keep_files") or []),
+                "wanted_pairs": [list(pair) for pair in hints.get("wanted_pairs") or []
+                                 if isinstance(pair, (list, tuple)) and len(pair) == 2],
+            },
+            "split_from": str((ctx.meta.get("task") or {}).get("split_from") or "") or None,
+        }
+
     def get_task(self, task_id: str) -> dict[str, Any]:
         from .. import confidence
 
@@ -306,7 +340,13 @@ class OverviewMixin(ServiceBase):
                         conf_dict["caps"] = eff_caps
         record["actions"] = self.task_actions(ctx)
         record["cloud_recheck"] = self._cloud_recheck_info(ctx)
-        record["manual_candidates"] = list(((ctx.meta.get("storage") or {}).get("manual_candidates") or [])) if ctx else []
+        split_context = self._split_context(ctx)
+        record["split_context"] = split_context
+        # 拆包子任务已选定单文件：存量任务里残留的整包候选不再输出，详情页不退化成父包拆分 UI
+        record["manual_candidates"] = (
+            [] if split_context is not None
+            else list(((ctx.meta.get("storage") or {}).get("manual_candidates") or [])) if ctx else []
+        )
         has_conflict = bool(ctx and ((ctx.meta.get("organize") or {}).get("pending_conflict")))
         record["sibling_conflict_count"] = len(self._sibling_conflict_tasks(ctx)) if has_conflict else 0
         record.update(self._auto_target(ctx if record["state"] == TaskState.PENDING_APPROVAL.value else None))

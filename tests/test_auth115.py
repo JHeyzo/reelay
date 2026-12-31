@@ -465,14 +465,14 @@ class TestCredentialStore(unittest.TestCase):
 
     def test_rate_limits_follow_system_config_without_restart(self):
         self.assertIsNone(auth115.CredentialStore().path)  # 没指定文件时只在内存里，不读本机的真实凭证
-        self.assertEqual(self.store.status()["traffic"]["share_qps"], 1.0)
-        with runtime.scope({"p115": {"share_qps": 0.5, "risk_cooldown_sec": 60}}), \
+        self.assertEqual(self.store.status()["traffic"]["share_qps"], 0.5)  # 双进程叠加校准后的默认
+        with runtime.scope({"p115": {"share_qps": 0.25, "risk_cooldown_sec": 60}}), \
                 patch("reelay.providers.storage.auth115.rate.time.sleep") as sleep:
-            self.assertEqual(self.store.status()["traffic"]["share_qps"], 0.5)
+            self.assertEqual(self.store.status()["traffic"]["share_qps"], 0.25)
             self.assertEqual(errors.risk_cooldown_sec(), 60)
-            self.store._wait_for_request("share")  # 限流器按新的速率工作：两次请求至少间隔 2 秒
+            self.store._wait_for_request("share")  # 限流器按新的速率工作：两次请求至少间隔 4 秒
             self.store._wait_for_request("share")
-            self.assertAlmostEqual(sleep.call_args.args[0], 2.0, delta=0.1)
+            self.assertAlmostEqual(sleep.call_args.args[0], 4.0, delta=0.1)
 
     def test_rate_lane_and_risk_cooldown(self):
         self.assertEqual(self.store._request_lane("https://proapi.115.com/open/ufile/files"), "open")

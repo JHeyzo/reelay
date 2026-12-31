@@ -8,11 +8,53 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import Any
 
 from .. import source_importer, tracker_probe
 from .base import ServiceBase
+
+log = logging.getLogger("reelay.media_search")
+
+MAX_WANTED_EPISODE = 5000
+
+
+def _normalize_wanted(
+    wanted_episodes: list[int] | None,
+    wanted_pairs: list[Any] | None,
+    season: int | None,
+) -> tuple[list[int], list[list[int]]]:
+    """归一化用户勾选的想要集数：返回 (集号列表, [[季, 集], ...])。
+
+    ``wanted_pairs`` 优先（可跨季）；只有集号时用 ``season`` 补季号，季号未知则
+    pairs 为空、只保留集号，执行端按集号匹配。
+    """
+    pairs: list[list[int]] = []
+    seen: set[tuple[int, int]] = set()
+    for raw in wanted_pairs or []:
+        if not isinstance(raw, (list, tuple)) or len(raw) != 2:
+            continue
+        s, ep = raw
+        if isinstance(s, bool) or isinstance(ep, bool):
+            continue
+        try:
+            s_int, ep_int = int(s), int(ep)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= s_int <= 100 and 1 <= ep_int <= MAX_WANTED_EPISODE and (s_int, ep_int) not in seen:
+            seen.add((s_int, ep_int))
+            pairs.append([s_int, ep_int])
+    pairs.sort()
+    eps = sorted({
+        int(ep) for ep in (wanted_episodes or [])
+        if isinstance(ep, int) and not isinstance(ep, bool) and 1 <= ep <= MAX_WANTED_EPISODE
+    })
+    if pairs:
+        eps = sorted(set(eps) | {ep for _, ep in pairs})
+    elif eps and isinstance(season, int) and not isinstance(season, bool) and 0 <= season <= 100:
+        pairs = [[season, ep] for ep in eps]
+    return eps, pairs
 
 
 class MediaSearchMixin(ServiceBase):
@@ -247,8 +289,17 @@ class MediaSearchMixin(ServiceBase):
         save_dir_alias: str | None = None,
         season: int | None = None,
         replace_task_id: str | None = None,
+        wanted_episodes: list[int] | None = None,
+        wanted_pairs: list[Any] | None = None,
     ) -> dict[str, Any]:
-        """多源统一提交：解析选中条目的磁力/电驴并跳过审片直接进入 115 转存队列。"""
+        """多源统一提交：解析选中条目的磁力/电驴并跳过审片直接进入 115 转存队列。
+
+        ``wanted_episodes`` / ``wanted_pairs`` 为用户（或补集逻辑）明确只要的集数：
+        多集包只转存这些集。选择上下文双写持久化——``extra.structured_media``
+        随原始消息落库，任务创建后再回写 ``storage.selection_hints``
+        （``{wanted_pairs, wanted_episodes, user_selected: True}``），执行/重试
+        时选集逻辑据此过滤，不再整包重复转存已入库集。
+        """
         src = (source or "").strip().lower()
         _, owners = await self._all_searchable_descriptors()
         owner = owners.get(src)
@@ -277,15 +328,74 @@ class MediaSearchMixin(ServiceBase):
                 season=season,
             )
 
-        return await self.submit_message(
+        extra = dict(payload.get("extra") or {})
+        structured = extra.get("structured_media")
+        eff_season = season
+        if eff_season is None and isinstance(structured, dict):
+            raw_season = structured.get("season")
+            if isinstance(raw_season, int) and not isinstance(raw_season, bool):
+                eff_season = raw_season
+        wanted_eps, wanted_prs = _normalize_wanted(wanted_episodes, wanted_pairs, eff_season)
+        hints: dict[str, Any] = {}
+        if wanted_eps or wanted_prs:
+            hints = {
+                "wanted_pairs": wanted_prs,
+                "wanted_episodes": wanted_eps,
+                "user_selected": True,
+            }
+            if isinstance(structured, dict):
+                extra["structured_media"] = {
+                    **structured,
+                    "wanted_episodes": wanted_eps,
+                    "wanted_pairs": wanted_prs,
+                }
+            extra["selection_hints"] = hints
+
+        task = await self.submit_message(
             payload["text"],
             urls=payload["urls"],
             save_dir_alias=save_dir_alias,
             source=payload["source"],
-            extra=payload.get("extra") or {},
+            extra=extra,
             auto_approve=True,
             replace_task_id=replace_task_id,
         )
+        if hints:
+            self._persist_wanted_hints(str(task.get("task_id") or ""), hints)
+            try:
+                return self.get_task(str(task.get("task_id") or ""))
+            except Exception:  # noqa: BLE001 - 回读失败不影响已入队任务
+                return task
+        return task
+
+    def _persist_wanted_hints(self, task_id: str, hints: dict[str, Any]) -> None:
+        """把 wanted 选择回写进任务 ``storage.selection_hints`` 并落库。
+
+        任务此时已入队、可能正被 Worker 领取，用乐观并发 ``update_task_context``
+        写入，版本冲突时重读重试；最终失败也不抛错——``extra.selection_hints``
+        已随原始消息持久化，可作兜底来源。
+        """
+        if not task_id:
+            return
+        for _ in range(3):
+            try:
+                ctx = self.store.get_task(task_id)
+                if ctx is None:
+                    return
+                storage = ctx.ns("storage")
+                existing = storage.get("selection_hints")
+                merged = {**(existing if isinstance(existing, dict) else {}), **hints}
+                if existing == merged:
+                    return
+                storage["selection_hints"] = merged
+                self.store.update_task_context(ctx)
+                return
+            except ValueError:
+                continue  # 版本冲突：重读后重试
+            except Exception as exc:  # noqa: BLE001
+                log.warning("回写 wanted selection_hints 失败（任务 %s）：%s", task_id, exc)
+                return
+        log.warning("回写 wanted selection_hints 多次版本冲突（任务 %s），保留 extra 兜底", task_id)
 
     async def media_probe(
         self,

@@ -109,7 +109,7 @@ export function BackfillDialog({
             </span>
           </DialogTitle>
           <DialogDescription>
-            只搜已播出且库里没有的集数（自动跳过已入库集），多源按画质/中字偏好与 Tracker 活种择优，缺集较多时优先整季包。
+            只搜已播出且库里没有的集数（自动跳过已入库集），多源按画质/中字偏好与 Tracker 活种择优；缺集较多时优先整季包，缺 1–2 集且只有多集包时也会选用多集包、只转存缺集。
           </DialogDescription>
         </DialogHeader>
 
@@ -140,6 +140,44 @@ export function BackfillDialog({
                 ) : null}
               </div>
             </div>
+            {result.tasks.length ? (
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium text-muted-foreground">将用以下资源补集：</p>
+                {result.tasks.map((task, idx) => (
+                  <div
+                    key={task.task_id ?? `${task.source}-${idx}`}
+                    className="space-y-1 rounded-lg border border-border/75 bg-background/60 px-3 py-2"
+                  >
+                    {(task.names?.length ? task.names : [`${task.source} 资源（${task.items} 条）`]).map((name) => (
+                      <p key={name} className="break-all font-mono text-xs leading-5 text-foreground">{name}</p>
+                    ))}
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="rounded bg-primary/15 px-1.5 py-0.5 font-mono font-medium text-primary-ink">
+                        补 {compactEpisodes(task.episodes)}
+                      </span>
+                      {task.is_pack ? (
+                        <span className="rounded bg-secondary px-1.5 py-0.5 font-medium text-foreground/85">
+                          多集包 · 只转存缺集
+                        </span>
+                      ) : null}
+                      {task.presumed_coverage ? (
+                        <span className="rounded bg-warn/15 px-1.5 py-0.5 font-medium text-warn-ink">
+                          全集包 · 推测覆盖
+                        </span>
+                      ) : null}
+                      <span className="text-muted-foreground">来源 {task.source}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            {result.errors?.length ? (
+              <div className="space-y-1 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-ink">
+                {result.errors.map((err) => (
+                  <p key={err} className="break-words">{err}</p>
+                ))}
+              </div>
+            ) : null}
           </div>
         ) : preview ? (
           <div className="space-y-4 py-1 text-sm">
