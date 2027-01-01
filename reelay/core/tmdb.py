@@ -160,12 +160,52 @@ def search(kind: str, title: str, year: int | None, *, language: str, timeout: f
     return _cached(("search", kind, normalize(title), year, language), load)
 
 
+def alternative_titles(kind: str, tmdb_id: int, *, timeout: float) -> list[str]:
+    """条目的别名列表（字幕组译名常只出现在别名里，如「画完这个再去死」之于《描绘直至生命尽头》）。
+
+    电影接口回 ``titles``、剧集接口回 ``results``，两种都认。失败回空表，不阻断匹配。
+    """
+    def load():
+        try:
+            data = _request(f"/{kind}/{int(tmdb_id)}/alternative_titles", {}, timeout=timeout)
+        except Exception:  # noqa: BLE001 - 别名只是补强，拿不到按无别名处理
+            return []
+        rows = data.get("results") or data.get("titles") or []
+        return [str(row["title"]).strip() for row in rows
+                if isinstance(row, dict) and str(row.get("title") or "").strip()]
+    return _cached(("alternative_titles", kind, int(tmdb_id)), load)
+
+
+def _alias_score(title: str, kind: str, candidate: dict, *, timeout: float) -> tuple[float, str | None]:
+    """查询名与候选别名的最高相似度及命中的别名；无别名命中回 (0, None)。"""
+    tmdb_id = candidate.get("id")
+    if type(tmdb_id) is not int:
+        return 0.0, None
+    canonical = {normalize(candidate.get(key)) for key in
+                 ("title", "name", "original_title", "original_name")} - {""}
+    best, best_alias = 0.0, None
+    for alias in alternative_titles(kind, tmdb_id, timeout=timeout):
+        if normalize(alias) in canonical:
+            continue  # 与规范名/原名相同的不算别名，年份冲突等约束照旧
+        value = title_similarity(title, {"name": alias})
+        if value > best:
+            best, best_alias = value, alias
+    return best, best_alias
+
+
 def best_match(kind: str, title: str, year: int | None, *, language: str,
                timeout: float) -> tuple[dict | None, list[dict]]:
-    """返回 (可接受的最佳候选或 None, 前 3 个候选摘要)。"""
+    """返回 (可接受的最佳候选或 None, 前 3 个候选摘要)。
+
+    规范名/原名比对不过线时，再拿前 3 个候选的 TMDB 别名比对：字幕组译名与 TMDB
+    中文名完全不同、只登记在别名里的作品（如「启程的魔王城」=《离巢的魔王城》）
+    靠这一步认对；别名相似度同样要过接受线，年份冲突同样拒绝。
+    """
     title = strip_season_suffix(title)
     if not _without_year_tokens(normalize(title)):
         return None, []  # 纯年份不是片名，不搜也不匹配
+    if re.fullmatch(r"0\d+|\d+\s*[-~～]\s*\d+", title.strip()):
+        return None, []  # 「01」「01-12」是集号/集数段，不是片名
     ranked = []
     for index, candidate in enumerate(search(kind, title, year, language=language, timeout=timeout)):
         value, accepted = score(title, year, candidate)
@@ -176,7 +216,22 @@ def best_match(kind: str, title: str, year: int | None, *, language: str,
     for value, _, accepted, candidate in ranked:
         if accepted:
             return {**candidate, "_kind": kind, "_score": round(value, 2)}, summary
-        break  # 只看最高分；最高分不可接受时不退而求其次
+        break  # 只看最高分；最高分不可接受时不退而求其次（别名比对除外，见下）
+    # 别名命中的条目规范名相似度可能接近 0、被打分排序挤到后面：按搜索顺序的前 3 条也查别名
+    pool = {id(c): c for _, _, _, c in ranked[:3]}
+    pool.update({id(c): c for _, _, _, c in sorted(ranked, key=lambda item: -item[1])[:3]})
+    for candidate in pool.values():
+        found = candidate_year(candidate)
+        alias_value, alias = _alias_score(title, kind, candidate, timeout=timeout)
+        # 别名精确命中是强身份信号：字幕组/AI 给的年份常错（如存量 2024 vs TMDB 2026），
+        # 不因年份冲突拒绝；非精确的别名相似仍受年份冲突约束
+        if year and found and abs(year - found) > 1 and alias_value < 0.99:
+            continue
+        exact_year = bool(year and found == year)
+        if alias and (alias_value >= ACCEPT_SCORE or (exact_year and alias_value >= ACCEPT_SCORE_YEAR)):
+            value = alias_value + (0.1 if exact_year else 0.0)
+            return {**candidate, "_kind": kind, "_score": round(value, 2),
+                    "_matched_alias": alias}, summary
     return None, summary
 
 

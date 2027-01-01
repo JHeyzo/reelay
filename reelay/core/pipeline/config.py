@@ -177,7 +177,7 @@ class _ConfigMixin(_PipelineState):
         采用新结果并重算置信度；已入库任务的片名、路径与去重键都已落地，只在片名不变时补海报。
         """
         refreshed = 0
-        for state in (TaskState.PENDING_APPROVAL, TaskState.DONE):
+        for state in (TaskState.PENDING_APPROVAL, TaskState.NEED_MANUAL, TaskState.DONE):
             for _, ctx in self.store.iter_task_contexts(state):
                 if await self._refresh_task(ctx, state):
                     refreshed += 1
@@ -213,6 +213,7 @@ class _ConfigMixin(_PipelineState):
             fresh.ns("library")["preview"] = self.display_target(self.target_preview(fresh))
             ctx = fresh
         elif state == TaskState.NEED_MANUAL:
+            confidence.apply(fresh)
             fresh.ns("library")["preview"] = self.display_target(self.target_preview(fresh))
             ctx = fresh
         else:

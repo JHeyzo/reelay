@@ -76,6 +76,30 @@ class TestFansubParse(unittest.TestCase):
         f = regex_fields("名称：繁花 (2023)\n第 1-3 集 4K")
         self.assertEqual((f["title"], f["episodes"]), ("繁花", [1, 2, 3]))
 
+    def test_pure_numeric_segment_is_episode_not_candidate(self):
+        # 「中文名 / 01」：01 是集号，绝不能作片名候选拿去搜 TMDB
+        f = regex_fields("[字幕组] 画完这个再去死 / 01 [1080p]", source="mikan")
+        self.assertEqual(f["title_candidates"], ["画完这个再去死"])
+        self.assertEqual(f["episodes"], [1])
+
+    def test_bare_episode_range_parsed_not_candidate(self):
+        # 裸集数段 01-12 是集数范围：解析为 1..12 集，片名不带尾巴、候选不含数字段
+        for text in ("[字幕组] 画完这个再去死 01-12 [1080p][简繁内封]",
+                     "[字幕组] 启程的魔王城 / 01-12 [1080p]"):
+            f = regex_fields(text, source="mikan")
+            self.assertEqual(f["episodes"], list(range(1, 13)), text)
+            self.assertTrue(all(any(ch.isalpha() for ch in c) for c in f["title_candidates"]), text)
+        f = regex_fields("[字幕组] 画完这个再去死 / Egakimi 01-12 [1080p]", source="mikan")
+        self.assertEqual(f["title_candidates"], ["画完这个再去死", "Egakimi"])
+        self.assertEqual(f["episodes"], list(range(1, 13)))
+
+    def test_real_stock_title_slash_range(self):
+        # 存量实证格式：无空格斜杠双名 + S01 + 竖线后裸集数段
+        f = regex_fields("[7³ACG] 画完这个再去死/Kore Kaite Shine S01 | 01-12 [简繁字幕] BDrip 1080p AV1 OPUS 2.0",
+                         source="mikan")
+        self.assertEqual(f["title_candidates"], ["画完这个再去死", "Kore Kaite Shine"])
+        self.assertEqual((f["season"], f["episodes"]), (1, list(range(1, 13))))
+
     def test_anime_source_defaults_anime(self):
         for source in ("mikan", "nyaa_anime", "dmhy"):
             self.assertEqual(regex_fields("某动画电影 2026", source=source)["media_type"], "anime")

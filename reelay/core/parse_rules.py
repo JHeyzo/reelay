@@ -351,6 +351,32 @@ def _is_spec_token(value: str) -> bool:
     return bool(parts) and all(_SPEC_RE.match(part) for part in parts)
 
 
+# 纯数字段多半是集号而不是片名：「中文名 / 01」「中文名 01-12」。带前导零的单集与集数段
+# 一律不当候选；无前导零的纯数字（如《86》《1917》）只在有其他候选时才让位。
+_EP_SEGMENT_RE = re.compile(r"(\d{1,4})(?:\s*[-~～]\s*(\d{1,4}))?")
+
+
+def is_episode_segment(value: str) -> tuple[int, int] | None:
+    """整段是集号（``01``）或集数段（``01-12``）时返回 (起, 止)，否则 None。"""
+    match = _EP_SEGMENT_RE.fullmatch((value or "").strip())
+    if not match:
+        return None
+    start = int(match.group(1))
+    end = int(match.group(2)) if match.group(2) else start
+    if match.group(2) is None and not match.group(1).startswith("0"):
+        return None  # 无前导零的单个纯数字可能是真片名（86 / 1917），不当集号吞掉
+    if not (1 <= start <= end <= start + 999) or start in (480, 576, 720, 1080, 2160) \
+            or (1900 <= start <= 2099 and 1900 <= end <= 2099):
+        return None
+    return start, end
+
+
+def is_dirty_candidate(value: str) -> bool:
+    """候选名是集号/集数段/纯标点：拿它搜 TMDB 只会误配，不能当片名。"""
+    text = (value or "").strip()
+    return not text or is_episode_segment(text) is not None or not any(ch.isalpha() for ch in text)
+
+
 def _clean_candidate(value: str) -> str:
     """清洗一个候选片名：剥规格尾巴、季/部分后缀、年份括号与尾部集号。"""
     text = " ".join((value or "").split()).strip(" -·•:：/（(【[】)]★")
@@ -362,8 +388,11 @@ def _clean_candidate(value: str) -> str:
             text = head.strip()
         else:
             break
+    # 尾部裸集数段整段剥掉：「中文名 01-12」「Romaji 01~12」，不能只剥后半截留下「中文名 01」
+    text = re.sub(r"[\s/]\d{1,4}\s*[-~～]\s*\d{1,4}(?:v\d+)?\s*$", "", text)
     text = re.sub(r"\s*[-–—]\s*\d{1,4}(?:v\d+)?\s*$", "", text)  # 尾部裸集号
     text = re.sub(r"[~～]\s*\d{1,4}\s*$", "", text)
+    text = re.sub(r"[\s/]0\d{1,3}(?:v\d+)?\s*$", "", text)  # 尾部带前导零的裸集号
     text = re.sub(r"\s*[（(](?:OVA|OAD|SP|剧场版|電影版)[)）]?\s*$", "", text, flags=re.I)
     text = _SEASON_TAIL_RE.sub("", text).strip(" -·•:：/")
     return text
@@ -372,8 +401,9 @@ def _clean_candidate(value: str) -> str:
 def _candidate_variants(value: str) -> list[str]:
     """一个名字段展开成候选：原名、剥篇章后缀版、中英并列拆分版。"""
     cleaned = _clean_candidate(value)
-    if not cleaned or _is_spec_token(cleaned) or re.fullmatch(r"(?:19|20)\d{2}", cleaned):
-        return []
+    if not cleaned or _is_spec_token(cleaned) or re.fullmatch(r"(?:19|20)\d{2}", cleaned) \
+            or is_episode_segment(cleaned) is not None:
+        return []  # 「01」「01-12」是集号/集数段，不是片名候选
     out = [cleaned]
     no_paren = re.sub(r"\s*[（(][^()（）]*[)）]?\s*$", "", cleaned).strip()
     if no_paren and no_paren != cleaned:
@@ -481,6 +511,7 @@ def fansub_fields(line: str, source: str | None = None) -> dict | None:
             # 标题段到第一个规格括号、集号横线或规格括号组为止
             cut = len(rest)
             for pattern in (r"\s*\[", r"\s*【", r"\s+[-–—]\s*\d{1,4}(?:v\d+)?(?:\s*[-~～]\s*\d{1,4})?(?=\s*(?:\[|\(|【|$))",
+                            r"\s+\d{1,4}\s*[-~～]\s*\d{1,4}(?:v\d+)?(?=\s*(?:\[|\(|【|$))",
                             r"\s*\((?:web|bd|blu|1080|720|2160|4k)",
                             r"\s+(?i:S\d{1,2}E\d{1,4}|EP?\d{3,4}(?!\d)|\d{3,4}p\b|(?:19|20)\d{2}\b)",
                             r"\s*[（(](?:19|20)\d{2}[)）]"):
@@ -503,8 +534,19 @@ def fansub_fields(line: str, source: str | None = None) -> dict | None:
             start, end = int(dash.group(1)), int(dash.group(2) or dash.group(1))
             if start <= end <= start + 999:
                 episodes.update(range(start, end + 1))
+    if not episodes:
+        # 裸集数段：「中文名 01-12 [1080p]」「中文名 / Romaji 01~12」——是集数范围，不是片名的一部分
+        bare = re.search(r"(?<![\d\[])(\d{1,4})\s*[-~～]\s*(\d{1,4})(?=\s*(?:\[|\(|【|$))", body)
+        if bare:
+            span = is_episode_segment(f"{bare.group(1)}-{bare.group(2)}")
+            if span:
+                episodes.update(range(span[0], span[1] + 1))
     candidates: list[str] = []
     for segment in re.split(r"\s*/\s*|\s*\|\s*", title_part):
+        span = is_episode_segment(segment)
+        if span:  # 「中文名 / 01」「中文名 / 01-12」：斜杠后是集号段，记集数不作候选
+            episodes.update(range(span[0], span[1] + 1))
+            continue
         candidates += _candidate_variants(segment)
         # 「English - 中文名 (Pinyin)」横线并列：各段也作候选，中文段优先排前
         dash_parts = [part for part in re.split(r"\s+[-–—]\s+", segment) if part.strip()]
@@ -514,6 +556,10 @@ def fansub_fields(line: str, source: str | None = None) -> dict | None:
                 extra += _candidate_variants(re.sub(r"\s*[（(][^()（）]*[)）]\s*$", "", part))
             candidates = [c for c in extra if re.search(r"[\u4e00-\u9fff]", c)] + candidates + extra
     candidates = list(dict.fromkeys(candidates))
+    # 纯数字候选（01 / 86 这类）在有真名候选时一律让位；只剩它时保留（可能是真片名）
+    named = [c for c in candidates if any(ch.isalpha() for ch in c)]
+    if named:
+        candidates = named
     # 中文候选优先（TMDB 中文名命中率最高），其余保持原序
     candidates.sort(key=lambda c: 0 if re.search(r"[\u4e00-\u9fff]", c) else 1)
     candidates = candidates[:6]
@@ -565,6 +611,9 @@ def regex_fields(text: str, rules: dict | None = None, source: str | None = None
         fields["title_candidates"] = [custom["title"]]
     elif not fields["title_candidates"] and fields["title"]:
         fields["title_candidates"] = [fields["title"]]
+    named = [c for c in fields["title_candidates"] if not is_dirty_candidate(c)]
+    if named:
+        fields["title_candidates"] = named
     # 看不出是剧集时不猜电影：留空，由 TMDB（剧集与电影都搜）和读取分享补上
     if source in ANIME_SOURCES or (fansub and fansub["anime_hint"]):
         fields["media_type"] = "anime"

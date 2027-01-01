@@ -85,6 +85,8 @@ def _title_tokens(title: str | None) -> set[str]:
 def _tmdb_title_mismatch(tmdb: dict) -> bool:
     """TMDB 规范名与来源标题（中文名/英文原名）无任何共同字词：大概率误认（如黄蜂→学校2021、
     Vampire Princess Miyu→唐纳1988），降级转人工。任一对有共同词元即放行，译名差异靠原名对齐。"""
+    if tmdb.get("matched_alias"):
+        return False  # 别名命中已过相似度接受线，规范名与译名无共同字是这类作品的常态
     sources = [_title_tokens(tmdb.get("source_title")), _title_tokens(tmdb.get("alt_title"))]
     canonicals = [_title_tokens(tmdb.get("canonical_title")), _title_tokens(tmdb.get("canonical_original"))]
     sources = [t for t in sources if t]

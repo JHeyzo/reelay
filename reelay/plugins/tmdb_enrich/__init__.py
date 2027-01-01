@@ -10,7 +10,10 @@ AI 判为影视资源又判为广告时，带分享或电驴链接且 TMDB 匹�
 
 - 配了 TMDB API Key（管理台「设置」）：走真实搜索（标准库 urllib，无需额外依赖）。
 - 未配：降级放行（沿用 AI 标题），不阻断主流程。
-- anime：有季/集信息先按剧集搜，未命中再按电影搜（动画电影）。
+- 带季/集的一律只按剧集搜、动漫默认只按剧集搜，禁止配到电影条目（同名电影误认是
+  存量误配主因）；只有明说「剧场版/动画电影」的动漫才允许搜电影。
+- 识别逻辑升级时 bump ``IDENTIFY_VERSION``：存量里未匹配、或动漫/带季集却配了电影的
+  任务会在启动补跑时自动重识别（见 ``needs_refresh``），不用逐条手动点重新识别。
 """
 
 from __future__ import annotations
@@ -18,19 +21,40 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from ...core import ai_identify, link_text, tmdb
+from ...core import ai_identify, link_text, parse_rules, tmdb
 from ...core.contracts import PipelineContext
 from ...core.registry import register
 
 log = logging.getLogger("reelay.plugin.tmdb")
 
+# 识别逻辑版本：bump 后存量 suspect 任务（未匹配 / 动漫或带季集配了电影 / 候选名带集号）
+# 在启动补跑时自动重识别一次。2 = 纯数字候选过滤 + 集数段解析 + 动漫禁配电影 + 别名比对；
+# 3 = 别名精确命中压过年份冲突（存量年份常错）+ 清理存量集号候选。
+IDENTIFY_VERSION = 3
 
-def search_kinds(media_type: str | None, episodic: bool) -> list[str]:
+_MOVIE_HINT_RE = None  # 延迟编译，见 _movie_hint
+
+
+def _movie_hint(ctx: PipelineContext) -> bool:
+    """明说剧场版/动画电影才允许动漫搜电影；普通番剧（含无集数合集）禁配 movie。"""
+    global _MOVIE_HINT_RE
+    if _MOVIE_HINT_RE is None:
+        import re
+        _MOVIE_HINT_RE = re.compile(r"剧场版|劇場版|電影版|电影版|动画电影|動畫電影|the\s+movie|movie\s*版", re.I)
+    p = ctx.parsed
+    texts = [ctx.raw.text or "", (p.title if p else "") or ""]
+    texts += [str(c) for c in ((p.raw_fields or {}).get("title_candidates") or []) if p]
+    return any(_MOVIE_HINT_RE.search(text) for text in texts)
+
+
+def search_kinds(media_type: str | None, episodic: bool, movie_hint: bool = False) -> list[str]:
+    if episodic:
+        return ["tv"]  # 带季/集禁止配电影，哪怕 AI 判成了电影/动漫
     if media_type == "anime":
-        return ["tv", "movie"] if episodic else ["movie", "tv"]
-    if media_type is None and not episodic:
+        return ["movie", "tv"] if movie_hint else ["tv"]
+    if media_type is None:
         return ["tv", "movie"]  # 识别不出类型（如 AI 降级）：两边都搜，取更像的
-    if media_type == "tv" or episodic:
+    if media_type == "tv":
         return ["tv"]
     # 判为电影但没写集数：电影搜不到时再搜剧集。消息只写片名的剧集合集常被当成电影
     return ["movie", "tv"]
@@ -139,19 +163,34 @@ class TmdbEnrich:
         return tmdb.api_key()
 
     def needs_refresh(self, ctx: PipelineContext) -> bool:
-        """配置 key 之前识别、或上次查询出错的任务，启动时补跑一次。"""
+        """启动时补跑：配置 key 之前识别、上次查询出错，或识别逻辑已升级且存量结果可疑的任务。
+
+        可疑 = 未匹配上、动漫/带季集却配了电影条目、候选名里混着集号（01 / 01-12）。
+        已用当前版本识别过的不重复跑（人工修正会先清掉 tmdb meta，照常补跑）。
+        """
         p, ns = ctx.parsed, ctx.meta.get("tmdb")
-        return bool(self._key and p and p.is_media and p.title
-                    and not ctx.meta.get("parse", {}).get("prefilter")
-                    and (ns is None or ns.get("note") or ns.get("error")))
+        if not (self._key and p and p.is_media and p.title
+                and not ctx.meta.get("parse", {}).get("prefilter")):
+            return False
+        if ns is None or ns.get("note") or ns.get("error"):
+            return True
+        if int(ns.get("identify_version") or 0) >= IDENTIFY_VERSION:
+            return False
+        episodic = bool(p.episodes) or (p.season is not None and p.season > 0)
+        candidates = [str(c) for c in (p.raw_fields or {}).get("title_candidates") or []]
+        return bool(not ns.get("matched")
+                    or (ns.get("kind") == "movie" and (p.media_type == "anime" or episodic))
+                    or any(parse_rules.is_dirty_candidate(c) for c in candidates))
 
     async def run(self, ctx: PipelineContext) -> bool:
         p = ctx.parsed
         if not p or not p.is_media or not p.title or ctx.meta.get("parse", {}).get("prefilter"):
             return True
 
+        old_ns = dict(ctx.meta.get("tmdb") or {})
         ns = ctx.ns("tmdb")
         ns.clear()
+        ns["identify_version"] = IDENTIFY_VERSION
         alt_title = _extract_alt_title(ctx)
         if not self._key:
             ns["matched"] = False
@@ -171,9 +210,19 @@ class TmdbEnrich:
         timeout = runtime.get("tmdb.timeout", 10)
         hit, candidates = None, []
         unknown = p.media_type is None
-        # S00 且无正片集数（如电影/特别篇条目）按非分集处理，允许先查电影再查剧集
+        # S00 且无正片集数（如电影/特别篇条目）按非分集处理
         has_positive_ep = bool(p.episodes) or (p.season is not None and p.season > 0)
-        kinds = search_kinds(p.media_type, has_positive_ep)
+        kinds = search_kinds(p.media_type, has_positive_ep, _movie_hint(ctx))
+        # 存量重识别：旧结果可疑（未匹配 / 动漫或带季集配了电影）时 p.title 可能已被
+        # 误配的规范名覆盖，用旧记录的来源标题重新查，别拿错名再查一遍
+        suspect = bool(old_ns) and (not old_ns.get("matched")
+                                     or (old_ns.get("kind") == "movie"
+                                         and (p.media_type == "anime" or has_positive_ep)))
+        source_title = str(old_ns.get("source_title") or "").strip()
+        if suspect and source_title and source_title != title \
+                and not parse_rules.is_dirty_candidate(source_title):
+            title = link_text.mask_credentials(
+                link_text.metadata_text(source_title), link_text.task_credentials(ctx), mask="").strip() or title
         imdb_id = str(
             (p.raw_fields or {}).get("imdb_id")
             or ((ctx.raw.extra or {}).get("structured_media") or {}).get("imdb_id")
@@ -186,7 +235,8 @@ class TmdbEnrich:
                 hit = await asyncio.to_thread(tmdb.find_by_imdb, imdb_id, language=language, timeout=timeout)
 
             # 2) 多候选名查询：字幕组三名（中/日/罗马音）+ 英文原名逐个查，取最高分；
-            #    精确命中（>=1.0）才提前停，避免 tv 先误配（如你的名字）挡住 movie 正解
+            #    精确命中（>=1.0）才提前停。类型范围严格按 search_kinds，不再扩散到
+            #    movie+tv 两边都搜（动漫/带季集配到同名电影就是这么来的）
             if not hit:
                 queries = [title]
                 for cand in (p.raw_fields or {}).get("title_candidates") or []:
@@ -194,10 +244,15 @@ class TmdbEnrich:
                         queries.append(cand.strip())
                 if alt_title:
                     queries.append(alt_title)
-                queries = list(dict.fromkeys(
-                    q for q in queries if tmdb.normalize(q)))[:4]
-                query_kinds = list(dict.fromkeys([*kinds, "movie", "tv"])) \
-                    if (unknown or len(queries) > 1 or not has_positive_ep) else kinds
+                queries = list(dict.fromkeys(q for q in queries if tmdb.normalize(q)))
+                named = [q for q in queries if not parse_rules.is_dirty_candidate(q)]
+                queries = (named or queries)[:4]  # 集号候选（01 / 01-12）不拿去搜
+                if named and isinstance((p.raw_fields or {}).get("title_candidates"), list):
+                    # 存量候选里的集号顺手清掉，免得下次升级又被判 suspect 重跑
+                    p.raw_fields["title_candidates"] = [
+                        c for c in p.raw_fields["title_candidates"]
+                        if isinstance(c, str) and not parse_rules.is_dirty_candidate(c)]
+                query_kinds = kinds
                 # 第二季起的年份是本季年份、长篇集数年份是播出年份，都不是 TMDB 首播年，带年份会误杀
                 query_year = None if (p.season or 0) >= 2 or (p.episodes and max(p.episodes) > 100) else p.year
                 for query in queries:
@@ -240,9 +295,11 @@ class TmdbEnrich:
                     ai_year = hint.get("year") if type(hint.get("year")) is int else query_year
                     ai_kinds = search_kinds(
                         hint.get("media_type") if hint.get("media_type") in ("movie", "tv", "anime") else p.media_type,
-                        has_positive_ep or bool(hint.get("episodes")))
-                    for query in dict.fromkeys(ai_queries):
-                        for kind in dict.fromkeys([*ai_kinds, "movie", "tv"]):
+                        has_positive_ep or bool(hint.get("episodes")) or type(hint.get("season")) is int,
+                        _movie_hint(ctx))
+                    for query in dict.fromkeys(
+                            q for q in ai_queries if not parse_rules.is_dirty_candidate(q)):
+                        for kind in ai_kinds:
                             found, found_candidates = await asyncio.to_thread(
                                 tmdb.best_match, kind, query, ai_year, language=language, timeout=timeout)
                             if found and (hit is None or found["_score"] > hit["_score"]):
@@ -265,6 +322,9 @@ class TmdbEnrich:
         ns["candidates"] = candidates
         if not hit:
             ns["matched"] = False
+            if suspect:
+                p.title = title  # 旧规范名是误配产物，重识别仍未命中时还原来源标题
+                p.raw_fields.pop("tmdbid", None)
             ctx.log(f"TMDB 无可信匹配「{title}」，保留原标题")
             await asyncio.to_thread(_apply_site_fallback, ctx, alt_title=alt_title)
             return True
@@ -279,7 +339,8 @@ class TmdbEnrich:
         ns.update(matched=True, tmdbid=hit.get("id"), kind=hit["_kind"], score=hit["_score"],
                   source_title=title, alt_title=alt_title or None,
                   canonical_title=canonical,
-                  canonical_original=hit.get("original_title") or hit.get("original_name"))
+                  canonical_original=hit.get("original_title") or hit.get("original_name"),
+                  matched_alias=hit.get("_matched_alias"))
         if unknown or (p.media_type == "movie" and hit["_kind"] == "tv") or (
             p.media_type == "tv" and hit["_kind"] == "movie" and not has_positive_ep
         ):
@@ -323,7 +384,8 @@ class TmdbEnrich:
         # 电影搜索结果没有 origin_country：保留 AI 从正文「地区」得到的值，不能清空。
         if countries:
             p.origin_country = countries
-        ctx.log(f"TMDB 匹配：{canonical} ({year}) tmdbid={hit.get('id')} 相似度 {hit['_score']}")
+        ctx.log(f"TMDB 匹配：{canonical} ({year}) tmdbid={hit.get('id')} 相似度 {hit['_score']}"
+                + (f"（别名「{hit['_matched_alias']}」命中）" if hit.get("_matched_alias") else ""))
         if p.is_ad and p.has_link() and not ctx.meta.get("parse", {}).get("ad_by_user"):
             p.is_ad = False
             ctx.log("AI 判为广告，但消息带资源链接且 TMDB 已匹配，按影视资源继续")

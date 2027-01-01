@@ -45,7 +45,9 @@ class TestTmdbMatching(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(candidates[0]["id"], 2)
 
     def test_year_conflict_and_low_similarity_are_rejected(self):
-        with patch.object(tmdb, "_request", return_value={"results": self.RESULTS}):
+        def fake(path, params, *, timeout):
+            return {"results": []} if path.endswith("/alternative_titles") else {"results": self.RESULTS}
+        with patch.object(tmdb, "_request", side_effect=fake):
             self.assertIsNone(tmdb.best_match("movie", "流浪地球2", 2030, language="zh-CN", timeout=1)[0])
             self.assertIsNone(tmdb.best_match("movie", "毫不相干", None, language="zh-CN", timeout=1)[0])
 
@@ -81,9 +83,13 @@ class TestTmdbMatching(unittest.IsolatedAsyncioTestCase):
             tmdb.search("movie", "流浪地球2", 2023, language="zh-CN", timeout=1)
         self.assertTrue(seen[0].startswith("https://tmdb.example/3/search/movie?"))
 
-    def test_anime_searches_tv_then_movie(self):
-        self.assertEqual(search_kinds("anime", True), ["tv", "movie"])
-        self.assertEqual(search_kinds("anime", False), ["movie", "tv"])
+    def test_anime_and_episodic_never_match_movie(self):
+        # 动漫/带季集禁配 movie：同名电影误认是存量误配主因
+        self.assertEqual(search_kinds("anime", True), ["tv"])
+        self.assertEqual(search_kinds("anime", False), ["tv"])
+        self.assertEqual(search_kinds("anime", False, movie_hint=True), ["movie", "tv"])
+        self.assertEqual(search_kinds("movie", True), ["tv"])
+        self.assertEqual(search_kinds(None, True), ["tv"])
         self.assertEqual(search_kinds("movie", False), ["movie", "tv"])
         self.assertEqual(search_kinds(None, False), ["tv", "movie"])
 
@@ -272,3 +278,104 @@ class TestYearTokenMisidentification(unittest.IsolatedAsyncioTestCase):
         score, detail = confidence.assess(ctx2)
         self.assertIn("tmdb_title_mismatch", detail["caps"])
         self.assertLessEqual(score, 0.45)
+
+
+class TestAliasMatching(unittest.IsolatedAsyncioTestCase):
+    """字幕组译名只登记在 TMDB 别名里：规范名比对不过线时靠 alternative_titles 认对。"""
+
+    # 实证两条：画完这个再去死 = 描绘直至生命尽头（tv 287028）、启程的魔王城 = 离巢的魔王城（tv 337733）
+    CASES = [
+        ("画完这个再去死", {"id": 287028, "name": "描绘直至生命尽头", "original_name": "描く死",
+                            "first_air_date": "2026-01-01", "genre_ids": [16]}),
+        ("启程的魔王城", {"id": 337733, "name": "离巢的魔王城", "original_name": "魔王城の出発",
+                          "first_air_date": "2026-01-01", "genre_ids": [16]}),
+    ]
+
+    def setUp(self):
+        tmdb._CACHE.clear()
+        no_details = patch.object(tmdb, "details", return_value={})
+        no_details.start()
+        self.addCleanup(no_details.stop)
+
+    def _fake_request(self, alias, candidate):
+        def fake(path, params, *, timeout):
+            if path.endswith("/alternative_titles"):
+                return {"id": candidate["id"],
+                        "results": [{"iso_3166_1": "CN", "title": alias, "type": ""}]}
+            return {"results": [candidate]}
+        return fake
+
+    def test_alias_hit_accepted(self):
+        for alias, candidate in self.CASES:
+            tmdb._CACHE.clear()
+            with patch.object(tmdb, "_request", side_effect=self._fake_request(alias, candidate)):
+                hit, _ = tmdb.best_match("tv", alias, None, language="zh-CN", timeout=1)
+            self.assertEqual((hit["id"], hit["_matched_alias"]), (candidate["id"], alias))
+
+    def test_alias_exact_overrides_year_conflict(self):
+        # 存量实证：来源年份 2024、TMDB 首播 2026，别名精确命中不因年份差拒绝
+        alias, candidate = self.CASES[0]
+        with patch.object(tmdb, "_request", side_effect=self._fake_request(alias, candidate)):
+            hit, _ = tmdb.best_match("tv", alias, 2024, language="zh-CN", timeout=1)
+        self.assertEqual(hit["id"], 287028)
+
+    def test_alias_miss_still_rejected(self):
+        alias, candidate = self.CASES[0]
+        with patch.object(tmdb, "_request", side_effect=self._fake_request("毫不相干的别名", candidate)):
+            hit, _ = tmdb.best_match("tv", alias, None, language="zh-CN", timeout=1)
+        self.assertIsNone(hit)
+
+    def test_pure_numeric_query_never_searches(self):
+        with patch.object(tmdb, "_request") as request:
+            self.assertIsNone(tmdb.best_match("tv", "01", None, language="zh-CN", timeout=1)[0])
+            self.assertIsNone(tmdb.best_match("tv", "01-12", None, language="zh-CN", timeout=1)[0])
+        request.assert_not_called()
+
+    async def test_anime_episodic_only_queries_tv_and_alias_end_to_end(self):
+        from reelay.core import confidence
+
+        alias, candidate = self.CASES[0]
+        ctx = message(text=f"[字幕组] {alias} 01-12 [1080p]\nhttps://115.com/s/abc123?password=abcd")
+        ctx.parsed = ParsedResource(
+            is_media=True, title=alias, media_type="anime", episodes=list(range(1, 13)),
+            share_code="abc123",
+            raw_fields={"title_candidates": [alias, "01", "01-12"]})
+        paths = []
+        fake = self._fake_request(alias, candidate)
+
+        def recording(path, params, *, timeout):
+            paths.append(path)
+            return fake(path, params, timeout=timeout)
+
+        with secret_store.override(tmdb_api_key="k"), \
+                patch.object(tmdb, "_request", side_effect=recording):
+            await TmdbEnrich().run(ctx)
+        self.assertTrue(all("/movie" not in path for path in paths), paths)  # 禁配 movie
+        self.assertEqual((ctx.parsed.title, ctx.meta["tmdb"]["tmdbid"]), ("描绘直至生命尽头", 287028))
+        self.assertEqual(ctx.meta["tmdb"]["matched_alias"], alias)
+        confidence.apply(ctx)
+        self.assertNotIn("tmdb_title_mismatch", ctx.meta["confidence"]["caps"])
+
+    def test_needs_refresh_only_suspect_stock(self):
+        hook = TmdbEnrich()
+
+        def ctx_with(ns, **parsed_kwargs):
+            ctx = message()
+            ctx.parsed = ParsedResource(is_media=True, title="某番", media_type="anime",
+                                        episodes=[1], **parsed_kwargs)
+            if ns is not None:
+                ctx.meta["tmdb"] = ns
+            return ctx
+
+        with secret_store.override(tmdb_api_key="k"):
+            # 未匹配 / 动漫配了电影 / 候选带集号：旧版本存量自动重识别
+            self.assertTrue(hook.needs_refresh(ctx_with({"matched": False})))
+            self.assertTrue(hook.needs_refresh(ctx_with({"matched": True, "kind": "movie"})))
+            self.assertTrue(hook.needs_refresh(ctx_with(
+                {"matched": True, "kind": "tv"},
+                raw_fields={"title_candidates": ["某番", "01"]})))
+            # 正常匹配的存量与已用当前版本识别过的不重复跑
+            self.assertFalse(hook.needs_refresh(ctx_with({"matched": True, "kind": "tv"})))
+            from reelay.plugins.tmdb_enrich import IDENTIFY_VERSION
+            self.assertFalse(hook.needs_refresh(ctx_with(
+                {"matched": False, "identify_version": IDENTIFY_VERSION})))

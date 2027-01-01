@@ -18,6 +18,7 @@ from .media import episode_of, is_extra, resolution_name, size_text
 log = logging.getLogger("reelay.link_preview")
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_MOVIE_HINT_RE = re.compile(r"剧场版|劇場版|電影版|电影版|动画电影|動畫電影|the\s+movie|movie\s*版", re.I)
 
 _LINK_PREVIEW_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -189,12 +190,15 @@ def _tmdb_enrich_preview(
     if not tmdb.api_key():
         return out
 
-    if media_type == "tv" or has_episodes:
-        kinds = ["tv", "movie"] if not has_episodes else ["tv"]
+    if has_episodes:
+        kinds = ["tv"]  # 带集数禁止配电影
+    elif media_type == "anime":
+        # 动漫默认只搜剧集；明说剧场版/动画电影才允许电影（与 tmdb_enrich 同规则）
+        kinds = ["movie", "tv"] if _MOVIE_HINT_RE.search(title or "") else ["tv"]
+    elif media_type == "tv":
+        kinds = ["tv", "movie"]
     elif media_type == "movie":
         kinds = ["movie", "tv"]
-    elif media_type == "anime":
-        kinds = ["tv", "movie"] if has_episodes else ["movie", "tv"]
     else:
         kinds = ["movie", "tv"]
 
