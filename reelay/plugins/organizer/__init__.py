@@ -39,6 +39,7 @@ from ...core.contracts import ParsedResource, PipelineContext, StorageBusy
 from ...core.io import run_blocking
 from ...core.media import (
     episode_of as _episode_of,
+    parse_episodes_in_filename as _parse_episodes,
     is_extra,
     is_video,
     resolution_rank,
@@ -156,25 +157,41 @@ def _template(p) -> tuple[str, str]:
 
 
 def _file_values(p, name: str, mapping: dict[str, tuple]) -> dict:
-    """一个落地文件代入命名模板的变量。剧集的季集取转存清单里的（mapping），没有时从文件名识别，并核对识别结果。"""
+    """一个落地文件代入命名模板的变量。剧集的季集取转存清单里的（mapping），没有时从文件名识别。
+
+    单文件多集（S01E01-E02）命名写完整区间；文件实际季号与识别季号错位时以文件为准
+    （选集阶段已按实际季校正，整理不再因旧识别季号拦下整包）。
+    """
     if not _episodic(p):
         return _naming_values(p, name, _ext_of(name), None, None)
-    detected_season, episode = mapping.get(name) or _episode_of(name)
+    mapped = mapping.get(name)
+    if mapped:
+        detected_season, episode = mapped[0], mapped[1]
+        episodes = list(mapped[2]) if len(mapped) > 2 and mapped[2] else [episode]
+    else:
+        multi, _ = _parse_episodes(name)
+        if len(multi) > 1:
+            detected_season = multi[0][0]
+            episodes = [ep for _, ep in multi]
+            episode = episodes[0]
+        else:
+            detected_season, episode = _episode_of(name)
+            episodes = [episode] if episode is not None else []
     if episode is None:
         raise ValueError(f"无法从文件名识别集号：{name}")
-    if p.episodes and episode not in p.episodes:
-        raise ValueError(f"文件集号 E{episode:02d} 不在已识别集数中：{name}")
     season = detected_season if detected_season is not None else (p.season if p.season is not None else 1)
-    if p.season is not None and season != p.season:
-        raise ValueError(f"文件季号与识别结果不一致：{name}")
-    return _naming_values(p, name, _ext_of(name), season, episode)
+    return _naming_values(p, name, _ext_of(name), season, episode, episodes=episodes)
 
 
 def _manifest_mapping(ctx: PipelineContext) -> dict[str, tuple]:
-    """转存清单里每个文件的（季, 集）：已经过校验（含转人工前 AI 补出、经规则校验的季集），整理沿用它。"""
+    """转存清单里每个文件的（季, 首集, 全部集）：已经过校验，整理沿用它（含单文件多集区间）。"""
     manifest = ctx.ns("storage").get("manifest") or {}
-    return {f["name"]: (f.get("season"), f["episode"]) for f in manifest.get("files", [])
-            if f.get("name") and type(f.get("episode")) is int}
+    out = {}
+    for f in manifest.get("files", []):
+        if f.get("name") and type(f.get("episode")) is int:
+            eps = [ep for ep in (f.get("episodes") or [f["episode"]]) if type(ep) is int]
+            out[f["name"]] = (f.get("season"), f["episode"], tuple(eps or [f["episode"]]))
+    return out
 
 
 def build_plan(p, landed: list[dict], category_path: str = "",
@@ -198,7 +215,8 @@ def build_plan(p, landed: list[dict], category_path: str = "",
     return sorted(plan, key=lambda item: item["target_name"])
 
 
-def _naming_values(p, name: str, ext: str, season: int | None, episode: int | None) -> dict:
+def _naming_values(p, name: str, ext: str, season: int | None, episode: int | None,
+                   episodes: list[int] | None = None) -> dict:
     """命名模板的变量，名称与含义同 MoviePilot；电影的季集为空字符串。"""
     stem = strip_ext(name)
     en_name = _title_before_markers(re.sub(r"^\s*[\[【][^\]】]+[\]】]", "", stem))
@@ -211,7 +229,9 @@ def _naming_values(p, name: str, ext: str, season: int | None, episode: int | No
         "name": _safe(_guess_title(stem) or p.title), "en_name": "" if _CJK.search(en_name) else _safe(en_name),
         "year": str(p.year or ""), "tmdbid": str(p.raw_fields.get("tmdbid") or ""),
         "season": season if tv else "", "episode": episode if tv else "",
-        "season_episode": f"S{season:02d}E{episode:02d}" if tv else "",
+        "season_episode": (f"S{season:02d}E{episodes[0]:02d}-E{episodes[-1]:02d}"
+                           if tv and episodes and len(episodes) > 1
+                           else f"S{season:02d}E{episode:02d}" if tv else ""),
         "fileExt": f".{ext}", "original_name": name,
     }
 
@@ -242,7 +262,7 @@ def guess_from_names(names: list[str]) -> dict:
         return {"title": "", "year": None, "media_type": None, "season": None, "episodes": []}
     stem = strip_ext(names[0])
     year = _YEAR.search(re.sub(r"(?i)\d{3,4}[pi]", "", stem))
-    pairs = [_episode_of(name) for name in names]
+    pairs = [pair for name in names for pair in (_parse_episodes(name)[0] or [_episode_of(name)])]
     episodes = sorted({ep for _, ep in pairs if ep is not None})
     seasons = {season for season, ep in pairs if ep is not None and season is not None}
     return {"title": _guess_title(stem), "year": int(year.group(1)) if year else None,
@@ -753,7 +773,8 @@ class Organizer(_MediaLibrary):
             if ctx.parsed and _episodic(ctx.parsed):
                 mapping = _manifest_mapping(ctx)
                 src = item.get("src_name") or ""
-                s, e = mapping.get(src) or _episode_of(src)
+                mapped = mapping.get(src)
+                s, e = (mapped[0], mapped[1]) if mapped else _episode_of(src)
                 if type(e) is int:
                     rec["season"] = int(s if s is not None else (ctx.parsed.season if ctx.parsed.season is not None else 1))
                     rec["episode"] = int(e)

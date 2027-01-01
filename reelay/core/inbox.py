@@ -14,7 +14,7 @@ from typing import Any
 
 from . import ai, confidence, release, tmdb, works
 from .contracts import PipelineContext
-from .media import RESOLUTION_LABELS, incoming_pair_rank, is_episodic, pairs_text, planned_pairs
+from .media import RESOLUTION_LABELS, incoming_pair_rank, is_episodic, pairs_text, planned_pairs, seasons_of
 
 ACTIONS = {"approve": "建议批准", "reject": "建议忽略", "review": "需要你看一下"}
 # 每次请 AI 措辞的条数：输出随条数线性增长，太多会超时
@@ -44,29 +44,104 @@ def candidate(ctx: PipelineContext) -> dict:
     return {"resolution": p.resolution, "release": p.release, "size": release.size_bytes(p.size)}
 
 
+def _coverage(ctx: PipelineContext) -> set:
+    """任务覆盖范围：已探测季集优先；整季包按季（S01-S03 展开），电影为单点。"""
+    p = ctx.parsed
+    pairs = set(planned_pairs(ctx))
+    if pairs:
+        return {("pair", s, e) for s, e in pairs}
+    seasons = [s for s in ((p.raw_fields or {}).get("seasons") or []) if type(s) is int]
+    if not seasons:
+        seasons = seasons_of(ctx.raw.text or "")
+    if seasons:
+        return {("season", s) for s in seasons}
+    if is_episodic(p, ctx.meta.get("tmdb")):
+        return {("season", p.season if p.season is not None else 1)}
+    return {("movie",)}
+
+
+def _covers(a: set, b: set) -> bool:
+    """a 是否覆盖 b 的任一部分：季覆盖该季全部集，集只覆盖同集。"""
+    for item in b:
+        if item in a:
+            return True
+        if item[0] == "pair" and ("season", item[1]) in a:
+            return True
+        if item[0] == "season" and any(x[0] == "pair" and x[1] == item[1] for x in a):
+            return True
+    return False
+
+
+def _quality_key(ctx: PipelineContext, coverage: set) -> tuple:
+    """每单位覆盖的质量：清晰度、非合并文件、每季体积。单季高码率包优于低码率全集包。"""
+    p = ctx.parsed
+    size = release.size_bytes(p.size) or 0
+    units = max(1, len({x[1] for x in coverage if x[0] in ("season", "pair")}) or 1)
+    note = str((ctx.meta.get("share") or {}).get("note") or "")
+    multi_penalty = 0 if "单文件多集" in note else 1
+    from .media import resolution_rank
+    return (resolution_rank(p.resolution), multi_penalty, size / units)
+
+
 def pick_versions(contexts: list[PipelineContext], prefs: dict) -> dict[str, dict]:
     """task_id → {count, best, best_task_id}；只有一个版本的不出现在结果里。
 
-    已确认无法访问的分享不参与比较：它再符合偏好也转存不了，不能因此让可用的版本被建议忽略。
+    同一作品覆盖重叠的任务归一组（单季包与全集包也算重复版本），按每季质量贪心选
+    最优集合：三个单季高码率包可以同时是最优，全集低码率包被建议忽略；同集多版本
+    则只选一个。已确认无法访问的分享不参与比较。
     """
-    groups: dict[tuple, list[PipelineContext]] = {}
+    by_show: dict[tuple, list[PipelineContext]] = {}
     for ctx in contexts:
         if (ctx.meta.get("share") or {}).get("status") == "unavailable":
             continue
-        key = version_key(ctx)
-        if key:
-            groups.setdefault(key, []).append(ctx)
+        p = ctx.parsed
+        show = show_key(p.title, p.raw_fields.get("tmdbid")) if p else None
+        if show:
+            by_show.setdefault(show, []).append(ctx)
     result = {}
-    for items in groups.values():
+    for items in by_show.values():
         if len(items) < 2:
             continue
-        items = sorted(items, key=lambda c: c.raw.received_at)
-        best = items[0]
-        for ctx in items[1:]:
-            if release.compare(candidate(ctx), candidate(best), prefs) > 0:
-                best = ctx
-        for ctx in items:
-            result[ctx.task_id] = {"count": len(items), "best": ctx is best, "best_task_id": best.task_id}
+        coverage = {ctx.task_id: _coverage(ctx) for ctx in items}
+        # 重叠连通分组：不重叠的同作品任务（如不同季单集）互不干扰
+        groups: list[list[PipelineContext]] = []
+        for ctx in sorted(items, key=lambda c: c.raw.received_at):
+            hits = [group for group in groups
+                    if any(_covers(coverage[ctx.task_id], coverage[other.task_id])
+                           or _covers(coverage[other.task_id], coverage[ctx.task_id])
+                           for other in group)]
+            if not hits:
+                groups.append([ctx])
+            else:
+                hits[0].append(ctx)
+                for extra in hits[1:]:  # 全集包同时与多个单季组重叠时合并成一组
+                    hits[0].extend(extra)
+                    groups.remove(extra)
+        for group in groups:
+            if len(group) < 2:
+                continue
+            ranked = sorted(group, key=lambda c: _quality_key(c, coverage[c.task_id]), reverse=True)
+            # 同质量时用 release 偏好细排（字幕/HDR/音轨/片源）
+            for i in range(len(ranked)):
+                for j in range(i + 1, len(ranked)):
+                    if _quality_key(ranked[i], coverage[ranked[i].task_id]) == \
+                            _quality_key(ranked[j], coverage[ranked[j].task_id]) and \
+                            release.compare(candidate(ranked[j]), candidate(ranked[i]), prefs) > 0:
+                        ranked[i], ranked[j] = ranked[j], ranked[i]
+            selected: list[PipelineContext] = []
+            covered: set = set()
+            for ctx in ranked:
+                cov = coverage[ctx.task_id]
+                # 已被更高质量集合完全覆盖的不选；有新增覆盖的选入最优集合
+                if cov and all(_covers(covered, {item}) for item in cov):
+                    continue
+                selected.append(ctx)
+                covered |= cov
+            best_id = selected[0].task_id if selected else ranked[0].task_id
+            for ctx in group:
+                result[ctx.task_id] = {"count": len(group), "best": ctx in selected,
+                                       "best_task_id": best_id,
+                                       "selected": [c.task_id for c in selected]}
     return result
 
 
@@ -212,7 +287,7 @@ def rule_text(f: dict, act: str) -> str:
         if f.get("episodes") and not f.get("new_episodes"):
             parts.append(f"{pairs_text(f['episodes'], with_season=with_season)} 都已入库")
         else:
-            parts.append(f"同一集还有 {f['versions']['count'] - 1} 个版本，另一个更符合偏好")
+            parts.append(f"覆盖重叠的还有 {f['versions']['count'] - 1} 个版本，推荐组合更符合偏好")
     else:
         version = f"（{f['version']}）" if f["version"] else ""
         if f.get("new_episodes"):
@@ -220,7 +295,7 @@ def rule_text(f: dict, act: str) -> str:
         else:
             parts.append(f"库里还没有{version}")
         if f.get("versions"):
-            parts.append(f"同一集 {f['versions']['count']} 个版本中最符合偏好")
+            parts.append(f"覆盖重叠的 {f['versions']['count']} 个版本中属于推荐组合")
         if f["subscribed"]:
             parts.append("在你的订阅里")
     return "；".join(parts)

@@ -29,7 +29,7 @@ import urllib.parse
 from typing import Any
 
 from . import link_text
-from .media import CN_NUMBER, RESOLUTION_TOKEN, resolution_name, season_of
+from .media import CN_NUMBER, RESOLUTION_TOKEN, resolution_name, season_of, seasons_of
 
 FIELDS = ("title", "year", "season", "episodes", "resolution", "size")
 LABELS = {"title": "片名", "year": "年份", "season": "季", "episodes": "集", "resolution": "分辨率", "size": "大小"}
@@ -591,6 +591,7 @@ def regex_fields(text: str, rules: dict | None = None, source: str | None = None
         "title_candidates": [],
         "year": int(next(group for group in year.groups() if group)) if year else None,
         "season": season_of(metadata),
+        "seasons": seasons_of(metadata),
         "episodes": _generic_episodes(metadata),
         "resolution": resolution_name(metadata),
         "size": f"{size.group(1)} {(size.group(2) or size.group(3)).upper()}B" if size else None,

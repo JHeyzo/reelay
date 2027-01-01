@@ -196,17 +196,25 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
     wanted_hint = _wanted_hint_pairs(hints)
     wanted_episodes = None if wanted_hint is not None else _wanted_hint_episodes(hints)
     wanted_seasons = {s for s, _ in wanted_hint} if wanted_hint else set()
+    # 季号错位自动校正：消息标的季在分享里一集都没有、实际文件季号明确时，以文件为准
+    # （发布名标 S01 实际装 S03 这类整包错位）；指定补集 wanted 时不校正，缺集仍转人工。
+    declared_season = parsed.season
+    season_corrected = None
+    if (declared_season is not None and marked and declared_season not in marked
+            and not wanted_hint and not wanted_episodes and chosen is None):
+        season_corrected = {'from': declared_season, 'to': sorted(marked)}
+        declared_season = next(iter(marked)) if len(marked) == 1 else None
     # wanted_pairs 跨季、或与消息季号不一致时按多季分组，否则仍走单季（wanted 唯一季也可定季）
     cross_season_wanted = bool(wanted_hint) and (
         len(wanted_seasons) > 1
-        or (parsed.season is not None and wanted_seasons != {parsed.season}))
+        or (declared_season is not None and wanted_seasons != {declared_season}))
     groups: dict[tuple[int, int], list[dict]] = {}
     multi_items: list[tuple[dict, list[tuple[int, int]]]] = []
-    if not cross_season_wanted and (parsed.season is not None or len(marked) <= 1 or chosen is not None
+    if not cross_season_wanted and (declared_season is not None or len(marked) <= 1 or chosen is not None
                                     or len(wanted_seasons) == 1):
         # 单季：消息指定的季、分享里唯一的季、AI 按消息选出的那一季，或 wanted 指定的唯一季；
         # 文件名不带季号的视为该季
-        season = parsed.season if parsed.season is not None else (
+        season = declared_season if declared_season is not None else (
             chosen if chosen is not None else (
                 next(iter(wanted_seasons)) if len(wanted_seasons) == 1
                 else (next(iter(marked)) if marked else 1)))
@@ -221,7 +229,7 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
     else:
         # 跨多季的合集：按文件名中的季号逐季转存；不带季号的文件无法判断属于哪一季
         # （wanted_pairs / 消息已给出唯一季时，不带季号的按该季算）
-        bare_season = parsed.season if parsed.season is not None else (
+        bare_season = declared_season if declared_season is not None else (
             next(iter(wanted_seasons)) if len(wanted_seasons) == 1 else None)
         bare = [item.get('name', '') for item, ps, _ in detected if any(s is None for s, _ in ps)]
         if bare and bare_season is None:
@@ -240,7 +248,7 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
         raise NeedsManual(f'分享内没有第 {season} 季的视频')
     if wanted_episodes is not None:
         # wanted_episodes 的季号：消息指定的季、单季分组的季，或分享里唯一的季；定不下来转人工
-        wanted_season = parsed.season if parsed.season is not None else (
+        wanted_season = declared_season if declared_season is not None else (
             season if season is not None else (next(iter(marked)) if len(marked) == 1 else None))
         if wanted_season is None:
             raise NeedsManual(f'分享包含多季 {sorted(marked)}，wanted_episodes 未指定季号，需人工确认')
@@ -268,22 +276,39 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
     if scope_pairs is not None:
         groups = {pair: items for pair, items in groups.items() if pair in scope_pairs}
         multi_items = [(item, ps) for item, ps in multi_items if set(ps) & scope_pairs]
-    # 先剔除已入库或超出选择范围的单文件多集：仅当确实需要接收（含缺集或潜在洗版）该合并文件时才转人工
+    # 单文件多集（S01E01-E02 合并文件）：季集明确、同季连续、不与单集文件重叠时自动接收，
+    # 整理命名写 S01E01-E02，Jellyfin 按多集识别；部分已入库或洗版合并文件仍转人工，
+    # 避免覆盖已入库集或把合并文件当单集洗版。
     stored_set = {(int(s), int(ep)) for s, ep in stored}
+    accepted_multi: list[tuple[dict, list[tuple[int, int]]]] = []
     for item, ps in multi_items:
         relevant = [p for p in ps if scope_pairs is None or p in scope_pairs]
-        # user_selected 指定补集时已入库不拦截（允许洗版），单文件多集覆盖 wanted 集仍转人工
-        needed_in_item = [p for p in relevant
-                          if p not in stored_set or (user_selected and wanted_hint)]
-        upgradable_in_item = [
-            p for p in relevant
-            if p in stored_set and upgrade_check
-            and (base_r := int(upgrade_check.get(f'{p[0]}:{p[1]}') or 0)) > 0
-            and file_resolution_rank(item) > base_r
-        ]
-        if needed_in_item or upgradable_in_item:
+        if not relevant:
+            continue
+        if relevant != ps:
+            # 选择范围只覆盖合并文件的一部分集：整文件接收会藏掉范围外集数，转人工
+            span = pairs_text(ps, with_season=True)
+            raise NeedsManual(f'单文件多集「{item.get("name", "")}」（覆盖 {span}）超出本次选择范围，需人工确认')
+        seasons_in = {s for s, _ in relevant}
+        eps_in = sorted(ep for _, ep in relevant)
+        contiguous = eps_in == list(range(eps_in[0], eps_in[-1] + 1))
+        if len(seasons_in) != 1 or not contiguous or set(relevant) & set(groups):
             span = pairs_text(ps, with_season=True)
             raise NeedsManual(f'分享内存在单文件多集「{item.get("name", "")}」（覆盖 {span}），需人工确认')
+        already = [p for p in relevant if p in stored_set]
+        if already and len(already) < len(relevant) and not (user_selected and wanted_hint):
+            span = pairs_text(ps, with_season=True)
+            raise NeedsManual(f'单文件多集「{item.get("name", "")}」（覆盖 {span}）部分集已入库，需人工确认')
+        if already and upgrade_check and not (user_selected and wanted_hint):
+            upgradable = [
+                p for p in relevant
+                if (base_r := int(upgrade_check.get(f'{p[0]}:{p[1]}') or 0)) > 0
+                and file_resolution_rank(item) > base_r
+            ]
+            if upgradable:
+                span = pairs_text(ps, with_season=True)
+                raise NeedsManual(f'单文件多集「{item.get("name", "")}」（覆盖 {span}）疑似洗版，需人工确认')
+        accepted_multi.append((item, relevant))
     # 开启剧集洗版时，先对已入库的重叠集按实际文件清晰度检查是否可升级，再执行普通去重；
     # 用户已显式指定补集（user_selected + wanted）即已确认洗版，不再拦下复核
     if upgrade_check and not (user_selected and wanted_hint):
@@ -313,17 +338,18 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
                 missing_pairs=missing_after_stored,
             )
     # wanted 指定时只选 wanted 集：user_selected 时已入库不拦截（洗版），否则仍减已入库
+    multi_pairs = {p for _, ps in accepted_multi for p in ps}
     if wanted_hint and user_selected:
-        wanted = sorted(set(groups))
+        wanted = sorted(set(groups) | multi_pairs)
     else:
-        wanted = sorted(set(groups) - stored_set)
+        wanted = sorted((set(groups) | multi_pairs) - stored_set)
     if not wanted:
-        covered = set(groups) | {p for _, ps in multi_items for p in ps if scope_pairs is None or p in scope_pairs}
+        covered = set(groups) | multi_pairs
         raise AlreadyStored(f'分享内第 {season} 季的 {len(covered)} 集均已入库' if season is not None
                             else f'分享内 {len({s for s, _ in covered})} 季共 {len(covered)} 集均已入库')
     dropped = set(hints.get('drop', []))
     by_pair: dict[tuple[int, int], dict] = {}
-    for s, ep in wanted:
+    for s, ep in [pair for pair in wanted if pair in groups]:
         items = groups[(s, ep)]
         label = f'第 {ep} 集' if season is not None else f'第 {s} 季第 {ep} 集'
         kept = [x for x in items if x.get('name') not in dropped]
@@ -335,9 +361,21 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
         if any(resolution_rank(x.get('name')) > rank for x in items if x is not kept[0]):
             raise NeedsManual(f'方案保留的{label}版本清晰度低于被丢弃的版本')
         by_pair[(s, ep)] = kept[0]
-    files = [{**by_pair[pair], 'season': pair[0], 'episode': pair[1]} for pair in wanted]
+    files = [{**by_pair[pair], 'season': pair[0], 'episode': pair[1]}
+             for pair in wanted if pair in by_pair]
+    wanted_set = set(wanted)
+    for item, ps in accepted_multi:
+        kept_ps = [pair for pair in ps if pair in wanted_set]
+        if kept_ps:
+            files.append({**item, 'season': kept_ps[0][0], 'episode': kept_ps[0][1],
+                          'episodes': [ep for _, ep in kept_ps]})
+    files.sort(key=lambda f: (f.get('season') or 0, f.get('episode') or 0))
     season, episodes = summarize_pairs(wanted)
-    return {'files': files, 'episodes': episodes, 'season': season, 'pairs': [list(pair) for pair in wanted]}
+    result = {'files': files, 'episodes': episodes, 'season': season,
+              'pairs': [list(pair) for pair in wanted]}
+    if season_corrected:
+        result['season_corrected'] = season_corrected
+    return result
 
 
 def file_record(item: dict) -> dict:
@@ -392,10 +430,13 @@ def _describe_videos(videos: list[dict], parsed, *, tmdb_ns: dict | None = None)
         result.update(season=selection['season'], episodes=selection['episodes'], pairs=selection['pairs'])
         if selection['pairs']:
             result['pair_ranks'] = {
-                f"{f['season']}:{f['episode']}": file_resolution_rank(f)
-                for f in selection['files']
-                if type(f.get('season')) is int and type(f.get('episode')) is int
+                f"{f['season']}:{ep}": file_resolution_rank(f)
+                for f in selection['files'] if type(f.get('season')) is int
+                for ep in (f.get('episodes') or [f.get('episode')])
+                if type(ep) is int
             }
+            if selection.get('season_corrected'):
+                result['season_corrected'] = selection['season_corrected']
     except NeedsManual as exc:
         result.update(status='issue', note=str(exc))
     return result

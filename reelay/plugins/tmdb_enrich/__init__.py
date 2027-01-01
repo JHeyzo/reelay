@@ -29,8 +29,10 @@ log = logging.getLogger("reelay.plugin.tmdb")
 
 # 识别逻辑版本：bump 后存量 suspect 任务（未匹配 / 动漫或带季集配了电影 / 候选名带集号）
 # 在启动补跑时自动重识别一次。2 = 纯数字候选过滤 + 集数段解析 + 动漫禁配电影 + 别名比对；
-# 3 = 别名精确命中压过年份冲突（存量年份常错）+ 清理存量集号候选。
-IDENTIFY_VERSION = 3
+# 3 = 别名精确命中压过年份冲突（存量年份常错）+ 清理存量集号候选；
+# 4 = 存量整串发布名重切字幕组候选 + 多译名最具体候选优先；
+# 5 = 年份放宽须真实片名重叠（防脏标题靠年份误认），低分已匹配存量自动重识别。
+IDENTIFY_VERSION = 5
 
 _MOVIE_HINT_RE = None  # 延迟编译，见 _movie_hint
 
@@ -178,7 +180,8 @@ class TmdbEnrich:
             return False
         episodic = bool(p.episodes) or (p.season is not None and p.season > 0)
         candidates = [str(c) for c in (p.raw_fields or {}).get("title_candidates") or []]
-        return bool(not ns.get("matched")
+        low_score = bool(ns.get("matched") and ns.get("score") is not None and float(ns["score"]) < 0.85)
+        return bool(not ns.get("matched") or low_score
                     or (ns.get("kind") == "movie" and (p.media_type == "anime" or episodic))
                     or any(parse_rules.is_dirty_candidate(c) for c in candidates))
 
@@ -216,6 +219,7 @@ class TmdbEnrich:
         # 存量重识别：旧结果可疑（未匹配 / 动漫或带季集配了电影）时 p.title 可能已被
         # 误配的规范名覆盖，用旧记录的来源标题重新查，别拿错名再查一遍
         suspect = bool(old_ns) and (not old_ns.get("matched")
+                                     or (old_ns.get("score") is not None and float(old_ns["score"]) < 0.85)
                                      or (old_ns.get("kind") == "movie"
                                          and (p.media_type == "anime" or has_positive_ep)))
         source_title = str(old_ns.get("source_title") or "").strip()

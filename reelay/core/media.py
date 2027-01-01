@@ -178,6 +178,23 @@ def season_of(text: str) -> int | None:
     return cn_number(match.group(1)) if match.group(1) else int(match.group(2) or match.group(3))
 
 
+_SEASON_RANGE_RE = re.compile(
+    r'(?i)(?<![a-z0-9])(?:S|Season[ ._-]*)(\d{1,2})\s*[-~～]\s*(?:S|Season[ ._-]*)?(\d{1,2})(?!\d)'
+    r'|第\s*(\d{1,2})\s*[-~～]\s*(\d{1,2})\s*季')
+
+
+def seasons_of(text: str) -> list[int]:
+    """正文写明的全部季号：S01-S03 / Season 1-3 / 第1-3季展开为区间，否则单季或空。"""
+    match = _SEASON_RANGE_RE.search(text or '')
+    if match:
+        start = int(match.group(1) or match.group(3))
+        end = int(match.group(2) or match.group(4))
+        if 0 < start <= end <= start + 50:
+            return list(range(start, end + 1))
+    season = season_of(text)
+    return [season] if season is not None else []
+
+
 # --------------------------------------------------------------------------- #
 # 文件名里的季与集
 # --------------------------------------------------------------------------- #

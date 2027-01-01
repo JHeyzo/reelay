@@ -135,14 +135,43 @@ def candidate_year(candidate: dict) -> int | None:
     return int(date[:4]) if date[:4].isdigit() else None
 
 
+def _title_overlap(query: str, candidate: dict) -> bool:
+    """查询名与候选名是否有真实重叠：CJK 二字片段或拉丁词（≥3 字母）任一共同出现。
+
+    年份精确一致时的相似度放宽（0.6）只适用于译名差异这类真重叠；脏标题靠
+    SequenceMatcher 字符巧合刷到 0.67、与候选毫无共同片段的（如丁丁全集包误认
+    《大唐名相》），不能靠年份放行。
+    """
+    wanted = _without_year_tokens(normalize(strip_season_suffix(query)))
+    if not wanted:
+        return False
+    cjk = {wanted[i:i + 2] for i in range(len(wanted) - 1)
+           if all('\u4e00' <= ch <= '\u9fff' for ch in wanted[i:i + 2])}
+    latin = {tok for tok in re.findall(r'[a-z]{3,}', (query or '').lower())}
+    for name in (candidate.get("title"), candidate.get("name"),
+                 candidate.get("original_title"), candidate.get("original_name")):
+        other = _without_year_tokens(normalize(strip_season_suffix(name)))
+        if not other:
+            continue
+        if wanted in other or other in wanted:
+            return True
+        if any(frag in other for frag in cjk):
+            return True
+        other_latin = {tok for tok in re.findall(r'[a-z]{3,}', (name or '').lower())}
+        if latin & other_latin:
+            return True
+    return False
+
+
 def score(query: str, year: int | None, candidate: dict) -> tuple[float, bool]:
-    """返回 (综合分, 是否可接受)。年份差超过 1 年直接不接受。"""
+    """返回 (综合分, 是否可接受)。年份差超过 1 年直接不接受；年份放宽须有真实片名重叠。"""
     similarity = title_similarity(query, candidate)
     found = candidate_year(candidate)
     if year and found and abs(year - found) > 1:
         return similarity - 0.5, False
     exact_year = bool(year and found == year)
-    accepted = similarity >= ACCEPT_SCORE or (exact_year and similarity >= ACCEPT_SCORE_YEAR)
+    accepted = similarity >= ACCEPT_SCORE or (
+        exact_year and similarity >= ACCEPT_SCORE_YEAR and _title_overlap(query, candidate))
     return similarity + (0.1 if exact_year else 0.0), accepted
 
 
@@ -228,7 +257,8 @@ def best_match(kind: str, title: str, year: int | None, *, language: str,
         if year and found and abs(year - found) > 1 and alias_value < 0.99:
             continue
         exact_year = bool(year and found == year)
-        if alias and (alias_value >= ACCEPT_SCORE or (exact_year and alias_value >= ACCEPT_SCORE_YEAR)):
+        if alias and (alias_value >= ACCEPT_SCORE or (exact_year and alias_value >= ACCEPT_SCORE_YEAR
+                                                 and _title_overlap(title, {"name": alias}))):
             value = alias_value + (0.1 if exact_year else 0.0)
             return {**candidate, "_kind": kind, "_score": round(value, 2),
                     "_matched_alias": alias}, summary

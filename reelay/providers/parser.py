@@ -137,7 +137,8 @@ def _regex_parse(ctx: PipelineContext) -> ParsedResource:
         magnet=magnet,
         links=links,
         reason=reason,
-        raw_fields={"share_url": share_url, "title_candidates": fields.get("title_candidates") or []},
+        raw_fields={"share_url": share_url, "title_candidates": fields.get("title_candidates") or [],
+                    "seasons": fields.get("seasons") or []},
     )
 
 
@@ -201,6 +202,9 @@ def _structured_parse(ctx: PipelineContext) -> ParsedResource | None:
     year = structured.get("year")
     if isinstance(year, int) and 1900 <= year <= 2100:
         resource.year = year
+    seasons = parse_rules.seasons_of(ctx.raw.text or "") or parse_rules.seasons_of(title)
+    if seasons:
+        resource.raw_fields["seasons"] = seasons
     if resource.media_type == "movie":
         resource.season = None
         resource.episodes = []

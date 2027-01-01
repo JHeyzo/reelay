@@ -2873,11 +2873,10 @@ class TestFourthReviewRegressions(ServiceCase):
             if cid == 0 else []
         )
         desc = describe_share(fake_share, parsed, tmdb_ns={"kind": "tv"})
-        self.assertEqual(desc["status"], "issue")
-        self.assertIn("单文件多集", desc["note"])
-
-        with self.assertRaises(NeedsManual):
-            _select_video_items([{"id": "1", "name": "Show.S01E01-E02.1080p.mkv", "size": 4096}], parsed)
+        self.assertEqual(desc["status"], "ok")  # 单文件多集自动识别，覆盖两集
+        self.assertEqual(desc["pairs"], [[1, 1], [1, 2]])
+        sel = _select_video_items([{"id": "1", "name": "Show.S01E01-E02.1080p.mkv", "size": 4096}], parsed)
+        self.assertEqual(sel["files"][0]["episodes"], [1, 2])
 
         ctx = self._tv_ctx("双集剧", 83001, [1], resolution="1080p", mode="manual", share_code="f13_s")
         ctx.meta["share"] = desc
@@ -3641,7 +3640,8 @@ class TestFifthReviewRegressions(ServiceCase):
                 iterdir=lambda cid, f=fname: [{"id": 1, "name": f, "size": 4096, "is_dir": False}] if cid == 0 else []
             )
             desc = describe_share(fake_share, parsed, tmdb_ns={"kind": "tv"})
-            self.assertEqual(desc["status"], "issue", fname)
+            self.assertEqual(desc["status"], "ok", fname)
+            self.assertEqual(desc["pairs"], [[1, 1], [1, 2], [1, 3]], fname)
             ctx = self._tv_ctx("同源剧", 95001, [1], mode="manual", share_code=f"p5_{fname}")
             ctx.meta["share"] = desc
             with self.pl.scope():
@@ -5634,7 +5634,7 @@ class TestFinalReviewBlockers(ServiceCase):
         fake_cn = types.SimpleNamespace(
             iterdir=lambda cid: [{"id": 1, "name": "Show.第01集+第02集.mkv", "size": 4096, "is_dir": False}] if cid == 0 else []
         )
-        self.assertEqual(describe_share(fake_cn, parsed_cn, tmdb_ns={"kind": "tv"})["status"], "issue")
+        self.assertEqual(describe_share(fake_cn, parsed_cn, tmdb_ns={"kind": "tv"})["status"], "ok")
         with self.assertRaises(NeedsManual):
             _select_video_items(
                 [{"id": "1", "name": "Show.第01集+第02集.mkv", "size": 4096}],
