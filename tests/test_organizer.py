@@ -503,6 +503,49 @@ class TestOrganizeOnDrive(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.deleted_files(), organize["conflicts"]), ([], []))
         self.assertTrue(all(file_id in self.drive.items for file_id in kept))
 
+    async def test_part_mismatch_auto_keeps_both_even_without_part_in_template(self):
+        """模板没写 {part}、库里已有无分部文件时，下部自动保留两份并以分部命名，不转人工。"""
+        existing = self.drive.add(0, "倚天屠龙记 (1963) 2160p.mp4")
+        ctx = self.movie("倚天屠龙记", 1963, "倚天屠龙记 下部 邵氏 4K.mp4")
+        incoming = ctx.ns("storage")["landed"][0]["id"]
+        organize = await self.organize(ctx)  # FLAT 模板无 part，默认 manual
+        self.assertTrue(organize["applied"], organize.get("error"))
+        self.assertEqual(self.deleted_files(), [])
+        self.assertIn(existing, self.drive.items)
+        self.assertEqual(self.drive.items[incoming]["name"], "倚天屠龙记 (1963) 2160p-下部.mp4")
+        self.assertEqual([c["action"] for c in organize["conflicts"]], ["keep_both"])
+
+    async def test_manual_keep_both_dedups_with_version_then_number(self):
+        """同 TMDB 多版本人工选保留两份：名字被占时先加版本标签，再占则加序号，谁都不删。"""
+        existing = self.drive.add(0, "Alien (1979) 2160p.mkv")
+        ctx = self.movie("Alien", 1979, "Alien.1979.2160p.BluRay.mkv")
+        ctx.ns("organize")["resolve"] = "keep_both"
+        organize = await self.organize(ctx)
+        self.assertTrue(organize["applied"], organize.get("error"))
+        incoming = ctx.ns("storage")["landed"][0]["id"]
+        self.assertEqual(self.drive.items[incoming]["name"], "Alien (1979) 2160p-BluRay.mkv")
+        self.assertIn(existing, self.drive.items)
+        self.assertEqual(self.deleted_files(), [])
+
+    async def test_stale_plan_with_pending_conflict_is_replanned(self):
+        """存量任务旧计划（无分部名）带待决冲突时，按当前模板重算避开冲突。"""
+        movie = "{{title}} ({{year}}){% if part %}-{{part}}{% endif %} {{videoFormat}}{{fileExt}}"
+        existing = self.drive.add(0, "倚天屠龙记 (1963) 2160p.mp4")
+        ctx = self.movie("倚天屠龙记", 1963, "倚天屠龙记 下部 邵氏 4K.mp4")
+        incoming = ctx.ns("storage")["landed"][0]["id"]
+        ctx.ns("organize").update(
+            plan=[{"src_id": incoming, "src_name": "倚天屠龙记 下部 邵氏 4K.mp4", "size": 10,
+                   "target_dir": "", "target_name": "倚天屠龙记 (1963) 2160p.mp4"}],
+            base_cid=0, relative_category="",
+            pending_conflict={"target_dir": "", "target_name": "倚天屠龙记 (1963) 2160p.mp4",
+                              "existing": {"id": str(existing), "name": "倚天屠龙记 (1963) 2160p.mp4"},
+                              "incoming": {"id": str(incoming), "name": "倚天屠龙记 下部 邵氏 4K.mp4"}})
+        organize = await self.organize(ctx, movie=movie)
+        self.assertTrue(organize["applied"], organize.get("error"))
+        self.assertEqual(self.drive.items[incoming]["name"], "倚天屠龙记 (1963)-下部 2160p.mp4")
+        self.assertIn(existing, self.drive.items)
+        self.assertNotIn("pending_conflict", organize)
+
     def test_versions_are_read_only_after_the_title(self):
         from reelay.core import runtime
         from reelay.plugins.organizer import _file_values, _same_slot

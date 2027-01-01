@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 class ActionPayload(BaseModel):
     save_dir_alias: str | None = None
-    conflict: Literal["skip", "replace"] | None = None  # 重新整理时处理文件冲突
+    conflict: Literal["keep_both", "skip", "replace"] | None = None  # 重新整理时处理文件冲突
     apply_all: bool = False  # 同一任务内其余冲突集沿用本次冲突裁决
     include_same_work: bool = False  # 一并按同一裁决处理同作品其他待处理冲突任务
     confirm_mismatch: bool = False  # 电影实测画质未高于库中版本或正片变更时的独立二次确认

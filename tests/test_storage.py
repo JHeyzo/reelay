@@ -1597,6 +1597,14 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(done.ns('organize')['conflicts'][-1]['action'], 'replace')
         self.assertIn('覆盖保存', '\n'.join(done.trail))
 
+    async def test_conflict_choice_keep_both(self):
+        ctx, existing, season, landed = await self.conflict_task()
+        await self.service.requeue_organize(ctx.task_id, conflict='keep_both')
+        done = await self.execute(ctx)
+        self.assertEqual(done.state, TaskState.DONE)
+        self.assertEqual(sorted(x['id'] for x in self.cloud.children(season)), sorted([existing['id'], landed]))
+        self.assertEqual(done.ns('organize')['conflicts'][-1]['action'], 'keep_both')
+
     async def test_conflict_choice_requires_a_pending_conflict(self):
         self.cloud.add_share('share', 'S01E01.mkv')
         self.cloud.fail_move_after_effect = True

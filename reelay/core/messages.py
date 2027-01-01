@@ -362,7 +362,7 @@ def problem_reason(ctx: PipelineContext, event: str | None = None) -> tuple[str,
             return ("库里已有同一份资源",
                     [f"库里：{(conflict.get('existing') or {}).get('name')}",
                      f"本次：{(conflict.get('incoming') or {}).get('name')}"],
-                    "选择删除本次转存的文件，或覆盖保存")
+                    "选择保留两份、删除本次转存的文件，或覆盖保存")
         error = organize.get("error")
         return "文件已经转存，整理没有完成", [error] if error else [], "识别结果有误时先点「修正」，再点「重新整理」"
     last = trail_message(ctx.trail[-1]) if ctx.trail else ""
@@ -560,7 +560,8 @@ def problem_buttons(ctx: PipelineContext) -> Buttons:
         items = [*([(f"✅ 按已到的 {partial['landed']} 个继续", callback("ap", tid))] if partial else []),
                  ("🔍 核验转存", callback("rc", tid)), ("🗑 取消任务", callback("cf", tid, "abandon"))]
     elif storage.get("landed"):
-        items = ([("🗑 删除转存文件", callback("cf", tid, "skip")), ("♻️ 覆盖保存", callback("cf", tid, "replace"))]
+        items = ([("➕ 保留两份", callback("cf", tid, "keep_both")), ("🗑 删除转存文件", callback("cf", tid, "skip")),
+                  ("♻️ 覆盖保存", callback("cf", tid, "replace"))]
                  if (ctx.meta.get("organize") or {}).get("pending_conflict") else [("📂 重新整理", callback("ro", tid))])
     elif ctx.state == TaskState.FAILED:
         items = [("🔁 重试", callback("rt", tid)), ("🙈 忽略", callback("no", tid))]
@@ -573,6 +574,7 @@ def problem_buttons(ctx: PipelineContext) -> Buttons:
 
 
 CONFLICT_CHOICES = {
+    "keep_both": ("保留两份", "两份都留在库里，本次这份按分部/版本标签改名区分，不删除任何文件"),
     "skip": ("删除转存文件", "保留库里的文件，本次转存的这份移进回收站"),
     "replace": ("覆盖保存", "库里原有的文件移进回收站，换成本次转存的这份"),
     "abandon": ("取消任务", "停止云下载并将暂存目录连同已到的文件移进回收站，任务改为忽略"),

@@ -1,4 +1,4 @@
-import { CheckSquare, FileVideo, FolderTree, Replace, Square, Trash2 } from 'lucide-react';
+import { CheckSquare, CopyPlus, FileVideo, FolderTree, Replace, Square, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -31,13 +31,17 @@ export function OrganizeConflict({ conflict }: { conflict: IOrganizeConflict }) 
   );
 }
 
-/** 卡片上的两个处理按钮；执行前用确认弹窗核对文件。 */
+/** 卡片上的处理按钮；执行前用确认弹窗核对文件。 */
 export function ConflictButtons({ conflict, busy, onChoose, size = 'sm' }: {
   conflict: IOrganizeConflict; busy: boolean; onChoose: (choice: ConflictChoice) => void; size?: 'sm' | 'default';
 }) {
   const choose = async (choice: ConflictChoice) => { if (await confirmConflict(choice, conflict)) onChoose(choice); };
   return (
     <div className="flex flex-wrap gap-2">
+      <Button type="button" size={size} disabled={busy} onClick={() => void choose('keep_both')}
+        title="两份都保留，本次这份按分部/版本标签改名区分">
+        <CopyPlus />保留两份
+      </Button>
       <Button type="button" size={size} variant="outline" disabled={busy} onClick={() => void choose('skip')}
         title="保留库里的文件，删除本次转存的这份" className="text-destructive-ink">
         <Trash2 />删除转存文件
@@ -56,8 +60,8 @@ export interface ConflictApplyOptions {
 }
 
 /**
- * 有整理冲突时的「重新整理」：直接重新整理只会再撞上同一个冲突，所以先选怎么处理——
- * 删除本次转存的文件、覆盖保存，或者（改过命名、目录设置后）按当前设置重新规划位置。
+ * 有整理冲突时的「重新整理」：先选怎么处理——保留两份（分部/版本命名去重）、
+ * 删除本次转存的文件、覆盖保存，或者按当前设置重新规划位置（弹窗显示新位置）。
  * 弹窗里已列出两份文件，选择即执行，不再二次确认。
  */
 export function ConflictDialog({
@@ -109,11 +113,11 @@ export function ConflictDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="gap-4 p-5 sm:max-w-lg">
+      <DialogContent placement="bottom" className="gap-4 p-5 sm:max-w-lg">
         <DialogHeader className="text-left">
-          <DialogTitle className="text-base">库里已有同一份资源</DialogTitle>
+          <DialogTitle className="font-serif text-base font-bold">库里已有同一份资源</DialogTitle>
           <DialogDescription className="text-[13px] leading-5">
-            整理到的位置已经有这一集（或这部电影）的文件。选一种处理方式；被替换或删除的那份会移进 115 回收站。
+            整理到的位置已经有这一集（或这部电影）的文件。分部/多版本可以保留两份并存；删除或覆盖会把一份移进 115 回收站。
           </DialogDescription>
         </DialogHeader>
         <OrganizeConflict conflict={conflict} />
@@ -131,7 +135,9 @@ export function ConflictDialog({
         ) : null}
         {canReplan ? (
           <p className="text-xs leading-5 text-muted-foreground">
-            改过命名模板或目录设置的话，也可以按当前设置重新规划位置；新位置仍然冲突时会再请你选择。
+            {conflict.replan_target_name && conflict.replan_target_name !== conflict.target_name
+              ? <>按当前命名重新规划会落到 <span className="break-all font-mono text-foreground">{conflict.replan_target_dir}/{conflict.replan_target_name}</span>，与库里那份并存。</>
+              : '也可以按当前设置重新规划位置；新位置仍然冲突时会再请你选择。'}
           </p>
         ) : null}
         <DialogFooter className="gap-2 sm:justify-between">
@@ -141,6 +147,7 @@ export function ConflictDialog({
           <div className="flex flex-col-reverse gap-2 sm:flex-row">
             <Button variant="outline" className="text-destructive-ink" onClick={() => pick('skip')}><Trash2 />删除转存文件</Button>
             <Button variant="destructive" onClick={() => pick('replace')}><Replace />覆盖保存</Button>
+            <Button onClick={() => pick('keep_both')}><CopyPlus />保留两份</Button>
           </div>
         </DialogFooter>
       </DialogContent>

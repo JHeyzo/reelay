@@ -168,8 +168,8 @@ class TestTemplates(unittest.TestCase):
         ctx.meta["storage"] = {"phase": "stored", "landed": [{"id": "9"}]}
         self.assertEqual(messages.problem_buttons(ctx), [[("📂 重新整理", "ro:t1"), ("✏️ 修正", "fx:t1")]])
         ctx.meta["organize"] = {"pending_conflict": {"existing": {"name": "a.mkv"}}}
-        self.assertEqual(messages.problem_buttons(ctx), [[("🗑 删除转存文件", "cf:t1:skip"), ("♻️ 覆盖保存", "cf:t1:replace")],
-                                                         [("✏️ 修正", "fx:t1")]])
+        self.assertEqual(messages.problem_buttons(ctx), [[("➕ 保留两份", "cf:t1:keep_both"), ("🗑 删除转存文件", "cf:t1:skip")],
+                                                         [("♻️ 覆盖保存", "cf:t1:replace"), ("✏️ 修正", "fx:t1")]])
         failed = tv()
         failed.state = TaskState.FAILED
         self.assertEqual(messages.problem_buttons(failed), [[("🔁 重试", "rt:t1"), ("🙈 忽略", "no:t1")], [("✏️ 修正", "fx:t1")]])

@@ -26,7 +26,7 @@ function DialogOverlay({
     <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
       className={cn(
-        "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed inset-0 z-50 bg-black/25 backdrop-blur-[2px] dark:bg-black/50",
+        "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] dark:bg-black/65",
         className
       )}
       {...props}
@@ -38,10 +38,13 @@ function DialogContent({
   className,
   children,
   showCloseButton = true,
+  placement = "center",
   onInteractOutside,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
+  /** bottom：底部抽屉（确认/冲突类弹窗，按钮在右下拇指区）；首帧即底部定位，不闪居中。 */
+  placement?: "center" | "bottom"
 }) {
   return (
     <DialogPortal data-slot="dialog-portal">
@@ -49,7 +52,10 @@ function DialogContent({
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          "glass-overlay glass-blur data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.97] data-[state=open]:zoom-in-[0.97] data-[state=open]:ease-(--ease-out-strong) fixed top-[50%] left-[50%] z-50 grid w-full max-sm:max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-xl p-6 shadow-overlay duration-200 max-w-lg",
+          "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=open]:ease-(--ease-out-strong) fixed left-[50%] z-50 grid w-full translate-x-[-50%] gap-4 p-6 shadow-overlay duration-200 max-w-lg",
+          placement === "bottom"
+            ? "bottom-0 max-h-[92dvh] overflow-y-auto border-t border-line-strong bg-popover text-popover-foreground rounded-t-xl rounded-b-none pb-[max(1.25rem,env(safe-area-inset-bottom))] duration-300 data-[state=open]:slide-in-from-bottom data-[state=closed]:slide-out-to-bottom max-sm:max-w-full"
+            : "glass-overlay glass-blur top-[50%] max-sm:max-w-[calc(100%-2rem)] translate-y-[-50%] rounded-xl data-[state=closed]:zoom-out-[0.97] data-[state=open]:zoom-in-[0.97]",
           className
         )}
         onInteractOutside={(e) => {

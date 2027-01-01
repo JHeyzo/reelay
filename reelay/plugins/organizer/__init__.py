@@ -440,6 +440,22 @@ class Organizer(_MediaLibrary):
         relative_category = ctx.ns("library").get("relative_category", "")
         if (ns.get("plan") and ns.get("base_cid") == ctx.save_dir_cid
                 and ns.get("relative_category", "") == relative_category):
+            # 存量任务的计划可能是旧命名规则生成的（如分部标签未进文件名），冲突后一直沿用旧计划
+            # 就会反复撞同一位置。带待决冲突时按当前模板重算：目标变了就换新计划并清掉旧冲突，
+            # 让分部/多版本自动避开；目标没变则原样返回，仍由人工在弹窗里选（含保留两份）。
+            if ns.get("pending_conflict") and ctx.parsed and not self._validate(ctx.parsed):
+                landed = ctx.ns("storage").get("landed") or []
+                if landed:
+                    try:
+                        fresh = build_plan(ctx.parsed, landed, relative_category, _manifest_mapping(ctx))
+                    except Exception:
+                        fresh = None
+                    if fresh and [(x["target_dir"], x["target_name"]) for x in fresh] != \
+                            [(x.get("target_dir"), x.get("target_name")) for x in ns["plan"]]:
+                        ns["plan"] = fresh
+                        ns.pop("pending_conflict", None)
+                        ns.pop("error", None)
+                        ctx.log("按当前命名重新规划整理位置，避开原冲突")
             return
         problem = self._validate(ctx.parsed) if ctx.parsed else "缺识别结果"
         if problem:
@@ -554,21 +570,35 @@ class Organizer(_MediaLibrary):
         记录与轨迹不会丢，也不会重复删除或误判。
         """
         name = item["target_name"]
-        if strategy == "suffix":
-            self._record_conflict(ctx, item, "suffix", others[0]["id"])
+        if strategy in ("suffix", "keep_both"):
+            # 保留两份：先用分部标签区分（下部/PART2/CD2），再用版本标签，最后才加序号；
+            # 候选逐个避开目录里已有名字，确定性去重，不删任何一份。
+            self._record_conflict(ctx, item, strategy, others[0]["id"])
             stem, dot, ext = name.rpartition(".")
             stem, ext = (stem, f".{ext}") if dot else (name, "")
             entries = target_items if target_items is not None else drive.iterdir(target_cid)
             taken = {x["name"]: _drive_id(x["id"]) for x in entries}
             if taken.get(name) in (None, source_id):
-                return "suffix", name, []  # 文件名本来就不同（如清晰度不同），两份各用自己的名字
+                return strategy, name, []  # 文件名本来就不同（如清晰度不同），两份各用自己的名字
+            info = file_info(str(item.get("src_name") or ""))
+            labels = []
+            if info["part"] and info["part"] not in stem:
+                labels.append(info["part"])
+            version = " ".join(v for v in (info["videoFormat"], info["resourceType"],
+                                           info["videoCodec"], info["audioCodec"]) if v and v not in stem)
+            if version:
+                labels.append(version)
+            for label in labels:
+                candidate = f"{stem}-{label}{ext}"
+                if taken.get(candidate) in (None, source_id):
+                    return strategy, candidate, []
             for index in range(2, 100):
                 candidate = f"{stem} ({index}){ext}"
                 if taken.get(candidate) in (None, source_id):
-                    return "suffix", candidate, []
+                    return strategy, candidate, []
             raise FileExistsError(f"同名文件过多，保留源文件：{name}")
         if strategy not in ("skip", "upgrade", "replace"):
-            raise FileExistsError(f"库里已有「{others[0].get('name')}」，请选择删除转存文件或覆盖保存")
+            raise FileExistsError(f"库里已有「{others[0].get('name')}」，请选择保留两份、删除转存文件或覆盖保存")
         prefs = runtime.get("release")
         if strategy == "replace":
             doomed = others[:1]
@@ -939,14 +969,33 @@ class Organizer(_MediaLibrary):
                         item_strategy = manual_choice
                         used_manual_resolve = True
                 if item_strategy == "manual":
-                    # 留给管理台展示两份文件，供人选择删除转存文件或覆盖保存
+                    # 分部不同不是同一份资源：入件带分部标签（下部/PART2/CD2）而目标名/库中文件没有，
+                    # 自动保留两份并以分部命名，不必转人工（模板没写 {part} 时也成立）。
+                    part = file_info(str(item.get("src_name") or ""))["part"]
+                    if part and part not in item["target_name"] and all(
+                            file_info(str(x.get("name") or ""))["part"] != part for x in others):
+                        item_strategy = "keep_both"
+                        ctx.log(f"分部「{part}」与库中文件不同，保留两份并以分部命名")
+                if item_strategy == "manual":
+                    # 留给管理台展示两份文件，供人选择保留两份、删除转存文件或覆盖保存；
+                    # 附带按当前命名重算的位置，弹窗能明确显示重新规划会落到哪。
                     existing = others[0]
-                    organize["pending_conflict"] = {
+                    pending = {
                         "target_dir": item["target_dir"], "target_name": item["target_name"],
                         "existing": {"id": str(existing["id"]), "name": existing.get("name"),
                                      "size": existing.get("size")},
                         "incoming": {"id": str(source_id), "name": item.get("src_name"), "size": current.get("size")},
                     }
+                    try:
+                        fresh = build_plan(p, [{"id": source_id, "name": item.get("src_name"),
+                                                "size": current.get("size")}],
+                                           organize.get("relative_category", ""), mapping)
+                        if fresh:
+                            pending["replan_target_dir"] = fresh[0]["target_dir"]
+                            pending["replan_target_name"] = fresh[0]["target_name"]
+                    except Exception:
+                        pass
+                    organize["pending_conflict"] = pending
                 action, target_name, removed = self._resolve_conflict(
                     ctx, item_strategy, drive, target_cid, item, source_id, current["parent_id"], others, candidate,
                     target_items=current_entries)

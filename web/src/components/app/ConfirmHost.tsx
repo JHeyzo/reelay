@@ -18,14 +18,14 @@ export function ConfirmHost() {
   const Icon = shown?.destructive ? TriangleAlert : CircleHelp;
   return (
     <Dialog open={request !== null} onOpenChange={(open) => { if (!open) request?.resolve(false); }}>
-      <DialogContent showCloseButton={false} className="gap-5 p-5 sm:max-w-md">
+      <DialogContent showCloseButton={false} placement="bottom" className="gap-5 p-5 sm:max-w-md">
         <div className="flex gap-3.5">
           <div className={cn('flex size-10 shrink-0 items-center justify-center rounded-full',
             shown?.destructive ? 'bg-destructive/10 text-destructive' : 'bg-primary/10 text-primary')}>
             <Icon className="size-5" />
           </div>
           <DialogHeader className="min-w-0 flex-1 gap-1.5 pt-1 text-left">
-            <DialogTitle className="text-base leading-6">{shown?.title}</DialogTitle>
+            <DialogTitle className="font-serif text-base font-bold leading-6">{shown?.title}</DialogTitle>
             {shown?.description ? (
               <DialogDescription className="text-[13px] leading-5">{shown.description}</DialogDescription>
             ) : null}
@@ -41,7 +41,7 @@ export function ConfirmHost() {
             ))}
           </dl>
         ) : null}
-        <DialogFooter className="gap-2">
+        <DialogFooter className="flex-row justify-end gap-2">
           <Button variant="outline" onClick={() => request?.resolve(false)}>{shown?.cancelText ?? '取消'}</Button>
           <Button variant={shown?.destructive ? 'destructive' : 'default'} autoFocus onClick={() => request?.resolve(true)}>
             {shown?.confirmText ?? '确定'}

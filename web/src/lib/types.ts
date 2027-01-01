@@ -638,6 +638,9 @@ export interface IOrganizeConflict {
   target_name: string;
   existing: IConflictFile;
   incoming: IConflictFile;
+  /** 按当前命名重新规划会落到的位置（后端冲突产生时附带，存量任务可能没有）。 */
+  replan_target_dir?: string;
+  replan_target_name?: string;
 }
 
 export interface ITransferPartial {

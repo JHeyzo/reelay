@@ -419,14 +419,14 @@ class TaskOpsMixin(ServiceBase):
         apply_all: bool = False,
         include_same_work: bool = False,
     ) -> dict[str, Any]:
-        """conflict 是库里已有同一集 / 同一部时人工的选择：skip 删除本次转存的文件，replace 覆盖保存。"""
+        """conflict 是库里已有同一集 / 同一部时人工的选择：keep_both 保留两份（分部/版本命名去重），skip 删除本次转存的文件，replace 覆盖保存。"""
         ctx = self._require_context(task_id)
         if ctx.state != TaskState.NEED_MANUAL:
             raise ConflictError("只有待人工整理任务可以重新整理")
         organize = ctx.ns("organize")
         if conflict is not None:
-            if conflict not in ("skip", "replace"):
-                raise ValueError("conflict 只能是 skip 或 replace")
+            if conflict not in ("keep_both", "skip", "replace"):
+                raise ValueError("conflict 只能是 keep_both、skip 或 replace")
             if not organize.get("pending_conflict"):
                 raise ConflictError("任务没有待处理的文件冲突")
             if save_dir_alias and save_dir_alias != ctx.save_dir_alias:
@@ -449,7 +449,7 @@ class TaskOpsMixin(ServiceBase):
             if apply_all:
                 organize["resolve_all"] = True
                 organize.pop("resolve_target", None)
-                ctx.log("管理端选择整任务删除转存文件" if conflict == "skip" else "管理端选择整任务覆盖保存")
+                ctx.log({"skip": "管理端选择整任务删除转存文件", "replace": "管理端选择整任务覆盖保存"}.get(conflict, "管理端选择整任务保留两份"))
             else:
                 organize.pop("resolve_all", None)
                 organize["resolve_target"] = {
@@ -459,7 +459,8 @@ class TaskOpsMixin(ServiceBase):
                 }
                 existing = (pending.get("existing") or {}).get("name")
                 ctx.log(f"管理端选择删除本次转存的文件，保留库里的「{existing}」" if conflict == "skip"
-                        else f"管理端选择覆盖保存，替换库里的「{existing}」")
+                        else f"管理端选择覆盖保存，替换库里的「{existing}」" if conflict == "replace"
+                        else f"管理端选择保留两份，与库里的「{existing}」并存")
         else:
             organize.pop("resolve", None)
             organize.pop("resolve_target", None)
