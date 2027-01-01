@@ -18,7 +18,8 @@ from . import ai
 
 log = logging.getLogger("reelay.ai_identify")
 
-CHUNK_SIZE = 20          # 每批合并的文件名数：40 条实测输出超限失败，20 条稳定
+CHUNK_SIZE = 40          # 短键输出后 40 条一批，摊薄 system prompt
+MAX_TITLES_PER_CALL = 240  # 单任务预算熔断：超出部分降级规则，不啃周额度
 MAX_CONCURRENT = 3       # AI 并发上限，防免费额度限流
 CACHE_PLUGIN = "ai_identify"
 MIN_CONFIDENCE = 0.5
@@ -50,39 +51,26 @@ def is_dirty_title(guessed_title: str, year: int | None) -> bool:
 
 
 _SCHEMA = {
-    "type": "object",
-    "additionalProperties": False,
-    "properties": {
-        "items": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "additionalProperties": False,
-                "properties": {
-                    "index": {"type": "integer"},
-                    "title": {"type": "string"},
-                    "original_title": {"type": "string"},
-                    "year": {"type": ["integer", "null"]},
-                    "media_type": {"type": "string", "enum": ["movie", "tv", "anime", "unknown"]},
-                    "season": {"type": ["integer", "null"]},
-                    "episodes": {"type": "array", "items": {"type": "integer"}},
-                    "confidence": {"type": "number"},
-                },
-                "required": ["index", "title", "original_title", "year", "media_type",
-                             "season", "episodes", "confidence"],
-            },
-        }
-    },
+    "type": "object", "additionalProperties": False,
+    "properties": {"items": {"type": "array", "items": {
+        "type": "object", "additionalProperties": False,
+        "properties": {
+            "i": {"type": "integer"}, "t": {"type": "string"}, "o": {"type": "string"},
+            "y": {"type": ["integer", "null"]},
+            "m": {"type": "string", "enum": ["movie", "tv", "anime", "unknown"]},
+            "s": {"type": ["integer", "null"]},
+            "e": {"type": "array", "items": {"type": "integer"}},
+            "c": {"type": "number"},
+        },
+        "required": ["i", "t", "o", "y", "m", "s", "e", "c"],
+    }}},
     "required": ["items"],
 }
 
 _SYSTEM = (
-    "你是影视文件名识别器。用户给一批脏文件名/标题（合集子文件、字幕组命名、大包文件），"
-    "逐条提取干净的作品信息：去掉清晰度、编码、来源、字幕组、语言音轨、版本等一切后缀标签，"
-    "只留作品本身的片名。title 用中文名（没有中文名用原名），original_title 用日文/英文原名（没有填空串）。"
-    "year 是作品首播/上映年份，拿不准填 null，不要编造。media_type 区分 movie/tv/anime（日漫动画填 anime）。"
-    "season/episodes 从命名提取，没有填 null/空数组。confidence 0-1 表示把握。"
-    "index 必须与输入序号一一对应，每条都要输出。"
+    "影视文件名识别器。逐条去掉清晰度/编码/来源/字幕组/语言/版本等后缀，只留作品本身。"
+    "t=中文名(无则原名) o=原名(无填空串) y=年份(不准填null不编造) "
+    "m=movie/tv/anime(日漫)/unknown s=季 e=集数组 c=把握0-1。i与输入序号对应，每条都输出。"
 )
 
 
@@ -94,24 +82,24 @@ def _validate(value: Any, count: int) -> list[dict[str, Any]]:
     for item in value["items"]:
         if not isinstance(item, dict):
             raise ValueError("item not object")
-        idx = item.get("index")
-        title = str(item.get("title") or "").strip()
+        idx = item.get("i")
+        title = str(item.get("t") or "").strip()
         if type(idx) is not int or not (0 <= idx < count) or idx in seen or not title:
             raise ValueError("bad index/title")
         seen.add(idx)
-        year = item.get("year")
-        season = item.get("season")
-        episodes = item.get("episodes") or []
+        year = item.get("y")
+        season = item.get("s")
+        episodes = item.get("e") or []
         out.append({
             "index": idx,
             "title": title[:200],
-            "original_title": str(item.get("original_title") or "").strip()[:200],
+            "original_title": str(item.get("o") or "").strip()[:200],
             "year": year if type(year) is int and 1900 <= year <= 2100 else None,
-            "media_type": item.get("media_type") if item.get("media_type") in
+            "media_type": item.get("m") if item.get("m") in
                           ("movie", "tv", "anime", "unknown") else "unknown",
             "season": season if type(season) is int and 0 <= season <= 99 else None,
             "episodes": [e for e in episodes if type(e) is int and 0 <= e <= 9999][:200],
-            "confidence": max(0.0, min(1.0, float(item.get("confidence") or 0))),
+            "confidence": max(0.0, min(1.0, float(item.get("c") or 0))),
         })
     if len(out) != count:
         raise ValueError("items count mismatch")
@@ -150,6 +138,9 @@ async def identify_titles(
             results[raw] = cached
         else:
             pending.append(raw)
+    if len(pending) > MAX_TITLES_PER_CALL:
+        log.warning("AI 脏标题单任务超预算：%d 条只处理前 %d 条，其余降级规则", len(pending), MAX_TITLES_PER_CALL)
+        pending = pending[:MAX_TITLES_PER_CALL]
     if state is not None and pending:
         try:
             quota_until = float(state.get("__quota_until__") or 0)
@@ -166,7 +157,7 @@ async def identify_titles(
 
     sem = asyncio.Semaphore(MAX_CONCURRENT)
 
-    async def _chunk(chunk: list[str]) -> None:
+    async def _chunk(chunk: list[str], depth: int = 0) -> None:
         lines = "\n".join(f"{i}. {raw}" for i, raw in enumerate(chunk))
         user = (f"背景：{context}\n" if context else "") + f"待识别文件名：\n{lines}"
         try:
@@ -176,7 +167,8 @@ async def identify_titles(
                     messages=[{"role": "system", "content": _SYSTEM},
                               {"role": "user", "content": user}],
                     schema=_SCHEMA, name="identify_titles",
-                    validate=lambda v: _validate(v, len(chunk)), timeout=120, reasoning_effort="low")
+                    validate=lambda v: _validate(v, len(chunk)), timeout=120, invalid_retries=0,
+                    reasoning_effort="minimal", max_tokens=90 * len(chunk) + 200, retries=0)
         except ai.AIError as exc:
             log.warning("AI 脏标题识别失败（%d 条）：%s", len(chunk), exc.category)
             if getattr(exc, "status_code", None) in (402, 429):
@@ -187,10 +179,10 @@ async def identify_titles(
                     except Exception:  # noqa: BLE001
                         pass
                 return
-            if len(chunk) > 5:
-                # 大批输出超限/网关错误时拆半重试（信号量已释放，防死锁），不整批放弃
+            if exc.category == "invalid" and depth == 0 and len(chunk) > 5:
+                # 仅输出非法时拆半重试一次；瞬时/网关错误不盲目重试放大消耗
                 mid = len(chunk) // 2
-                await asyncio.gather(_chunk(chunk[:mid]), _chunk(chunk[mid:]))
+                await asyncio.gather(_chunk(chunk[:mid], 1), _chunk(chunk[mid:], 1))
             return
         for item in items:
             raw = chunk[item["index"]]

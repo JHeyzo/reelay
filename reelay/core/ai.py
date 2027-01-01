@@ -157,13 +157,13 @@ def effort_rejected(exc: Exception) -> bool:
 
 
 async def request(client, *, purpose: str = "other", task_id: str | None = None,
-                  **params: Any) -> tuple[Any, float]:
+                  retries: int | None = None, **params: Any) -> tuple[Any, float]:
     """发送一次请求，只对瞬时错误退避重试；参数错误、拒绝等立即抛出交给调用方降级。
 
     系统配置的推理强度（llm.reasoning_effort）被模型拒绝时，去掉它立即重发：一项偏好设置不能让所有
     AI 调用都失败。返回 (响应, 开始时间)：失败的请求在这里记录，成功的由调用方校验输出后再记录结果。
     """
-    retries, delay = RETRIES, RETRY_DELAY
+    retries, delay = (RETRIES if retries is None else retries), RETRY_DELAY
     model = str(params.get("model", ""))
     effort = str(runtime.get("llm.reasoning_effort") or "")
     configured = bool(effort) and "reasoning_effort" not in params and (model, effort) not in _REJECTED_EFFORTS
@@ -176,10 +176,10 @@ async def request(client, *, purpose: str = "other", task_id: str | None = None,
             return await client.chat.completions.create(**params), started
         except Exception as exc:
             record(purpose, model, started, outcome="error", error=type(exc).__name__, task_id=task_id)
-            if configured and effort_rejected(exc):
+            if (configured or "reasoning_effort" in params) and effort_rejected(exc):
                 configured = False
                 params.pop("reasoning_effort", None)
-                _REJECTED_EFFORTS.add((model, effort))
+                _REJECTED_EFFORTS.add((model, str(params.get("reasoning_effort") or effort)))
                 log.warning("模型 %s 不支持推理强度 %s，已改为不传；请在「设置 → AI 与 TMDB」重新选择", model, effort)
                 continue
             if attempt >= retries or not is_transient(exc):
@@ -248,7 +248,8 @@ async def complete_json(client, *, model: str, purpose: str, messages: list[dict
         try:
             response, started = await request(
                 client, purpose=purpose, task_id=task_id, model=model, messages=messages,
-                response_format=response_format(schema, name, rule), temperature=0, timeout=timeout)
+                response_format=response_format(schema, name, rule), temperature=0, timeout=timeout,
+                **extra)
         except Exception as exc:
             # 不保留 SDK 异常正文（可能带网关凭证或请求头），只留类别。
             raise AIError(type(exc).__name__, status_code=getattr(exc, "status_code", None)) from None

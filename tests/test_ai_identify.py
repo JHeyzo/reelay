@@ -47,8 +47,7 @@ class IdentifyTitlesTests(unittest.TestCase):
                                 rule=None, task_id=None, timeout=60, invalid_retries=1, **extra):
             calls.append(messages[-1]["content"])
             lines = [l for l in messages[-1]["content"].splitlines() if l[:2].rstrip(".").isdigit()]
-            items = [{"index": i, "title": f"片{i}", "original_title": "", "year": 1979,
-                      "media_type": "movie", "season": None, "episodes": [], "confidence": 0.9}
+            items = [{"i": i, "t": f"片{i}", "o": "", "y": 1979, "m": "movie", "s": None, "e": [], "c": 0.9}
                      for i in range(len(lines))]
             return validate({"items": items}), 1
 
@@ -71,7 +70,7 @@ class IdentifyTitlesTests(unittest.TestCase):
 
     def test_validate_rejects_bad_index(self):
         with self.assertRaises(ValueError):
-            ai_identify._validate({"items": [{"index": 5, "title": "x"}]}, 2)
+            ai_identify._validate({"items": [{"i": 5, "t": "x"}]}, 2)
 
 
 if __name__ == "__main__":
