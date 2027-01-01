@@ -146,7 +146,7 @@ async def identify_titles(
             quota_until = float(state.get("__quota_until__") or 0)
         except Exception:  # noqa: BLE001
             quota_until = 0
-        if quota_until > time.time():
+        if quota_until > time.time() and ai.make_fallback_client()[0] is None:
             log.info("AI 配额熔断中（至 %s），脏标题降级规则结果 %d 条",
                      time.strftime("%m-%d %H:%M", time.localtime(quota_until)), len(pending))
             return results

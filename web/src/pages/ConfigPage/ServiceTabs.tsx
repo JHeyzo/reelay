@@ -226,6 +226,8 @@ export function ServicesTab({ config, saved, setField, secrets, onSecrets, pendi
   const tmdbMoved = normalizeUrl(tmdb.base_url) !== normalizeUrl(obj(saved.tmdb).base_url);
   const llmKeySet = Boolean(secrets.llm_api_key?.set);
   const newKey = pendingSecrets.llm_api_key ?? '';
+  const fallback = obj(llm.fallback);
+  const setFallback = (name: string, value: unknown) => setField('llm', 'fallback', { ...fallback, [name]: value });
   return (
     <div className="grid gap-5 xl:grid-cols-2 xl:items-start">
       <Panel icon={Sparkles} title="AI 服务" description="OpenAI 兼容接口，用于识别消息、转人工前的方案、审批建议与对话式控制 Bot。" bodyClassName="p-4 sm:p-5">
@@ -247,6 +249,28 @@ export function ServicesTab({ config, saved, setField, secrets, onSecrets, pendi
           ) : null}
           <ModelFields llm={llm} savedUrl={savedLlmUrl} setField={setField} keySet={llmKeySet}
             moved={llmMoved} apiKey={llmMoved ? newKey : ''} />
+          <div className="space-y-4 border-t border-border pt-4">
+            <p className="text-sm font-medium">备用 AI（可选）</p>
+            <p className="text-xs leading-5 text-muted-foreground">主源额度耗尽（402）或限流（429）时自动切换，冷却到期切回主源。密钥只存本机，不进配置文件。</p>
+            <SecretField name="llm_fallback_api_key" secrets={secrets} onSaved={onSecrets} placeholder="备用源密钥"
+              hint="留空不启用备用源。" />
+            <Field label="备用接口地址" hint="OpenAI 兼容地址，如 Gemini 的 https://generativelanguage.googleapis.com/v1beta/openai">
+              <MaskedInput placeholder="https://…/v1" value={text(fallback.base_url)}
+                onChange={e => setFallback('base_url', e.target.value)} />
+            </Field>
+            <Field label="备用模型" hint="如 gemini-3.5-flash-lite；地址与模型须同时填写。">
+              <Input className="bg-card" placeholder="模型名" value={text(fallback.model)}
+                onChange={e => setFallback('model', e.target.value)} />
+            </Field>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="备用推理强度">
+                <Select value={text(fallback.reasoning_effort) || 'minimal'} options={REASONING_EFFORTS}
+                  onValueChange={v => setFallback('reasoning_effort', v)} />
+              </Field>
+              <NumberField label="主源熔断" unit="小时" min={0.1} max={168} step={0.5}
+                value={fallback.cooldown_hours ?? 6} onChange={v => setFallback('cooldown_hours', v)} />
+            </div>
+          </div>
         </div>
       </Panel>
 

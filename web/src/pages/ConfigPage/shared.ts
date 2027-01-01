@@ -139,6 +139,7 @@ export function formatModelError(raw: string): { summary: string; detail?: strin
 /** 接口地址、代理地址 → 属于它的密钥：地址改了，后端保存时会清除这个密钥。 */
 export const URL_SECRETS: Array<{ path: string; secret: string; label: string }> = [
   { path: 'llm.base_url', secret: 'llm_api_key', label: 'AI 服务' },
+  { path: 'llm.fallback.base_url', secret: 'llm_fallback_api_key', label: '备用 AI 服务' },
   { path: 'tmdb.base_url', secret: 'tmdb_api_key', label: 'TMDB' },
   { path: 'proxy.url', secret: 'proxy_password', label: '网络代理' },
   { path: 'media_server.base_url', secret: 'media_server_api_key', label: 'Jellyfin / Emby' },

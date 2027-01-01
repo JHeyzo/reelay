@@ -45,6 +45,8 @@ class AIError(RuntimeError):
 
 log = logging.getLogger("reelay.ai")
 _CLIENTS: dict[tuple[str, str, str | None], Any] = {}
+_PRIMARY_COOLDOWN_UNTIL = 0.0  # 主源 402/429 后熔断至此时刻，期间走备用源；到期自动切回主源
+FALLBACK_MAX_TOKENS = 2000  # 备用源单次输出预算上限（调用方已设更小上限时不覆盖）
 
 
 def client_for(base_url: str, key: str | None = None) -> Any | None:
@@ -63,24 +65,50 @@ def client_for(base_url: str, key: str | None = None) -> Any | None:
         return None
 
 
-def make_client() -> tuple[Any | None, str]:
-    """返回 (客户端或 None, 模型名)；同一组 key、地址与代理复用同一个客户端。"""
-    model = str(runtime.get("llm.model") or DEFAULT_MODEL)
-    key = secret_store.get("llm_api_key")
+def _cached_client(base_url: str, key: str | None) -> Any | None:
     if not key:
-        return None, model
-    base_url = str(runtime.get("llm.base_url") or "")
+        return None
     cache_key = (key, base_url, proxy.url_for("ai"))
     client = _CLIENTS.get(cache_key)
     if client is None:
-        client = client_for(base_url)
+        client = client_for(base_url, key)
         if client is None:
-            return None, model
-        for old in _CLIENTS.values():  # 换了 key、地址或代理，旧客户端不再使用
-            _retire(old)
-        _CLIENTS.clear()
+            return None
+        if len(_CLIENTS) >= 4:  # 主/备各一份即可，配置反复变更时淘汰旧连接池
+            for old_key, old in list(_CLIENTS.items())[:len(_CLIENTS) - 3]:
+                _retire(old)
+                del _CLIENTS[old_key]
         _CLIENTS[cache_key] = client
-    return client, model
+    return client
+
+
+def make_fallback_client() -> tuple[Any | None, str]:
+    """备用 AI（llm.fallback + secrets 里的 llm_fallback_api_key）；未配置时 (None, "")。"""
+    cfg = runtime.get("llm.fallback") or {}
+    if not isinstance(cfg, dict):
+        return None, ""
+    base_url, model = str(cfg.get("base_url") or ""), str(cfg.get("model") or "")
+    if not base_url or not model:
+        return None, ""
+    return _cached_client(base_url, secret_store.get("llm_fallback_api_key")), model
+
+
+def _primary_cooling() -> bool:
+    return time.time() < _PRIMARY_COOLDOWN_UNTIL
+
+
+def make_client() -> tuple[Any | None, str]:
+    """返回当前应使用的 (客户端, 模型)：主源优先；主源未配或 402/429 熔断中且备用源已配时用备用源。"""
+    model = str(runtime.get("llm.model") or DEFAULT_MODEL)
+    if _primary_cooling():
+        fallback, fallback_model = make_fallback_client()
+        if fallback is not None:
+            return fallback, fallback_model
+    client = _cached_client(str(runtime.get("llm.base_url") or ""), secret_store.get("llm_api_key"))
+    if client is not None:
+        return client, model
+    fallback, fallback_model = make_fallback_client()
+    return (fallback, fallback_model) if fallback is not None else (None, model)
 
 
 def _retire(client: Any) -> None:
@@ -165,7 +193,11 @@ async def request(client, *, purpose: str = "other", task_id: str | None = None,
     """
     retries, delay = (RETRIES if retries is None else retries), RETRY_DELAY
     model = str(params.get("model", ""))
-    effort = str(runtime.get("llm.reasoning_effort") or "")
+    if params.get("reasoning_effort") == "":
+        params.pop("reasoning_effort")  # 调用方明确不传（如备用源未设强度），不要回填主源设置
+        effort = ""
+    else:
+        effort = str(runtime.get("llm.reasoning_effort") or "")
     configured = bool(effort) and "reasoning_effort" not in params and (model, effort) not in _REJECTED_EFFORTS
     if configured:
         params["reasoning_effort"] = effort
@@ -233,7 +265,7 @@ def response_format(schema: dict, name: str, rule: dict | None) -> dict:
     return {"type": "json_schema", "json_schema": {"name": name, "strict": True, "schema": schema}}
 
 
-async def complete_json(client, *, model: str, purpose: str, messages: list[dict], schema: dict, name: str,
+async def _complete_json_once(client, *, model: str, purpose: str, messages: list[dict], schema: dict, name: str,
                         validate: Callable[[Any], Any], rule: dict | None = None, task_id: str | None = None,
                         timeout: float = 60, invalid_retries: int = 1, **extra: Any) -> tuple[Any, int]:
     """结构化调用；返回 (validate 的返回值, 请求次数)。失败抛 AIError。
@@ -274,6 +306,47 @@ async def complete_json(client, *, model: str, purpose: str, messages: list[dict
             continue
         record(purpose, model, started, outcome="ok", usage=usage, task_id=task_id)
         return result, attempts
+
+
+async def complete_json(client, *, model: str, purpose: str, messages: list[dict], schema: dict, name: str,
+                        validate: Callable[[Any], Any], rule: dict | None = None, task_id: str | None = None,
+                        timeout: float = 60, invalid_retries: int = 1, **extra: Any) -> tuple[Any, int]:
+    """结构化调用；主源 402（额度耗尽）/429（限流）时熔断并自动切备用源重试一次。
+
+    冷却到期后 make_client 自动切回主源。备用源限推理强度（llm.fallback.reasoning_effort，
+    默认 minimal）与输出预算（FALLBACK_MAX_TOKENS）。未配备用源时行为与原来一致。
+    """
+    global _PRIMARY_COOLDOWN_UNTIL
+    try:
+        return await _complete_json_once(
+            client, model=model, purpose=purpose, messages=messages, schema=schema, name=name,
+            validate=validate, rule=rule, task_id=task_id, timeout=timeout,
+            invalid_retries=invalid_retries, **extra)
+    except AIError as exc:
+        if exc.status_code not in (402, 429):
+            raise
+        fallback, fallback_model = make_fallback_client()
+        if fallback is None or fallback is client:
+            raise
+        cfg = runtime.get("llm.fallback") or {}
+        try:
+            cooldown = float(cfg.get("cooldown_hours") or 6) * 3600
+        except (TypeError, ValueError):
+            cooldown = 6 * 3600
+        _PRIMARY_COOLDOWN_UNTIL = time.time() + cooldown
+        log.warning("AI 主源 HTTP %s，熔断 %.1f 小时并切换备用源 %s", exc.status_code, cooldown / 3600, fallback_model)
+        fallback_extra = dict(extra)
+        effort = str(cfg.get("reasoning_effort") or "")
+        if effort:
+            fallback_extra["reasoning_effort"] = effort
+        else:
+            fallback_extra["reasoning_effort"] = ""
+        fallback_extra.setdefault("max_tokens", FALLBACK_MAX_TOKENS)
+        fallback_extra["retries"] = 0  # 备用源不盲目重试，防免费额度放大消耗
+        return await _complete_json_once(
+            fallback, model=fallback_model, purpose=purpose, messages=messages, schema=schema,
+            name=name, validate=validate, rule=rule, task_id=task_id, timeout=timeout,
+            invalid_retries=0, **fallback_extra)
 
 
 # --------------------------------------------------------------------------- #

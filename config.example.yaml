@@ -97,6 +97,11 @@ system:
     base_url: ""
     model: gpt-4o-mini
     reasoning_effort: ""       # none | minimal | low | medium | high | xhigh | max；留空不传，各模型支持的取值不同
+    fallback:                  # 备用 AI（可选）：主源 402/429 时自动切换，冷却到期切回；密钥在管理台填写，不写在这里
+      base_url: ""             # 如 Gemini：https://generativelanguage.googleapis.com/v1beta/openai
+      model: ""                # 如 gemini-3.5-flash-lite；与 base_url 同时填写或同时留空
+      reasoning_effort: minimal
+      cooldown_hours: 6
 
   # TMDB：base_url 留空用官方地址；国内连不上时可改用 https://api.tmdb.org/3 或自己的反向代理
   tmdb:

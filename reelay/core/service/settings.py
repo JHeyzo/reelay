@@ -64,6 +64,10 @@ class SettingsMixin(ServiceBase):
                 cfg_seq = self.store.record_active_config(config_revision(config))
             cleared = [key for section, field, key in _KEY_FOR_URL
                        if config[section][field] != current[section][field] and secret_store.get(key)]
+            if (config["llm"].get("fallback", {}).get("base_url")
+                    != current["llm"].get("fallback", {}).get("base_url")
+                    and secret_store.get("llm_fallback_api_key")):
+                cleared.append("llm_fallback_api_key")
             if cleared:
                 secret_store.current().update({key: None for key in cleared})
                 log.info("地址已更改，清除了原来的密钥：%s", "、".join(cleared))

@@ -131,6 +131,7 @@ plugins:
 | `llm.base_url` | 空 | OpenAI 兼容接口地址，留空用 OpenAI 官方地址 |
 | `llm.model` | `gpt-4o-mini` | 模型名。管理台打开时用已保存的密钥从接口获取模型列表，只能从列表中选择（直接编辑配置文件不受限制） |
 | `llm.reasoning_effort` | 空 | 推理强度，随每次请求作为 `reasoning_effort` 发送：`none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`；留空不传，由模型决定。各家支持的取值不同（如 DeepSeek 只认 `low` / `high` / `xhigh` / `max`），管理台会检测当前模型支持哪些并禁用其余选项；请求因推理强度被拒时自动去掉这个参数重发，不会让识别失败 |
+| `llm.fallback.base_url` / `llm.fallback.model` | 空 | 备用 AI（可选，OpenAI 兼容）：主源返回 402（额度耗尽）或 429（限流）时自动切换到备用源，`llm.fallback.cooldown_hours`（默认 6）到期后切回主源。备用推理强度 `llm.fallback.reasoning_effort` 默认 `minimal`，单次输出有预算上限。备用密钥是密钥 `llm_fallback_api_key`，只在管理台填写，绝不写进配置文件或仓库；改了备用地址会自动清除 |
 | `tmdb.base_url` | 空 | 留空用 `https://api.themoviedb.org/3`；国内该域名常被 DNS 污染，可以配置[网络代理](#网络代理proxy)，或改用官方备用域名 `https://api.tmdb.org/3`、自己的反向代理 |
 | `tmdb.language` / `tmdb.timeout` | `zh-CN` / `10` | TMDB 匹配语言与超时秒数（超时 1–60 秒） |
 

@@ -50,7 +50,9 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     # 同一集多个版本时的偏好（收件箱推荐版本与洗版共用），顺序即优先级
     "release": {"prefer_subtitles": ["chs", "cht"], "prefer_audio": [], "hdr": "any", "prefer_sources": []},
     # OpenAI 兼容接口；密钥在 secrets.json；reasoning_effort 留空不传
-    "llm": {"base_url": "", "model": DEFAULT_LLM_MODEL, "reasoning_effort": ""},
+    "llm": {"base_url": "", "model": DEFAULT_LLM_MODEL, "reasoning_effort": "",
+            # 备用 AI（可选）：主源 402/429 时自动切换，冷却到期切回主源；密钥在 secrets.json
+            "fallback": {"base_url": "", "model": "", "reasoning_effort": "minimal", "cooldown_hours": 6}},
     # TMDB：识别后的元数据补全、订阅找剧与缺集追更共用；base_url 留空用官方地址
     "tmdb": {"base_url": "", "language": "zh-CN", "timeout": 10},
     # Telegram：控制 Bot 只服务 owner_id；重连后按来源补拉停机期间的消息；断开多久告警
@@ -349,6 +351,21 @@ def _validate_services(cfg: dict) -> None:
         raise ValueError("llm.model 不能为空")
     if cfg["llm"].get("reasoning_effort") not in REASONING_EFFORTS:
         raise ValueError(f"llm.reasoning_effort 必须为 {'、'.join(e for e in REASONING_EFFORTS if e)} 之一，留空表示不传")
+    fallback = cfg["llm"].get("fallback")
+    if not isinstance(fallback, dict):
+        raise ValueError("llm.fallback 必须是对象")
+    for key in ("base_url", "model"):
+        if type(fallback.get(key)) is not str:
+            raise ValueError(f"llm.fallback.{key} 必须是字符串")
+    fallback["base_url"] = fallback["base_url"].strip().rstrip("/")
+    fallback["model"] = fallback["model"].strip()
+    if fallback["base_url"] and not re.match(r"https?://[^/\s]+", fallback["base_url"]):
+        raise ValueError("llm.fallback.base_url 必须是 http(s):// 开头的地址，留空表示不启用备用 AI")
+    if bool(fallback["base_url"]) != bool(fallback["model"]):
+        raise ValueError("llm.fallback.base_url 与 llm.fallback.model 必须同时填写或同时留空")
+    if fallback.get("reasoning_effort") not in REASONING_EFFORTS:
+        raise ValueError("llm.fallback.reasoning_effort 无效")
+    _number(fallback, "cooldown_hours", "llm.fallback", 0.1, 168)
     _number(cfg["tmdb"], "timeout", "tmdb", 1, 60)
     telegram = cfg["telegram"]
     owner = telegram.get("owner_id")

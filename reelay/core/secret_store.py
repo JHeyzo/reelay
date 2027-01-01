@@ -22,6 +22,7 @@ from typing import Any, Iterator
 # 名称 → 管理台显示的名称
 NAMES = {
     "llm_api_key": "AI 接口密钥",
+    "llm_fallback_api_key": "备用 AI 接口密钥",
     "tmdb_api_key": "TMDB API Key",
     "telegram_api_id": "Telegram API ID",
     "telegram_api_hash": "Telegram API Hash",
