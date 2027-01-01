@@ -538,7 +538,7 @@ export function MobileSwipeDeck({
             </button>
 
             {/* 融合进卡片底部的三大操作键，和下方全局 Dock 彻底拉开层次 */}
-            <div className={cn('grid shrink-0 gap-2 border-t border-border/55 bg-secondary/15 px-3 py-2.5', canIgnoreWork ? 'grid-cols-[1fr_1fr_1.35fr_auto]' : 'grid-cols-[1fr_1fr_1.35fr]')}>
+            <div className={'grid shrink-0 grid-cols-[1fr_1fr_1.35fr_auto] gap-2 border-t border-border/55 bg-secondary/15 px-3 py-2.5'}>
               {manual ? (
                 <>
                   {canAbandon ? (
@@ -679,18 +679,16 @@ export function MobileSwipeDeck({
                   </button>
                 </>
               )}
-              {canIgnoreWork ? (
-                <button
+              <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || !canIgnoreWork}
                   onClick={() => onIgnoreWork(item)}
                   aria-label="不再接收这部作品"
                   title="不再接收：拉黑这部作品并清理审片中同作品任务"
                   className="press grid h-10 w-10 place-items-center rounded-xl border border-destructive/30 bg-destructive/10 text-destructive-ink transition-colors hover:bg-destructive/20 disabled:opacity-50"
                 >
-                  <Ban className="size-4" />
-                </button>
-              ) : null}
+                <Ban className="size-4" />
+              </button>
             </div>
           </div>
         </div>

@@ -248,7 +248,10 @@ class TaskOpsMixin(ServiceBase):
                 and ctx.parsed and ctx.parsed.is_media and not ctx.parsed.is_ad \
                 and ctx.parsed.title and ctx.parsed.title.strip():
             active_ignored = self.store.ignored_works() if ignored_works is None else ignored_works
-            if ignored.match(active_ignored, ctx.parsed, ctx.meta.get("tmdb", {})) is None:
+            # 待确认/待人工永远给「不再接收」：作品可能已在名单里（重识别把任务顶回审片），
+            # 此时点它幂等清理这条；已结束任务已在名单则隐藏，避免重复操作。
+            if state in (TaskState.PENDING_APPROVAL, TaskState.NEED_MANUAL) or rechecking \
+                    or ignored.match(active_ignored, ctx.parsed, ctx.meta.get("tmdb", {})) is None:
                 out.append("ignore_work")
         if state == TaskState.FAILED:
             out.append("retry")

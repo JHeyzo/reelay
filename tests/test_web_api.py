@@ -642,6 +642,14 @@ class TestTaskActionContracts(WebCase):
         self.assertEqual(detail_blocked.status_code, 200)
         self.assertNotIn("ignore_work", detail_blocked.json()["actions"])
 
+        # 已在名单但重识别顶回待确认的任务仍须给「不再接收」（点它幂等清理）
+        resurfaced = _make_tv("ig-resurfaced", "不想看的剧", 9001, ep=3)
+        inbox2 = self.client.get("/api/inbox").json()["items"]
+        self.assertIn("ignore_work", {i["task_id"]: i for i in inbox2}[resurfaced.task_id]["actions"])
+        resp2 = self.client.post(f"/api/ignored-works/from-task/{resurfaced.task_id}")
+        self.assertEqual(resp2.status_code, 200, resp2.text)
+        self.assertEqual(store.get_task(resurfaced.task_id).state, TaskState.SKIPPED)
+
         listed = self.client.get("/api/ignored-works").json()["items"]
         self.assertEqual(len(listed), 1)
         self.assertEqual(listed[0]["id"], body["work"]["id"])
