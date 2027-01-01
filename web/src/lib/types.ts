@@ -447,6 +447,7 @@ export interface ISplitPreviewItem {
   year?: number | null;
   tmdbid?: number | null;
   poster_path?: string | null;
+  backdrop_path?: string | null;
   rating?: number | null;
   genre_ids?: number[];
   origin_country?: string[];

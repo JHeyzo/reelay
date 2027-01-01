@@ -608,8 +608,8 @@ export const Layout = () => {
         mobileOffset={{ top: 'calc(0.45rem + env(safe-area-inset-top))', left: 12, right: 12 }}
         toastOptions={pullEnabled ? {
           classNames: {
-            toast: '!mx-auto !w-fit !max-w-[86vw] !rounded-full !px-3 !py-1.5 !text-[11.5px] !leading-4 !bg-popover/72 !backdrop-blur-md !ring-1 !ring-white/12 !shadow-md',
-            title: '!line-clamp-1 !font-medium',
+            toast: '!mx-auto !w-fit !max-w-[86vw] !rounded-full !px-3 !py-1.5 !text-[11.5px] !leading-4 !bg-popover/90 !text-popover-foreground !backdrop-blur-md !ring-1 !ring-white/12 !shadow-md',
+            title: '!line-clamp-1 !font-medium !text-popover-foreground',
             description: '!line-clamp-1 !text-[10.5px] !leading-3.5 !text-muted-foreground',
           },
         } : undefined}

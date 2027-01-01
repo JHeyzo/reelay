@@ -181,8 +181,11 @@ def _structured_parse(ctx: PipelineContext) -> ParsedResource | None:
     candidates = [str(c).strip() for c in (structured.get("title_candidates") or [])
                   if isinstance(c, str) and c.strip()]
     if fansub:
+        raw_title = title
         title = fansub["title"]
-        candidates = list(dict.fromkeys([*candidates, *fansub["title_candidates"]]))
+        # 字幕组清洗候选优先；结构化原始发布名是脏标题，不占 TMDB 查询名额
+        candidates = list(dict.fromkeys(
+            [*fansub["title_candidates"], *(c for c in candidates if c != raw_title and len(c) <= 60)]))
         if not resource.episodes and fansub["episodes"]:
             resource.episodes = fansub["episodes"]
         if resource.season is None:

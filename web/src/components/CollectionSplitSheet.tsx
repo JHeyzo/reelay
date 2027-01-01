@@ -401,11 +401,11 @@ export function CollectionSplitSheet({
               </Button>
               <Button
                 size="sm"
-                disabled={loading || submitting || selectedRows.length === 0 || missingTitleCount > 0}
+                disabled={loading || jobBusy || submitting || selectedRows.length === 0 || missingTitleCount > 0}
                 onClick={() => void confirmSplit()}
               >
-                {submitting ? <Loader2 className="size-3.5 animate-spin" /> : <Layers className="size-3.5" />}
-                {(splitMode === 'share' || isShare) ? '拆分并转存入库' : '确认拆分入库'}
+                {submitting || jobBusy ? <Loader2 className="size-3.5 animate-spin" /> : <Layers className="size-3.5" />}
+                {jobBusy ? '识别中，完成后可入库' : (splitMode === 'share' || isShare) ? '拆分并转存入库' : '确认拆分入库'}
                 {selectedRows.length > 0 ? `（${selectedRows.length} 部）` : ''}
               </Button>
             </div>
@@ -460,7 +460,7 @@ export function CollectionSplitSheet({
         ) : (
           <>
             {/* 顶部状态栏：匹配统计 + 渐进进度 + 全选 + 重扫 */}
-            <div className="space-y-2 rounded-xl border border-border/80 bg-card/70 px-3.5 py-2.5">
+            <div className="sticky top-0 z-10 space-y-2 rounded-xl border border-border/80 bg-card/95 px-3.5 py-2.5 shadow-sm backdrop-blur-md">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="font-medium text-foreground">共 {rows.length} 个视频</span>
@@ -521,6 +521,7 @@ export function CollectionSplitSheet({
             {/* 单部电影识别预览卡片列表 */}
             <div className="space-y-2.5">
               {rows.map((row) => {
+                const identifying = jobBusy && !row.matched && !row.is_extra;
                 const sizeText = formatGb(row.size);
                 const displayTitle = row.draftTitle.trim() || row.title.trim() || row.guessed_title || '待补充片名';
                 const displayYear = row.draftYear.trim() || (row.year ? String(row.year) : '');
@@ -554,13 +555,18 @@ export function CollectionSplitSheet({
 
                       {/* 缩略海报 */}
                       <div className="w-11 shrink-0">
+                        {identifying ? (
+                          <Skeleton className="aspect-[2/3] w-full rounded-md" />
+                        ) : (
                         <MediaCover
                           posterPath={row.poster_path}
+                          backdropPath={row.backdrop_path}
                           title={displayTitle}
                           mediaType="movie"
                           quality="w185"
                           className="rounded-md"
                         />
+                        )}
                       </div>
 
                       {/* 主内容 */}
@@ -580,9 +586,16 @@ export function CollectionSplitSheet({
                                   TMDB #{row.tmdbid}
                                 </span>
                               ) : (
+                                identifying ? (
+                                <span className="inline-flex items-center gap-1 rounded bg-info/15 px-1.5 py-0.5 text-[10.5px] font-medium text-info-ink">
+                                  <Loader2 className="size-3 animate-spin" />
+                                  识别中
+                                </span>
+                                ) : (
                                 <span className="inline-flex items-center rounded bg-warn/15 px-1.5 py-0.5 text-[10.5px] font-medium text-warn-ink">
                                   {titleEdited ? '已手改片名 · 可重查' : '待确认'}
                                 </span>
+                                )
                               )}
                               {row.is_extra ? (
                                 <span className="rounded bg-secondary px-1.5 py-0.5 text-[10.5px] text-muted-foreground">
@@ -622,12 +635,12 @@ export function CollectionSplitSheet({
                           {row.file_name}
                         </p>
 
-                        {row.note && !row.matched ? (
+                        {row.note && !row.matched && !identifying ? (
                           <p className="text-[11px] text-warn-ink">{row.note}</p>
                         ) : null}
 
                         {/* 内联微调与单条重查区 */}
-                        {row.editing ? (
+                        {row.editing && !identifying ? (
                           <div className="mt-2 space-y-2 rounded-lg border border-border/80 bg-background/80 p-2.5">
                             <div className="flex flex-wrap items-center gap-2">
                               <Input

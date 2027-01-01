@@ -15,6 +15,13 @@ class TestFansubParse(unittest.TestCase):
         self.assertEqual(f["title_candidates"], ["青之箱", "Ao no Hako"])
         self.assertEqual((f["season"], f["episodes"], f["media_type"]), (2, [9], "anime"))
 
+    def test_slash_aliases_without_spaces_collection(self):
+        # 无空格斜杠多译名合集：组名括号不是片名，三个译名都是候选
+        f = regex_fields("【驯兽师联盟】 数码宝贝/数码暴龙/数码兽驯兽师 [BDrip][HEVC][1080p][Main10][简繁日字幕]",
+                         source="mikan")
+        self.assertEqual(f["title_candidates"], ["数码宝贝", "数码暴龙", "数码兽驯兽师"])
+        self.assertEqual(f["media_type"], "anime")
+
     def test_star_new_anime_bracket_title(self):
         f = regex_fields("【喵萌奶茶屋】★01月新番★[魂环 / Spirit Circle][03][1080p][繁日双语]",
                          source="mikan")

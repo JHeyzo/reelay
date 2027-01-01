@@ -424,7 +424,7 @@ def fansub_fields(line: str, source: str | None = None) -> dict | None:
                                 r"|\b\d{3,4}p\b|\b4k\b|\b(?:web[ ._-]?dl|blu[ ._-]?ray|remux|dcprip|hevc|mkv)\b", text))
     if not (starts_bracket or has_bracket_ep or "★" in text or (source in ANIME_SOURCES and scene_like)):
         return None
-    if starts_bracket and not (len(brackets) >= 2 or " / " in text or has_bracket_ep
+    if starts_bracket and not (len(brackets) >= 2 or re.search(r"\S\s*/\s*\S", text) or has_bracket_ep
                                or _FANSUB_EP_DASH_RE.search(text) or "★" in text or scene_like):
         return None  # 【繁花】2023 这类括号里就是片名本身，交给通用规则
 
@@ -473,7 +473,7 @@ def fansub_fields(line: str, source: str | None = None) -> dict | None:
                 rest = after
                 break
             if _GROUP_HINT_RE.search(content) or not re.search(r"[^\x00-\x7f]", content) \
-                    or after[:1] in "[【" or " / " in after or _FANSUB_EP_DASH_RE.search(after):
+                    or after[:1] in "[【" or re.search(r"\S\s*/\s*\S", after) or _FANSUB_EP_DASH_RE.search(after):
                 rest = after
                 continue
             break

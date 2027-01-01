@@ -219,6 +219,9 @@ class TestDefaultNaming(unittest.TestCase):
             "videoFormat": "2160p", "videoCodec": "H265 10bit", "audioCodec": "AAC", "resourceType": "WEB-DL",
             "effect": "HDR Vivid", "edition": "WEB-DL HDR Vivid", "releaseGroup": "GROUP", "part": ""})
         self.assertEqual(file_info("Movie.2023.Part.2.1080p.WEB-DL.mkv")["part"], "PART2")
+        # 中文分部：下部与无分部的已有文件是不同位置，不当同一资源覆盖
+        self.assertEqual(file_info("倚天屠龙记 下部 邵氏 4K.mp4")["part"], "下部")
+        self.assertEqual(file_info("倚天屠龙记 (1963) - 2160p.mp4")["part"], "")
         self.assertEqual(file_info("Movie.2023.1080p.WEB-DL.mkv")["releaseGroup"], "")  # WEB-DL 不是发布组
         self.assertEqual(file_info("S01E01.mkv", "4K")["videoFormat"], "2160p")
         self.assertEqual(file_info("S01E01.mkv")["videoCodec"], "")

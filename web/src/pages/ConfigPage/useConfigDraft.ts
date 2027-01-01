@@ -148,7 +148,7 @@ export function useConfigDraft(keys: string[]) {
           return;
         }
       }
-      toast.success(successText);
+      toast.success(successText?.trim() || '设置已保存并生效');
     } catch (e) {
       const msg = describeConfigError(errorMessage(e, '保存失败'));
       setErrors([msg]);

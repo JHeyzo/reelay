@@ -292,9 +292,9 @@ export function MobileSwipeDeck({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 pt-2.5 pb-1.5 lg:hidden">
-      {/* 顶栏：审片 (1/3) + 转存中胶囊 + 批量 + 不再接收 */}
+      {/* 顶栏：审片 (1/3) + 转存中胶囊 + 批量（不再接收在卡片底部右下拇指区） */}
       <div className="mb-2.5 flex shrink-0 items-center justify-between gap-2">
-        <div className="flex min-w-0 items-baseline gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <h1 className="shrink-0 font-serif text-[21px] font-bold tracking-[0.01em] text-foreground">
             审片
           </h1>
@@ -306,7 +306,7 @@ export function MobileSwipeDeck({
               type="button"
               onClick={() => onTabChange(tab === 'pending_approval' ? 'need_manual' : 'pending_approval')}
               className={cn(
-                'press truncate rounded-full px-2.5 py-0.5 text-[11px] font-semibold',
+                'press shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-semibold',
                 tab === 'need_manual'
                   ? 'bg-destructive/15 text-destructive-ink'
                   : 'bg-warning/15 text-warning-ink',
@@ -324,18 +324,6 @@ export function MobileSwipeDeck({
           >
             批量
           </Link>
-          {canIgnoreWork ? (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => onIgnoreWork(item)}
-              aria-label="不再接收这部作品"
-              title="不再接收：拉黑这部作品并清理审片中同作品任务"
-              className="press grid size-8 place-items-center rounded-full border border-destructive/30 bg-destructive/10 text-destructive-ink transition-colors hover:bg-destructive/20 disabled:opacity-50"
-            >
-              <Ban className="size-3.5" />
-            </button>
-          ) : null}
         </div>
       </div>
 
@@ -538,19 +526,19 @@ export function MobileSwipeDeck({
             <button
               type="button"
               onClick={() => onOpenDetail(item.task_id)}
-              className="flex shrink-0 items-center justify-between gap-2 border-t border-border/50 bg-secondary/25 px-4 py-2 text-left text-xs hover:bg-secondary/50"
+              className="flex shrink-0 items-start justify-between gap-2 border-t border-border/50 bg-secondary/25 px-4 py-2 text-left text-xs hover:bg-secondary/50"
             >
               <span className={cn(
-                'truncate',
+                'min-w-0 break-words leading-5',
                 recheckActive ? 'font-medium text-warning-ink' : manual ? 'font-medium text-destructive-ink' : 'text-muted-foreground',
               )}>
                 {summaryLine}
               </span>
-              <span className="shrink-0 font-medium text-primary-ink">{recheckActive ? '进度 / 详情 ›' : '详情 / 纠错 ›'}</span>
+              <span className="shrink-0 pt-0.5 font-medium text-primary-ink">{recheckActive ? '进度 / 详情 ›' : '详情 / 纠错 ›'}</span>
             </button>
 
             {/* 融合进卡片底部的三大操作键，和下方全局 Dock 彻底拉开层次 */}
-            <div className="grid shrink-0 grid-cols-[1fr_1fr_1.35fr] gap-2 border-t border-border/55 bg-secondary/15 px-3 py-2.5">
+            <div className={cn('grid shrink-0 gap-2 border-t border-border/55 bg-secondary/15 px-3 py-2.5', canIgnoreWork ? 'grid-cols-[1fr_1fr_1.35fr_auto]' : 'grid-cols-[1fr_1fr_1.35fr]')}>
               {manual ? (
                 <>
                   {canAbandon ? (
@@ -691,6 +679,18 @@ export function MobileSwipeDeck({
                   </button>
                 </>
               )}
+              {canIgnoreWork ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onIgnoreWork(item)}
+                  aria-label="不再接收这部作品"
+                  title="不再接收：拉黑这部作品并清理审片中同作品任务"
+                  className="press grid h-10 w-10 place-items-center rounded-xl border border-destructive/30 bg-destructive/10 text-destructive-ink transition-colors hover:bg-destructive/20 disabled:opacity-50"
+                >
+                  <Ban className="size-4" />
+                </button>
+              ) : null}
             </div>
           </div>
         </div>

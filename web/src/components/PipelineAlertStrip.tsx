@@ -248,7 +248,7 @@ export function PipelineAlertStrip({
           <div className="hidden items-center gap-1.5 md:flex">
             {stuckTotal > 0 ? (
               <Link
-                to="/tasks?state=need_manual"
+                to="/tasks?group=manual"
                 className="press inline-flex h-7 items-center rounded-md border border-destructive/40 bg-card/85 px-2.5 text-xs font-medium text-destructive-ink hover:bg-destructive/15"
               >
                 处理异常
@@ -307,7 +307,7 @@ export function PipelineAlertStrip({
           <div className="mb-3 flex flex-wrap items-center gap-2 border-b border-border/70 pb-2.5">
             {stuckTotal > 0 ? (
               <Link
-                to="/tasks?state=need_manual"
+                to="/tasks?group=manual"
                 onClick={() => setExpanded(false)}
                 className="press inline-flex h-7 items-center rounded-md border border-destructive/40 bg-card px-2.5 text-xs font-medium text-destructive-ink hover:bg-destructive/15 md:hidden"
               >
@@ -352,7 +352,7 @@ export function PipelineAlertStrip({
                 </Button>
               </>
             ) : (
-              <span className="text-[11px] text-muted-foreground">以下任务处于待人工状态，点击「处理异常」统一清理或重跑</span>
+              <span className="text-[11px] text-muted-foreground">以下任务处于待人工状态，点任意一条直达处理，或点「处理异常」统一清理或重跑</span>
             )}
           </div>
 
@@ -361,7 +361,12 @@ export function PipelineAlertStrip({
               <div className="space-y-1.5">
                 <div className="text-[11px] font-semibold text-muted-foreground">待人工 / 卡住任务</div>
                 {stuck.items.slice(0, 8).map((it) => (
-                  <div key={it.task_id} className="flex items-center justify-between gap-2 rounded-lg bg-secondary/60 px-2.5 py-1.5">
+                  <Link
+                    key={it.task_id}
+                    to={`/tasks?group=manual&task=${encodeURIComponent(it.task_id)}`}
+                    onClick={() => setExpanded(false)}
+                    className="press flex items-center justify-between gap-2 rounded-lg bg-secondary/60 px-2.5 py-1.5 hover:bg-accent"
+                  >
                     <div className="flex min-w-0 items-center gap-1.5">
                       <span className="truncate font-medium text-foreground">{it.title}</span>
                       {it.episodes.length ? (
@@ -373,8 +378,11 @@ export function PipelineAlertStrip({
                         {STUCK_KIND_LABEL[it.kind] ?? '待人工'}
                       </span>
                     </div>
-                    <span className="shrink-0 font-mono text-[11px] text-faint">已卡 {formatMins(it.stuck_min)}</span>
-                  </div>
+                    <span className="flex shrink-0 items-center gap-1 font-mono text-[11px] text-faint">
+                      已卡 {formatMins(it.stuck_min)}
+                      <span className="font-sans font-medium text-primary-ink">去处理 ›</span>
+                    </span>
+                  </Link>
                 ))}
               </div>
             ) : null}

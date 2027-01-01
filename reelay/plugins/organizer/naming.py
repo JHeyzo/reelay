@@ -39,7 +39,8 @@ _SOURCE = [(r"(?:blu-?ray[ ._-]?)?remux", "Remux"), (r"blu-?ray|bdrip", "BluRay"
 _EFFECT = [(r"hdr[ ._-]?vivid", "HDR Vivid"), (r"dolby[ ._-]?vision|dovi|dv", "DV"), (r"hdr10\+|hdr10plus", "HDR10+"),
            (r"hdr10", "HDR10"), (r"hdr", "HDR"), (r"hlg", "HLG"), (r"sdr", "SDR")]
 _PART = re.compile(r"(?<![A-Za-z0-9])(part[ ._-]?(?:\d{1,2}|[ab])|cd[ ._-]?\d{1,2}|dvd\d{1,2}|dis[ck][ ._-]?\d{1,2})"
-                   r"(?![A-Za-z0-9])", re.IGNORECASE)
+                   r"(?![A-Za-z0-9])|(?<![\u4e00-\u9fff])(上部|下部|中部|上集|下集|上篇|下篇|前篇|后篇)(?![\u4e00-\u9fff])",
+                   re.IGNORECASE)
 # 末尾「-组名」之前若是这些词，那是片源写法（如 WEB-DL）而不是发布组
 _NOT_GROUP = {"dl", "rip", "hd", "ma", "x", "ray"}
 
@@ -68,7 +69,9 @@ def file_info(name: str, resolution: str | None = None) -> dict[str, str]:
         "resourceType": _first(_SOURCE, text),
         "effect": _first(_EFFECT, text),
         "releaseGroup": group.group(1) if group and group.group(1).lower() not in _NOT_GROUP else "",
-        "part": re.sub(r"[ ._-]", "", part.group(1)).upper() if part else "",
+        # 英文分段规范化为 PART1/CD2；中文分部保留原写法（下部），与无分部的已有文件区分位置
+        "part": (re.sub(r"[ ._-]", "", part.group(1)).upper() if part and part.group(1)
+                 else (part.group(2) if part else "")),
     }
     info["edition"] = " ".join(v for v in (info["resourceType"], info["effect"]) if v)
     return info

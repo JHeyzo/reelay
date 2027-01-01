@@ -130,7 +130,13 @@ export default function TasksPage() {
   };
   const submitted = useDebounced(query);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [openId, setOpenId] = useState<string | null>(null);
+  const urlTask = params.get('task');
+  const [openId, setOpenId] = useState<string | null>(urlTask);
+  const [seenTask, setSeenTask] = useState(urlTask);
+  if (seenTask !== urlTask) { // 待人工横条等入口带 task 直达详情
+    setSeenTask(urlTask);
+    if (urlTask) setOpenId(urlTask);
+  }
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<{ key: string; ids: Set<string>; anchor: string | null }>({ key: '', ids: new Set(), anchor: null });
   const [bulkBusy, setBulkBusy] = useState(false);

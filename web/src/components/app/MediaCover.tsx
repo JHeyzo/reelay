@@ -6,6 +6,8 @@ import { cn } from '@/lib/utils';
 interface MediaCoverProps {
   title?: string | null;
   posterPath?: string | null;
+  /** 海报缺失时用横版剧照裁切兜底。 */
+  backdropPath?: string | null;
   mediaType?: string | null;
   className?: string;
   /** 外层已渲染左上角类型角标时隐藏文字封面内置图标，避免重叠。 */
@@ -17,10 +19,10 @@ interface MediaCoverProps {
 }
 
 /** 2:3 海报；没有 TMDB 海报或加载失败时，用片名生成配色稳定的文字封面。 */
-export function MediaCover({ title, posterPath, mediaType, className, hideIcon = false, monogramOnly = false, quality = 'w342' }: MediaCoverProps) {
+export function MediaCover({ title, posterPath, backdropPath, mediaType, className, hideIcon = false, monogramOnly = false, quality = 'w342' }: MediaCoverProps) {
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
-  const url = failed ? null : posterUrl(posterPath, quality);
+  const url = failed ? null : (posterUrl(posterPath, quality) ?? posterUrl(backdropPath, 'w342'));
   const name = (title || '未识别').trim();
   const hue = hueOf(name);
   const Icon = mediaType === 'movie' ? Clapperboard : Tv;
