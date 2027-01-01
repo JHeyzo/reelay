@@ -30,7 +30,7 @@ log = logging.getLogger("reelay.plugin.tmdb")
 # 识别逻辑版本：bump 后存量 suspect 任务（未匹配 / 动漫或带季集配了电影 / 候选名带集号）
 # 在启动补跑时自动重识别一次。2 = 纯数字候选过滤 + 集数段解析 + 动漫禁配电影 + 别名比对；
 # 3 = 别名精确命中压过年份冲突（存量年份常错）+ 清理存量集号候选；
-# 4 = 存量整串发布名重切字幕组候选 + 多译名最具体候选优先；
+# 4 = 存量整串发布名重切字幕组候选 + 多译名最具体候选优先（系列通称精确命中不压本作）；
 # 5 = 年份放宽须真实片名重叠（防脏标题靠年份误认），低分已匹配存量自动重识别。
 IDENTIFY_VERSION = 5
 
@@ -183,7 +183,9 @@ class TmdbEnrich:
         low_score = bool(ns.get("matched") and ns.get("score") is not None and float(ns["score"]) < 0.85)
         return bool(not ns.get("matched") or low_score
                     or (ns.get("kind") == "movie" and (p.media_type == "anime" or episodic))
-                    or any(parse_rules.is_dirty_candidate(c) for c in candidates))
+                    or any(parse_rules.is_dirty_candidate(c) for c in candidates)
+                    or parse_rules.looks_like_release_title(p.title)
+                    or any(parse_rules.looks_like_release_title(c) for c in candidates))
 
     async def run(self, ctx: PipelineContext) -> bool:
         p = ctx.parsed
@@ -242,16 +244,31 @@ class TmdbEnrich:
             #    精确命中（>=1.0）才提前停。类型范围严格按 search_kinds，不再扩散到
             #    movie+tv 两边都搜（动漫/带季集配到同名电影就是这么来的）
             if not hit:
-                queries = [title]
+                # 存量任务的 title/候选可能还是整串发布名（解析器修好前入库）：用当前
+                # 字幕组解析器从原文/标题重新切候选，脏串不占查询名额
+                fresh: list[str] = []
+                structured = (ctx.raw.extra or {}).get("structured_media") or {}
+                for text in ((ctx.raw.text or "").splitlines()[0] if (ctx.raw.text or "").strip() else "",
+                             title, str(structured.get("title") or "") if isinstance(structured, dict) else ""):
+                    fansub = parse_rules.fansub_fields(text, source=ctx.raw.source) if text else None
+                    if fansub:
+                        fresh = fansub["title_candidates"]
+                        if parse_rules.looks_like_release_title(title):
+                            title = fansub["title"]
+                        break
+                queries = [title, *fresh]
                 for cand in (p.raw_fields or {}).get("title_candidates") or []:
-                    if isinstance(cand, str) and cand.strip():
+                    if isinstance(cand, str) and cand.strip() \
+                            and not parse_rules.looks_like_release_title(cand):
                         queries.append(cand.strip())
                 if alt_title:
                     queries.append(alt_title)
                 queries = list(dict.fromkeys(q for q in queries if tmdb.normalize(q)))
                 named = [q for q in queries if not parse_rules.is_dirty_candidate(q)]
-                queries = (named or queries)[:4]  # 集号候选（01 / 01-12）不拿去搜
-                if named and isinstance((p.raw_fields or {}).get("title_candidates"), list):
+                queries = (named or queries)[:6]  # 集号候选（01 / 01-12）不拿去搜
+                if fresh:
+                    p.raw_fields["title_candidates"] = fresh[:6]
+                elif named and isinstance((p.raw_fields or {}).get("title_candidates"), list):
                     # 存量候选里的集号顺手清掉，免得下次升级又被判 suspect 重跑
                     p.raw_fields["title_candidates"] = [
                         c for c in p.raw_fields["title_candidates"]
@@ -259,18 +276,31 @@ class TmdbEnrich:
                 query_kinds = kinds
                 # 第二季起的年份是本季年份、长篇集数年份是播出年份，都不是 TMDB 首播年，带年份会误杀
                 query_year = None if (p.season or 0) >= 2 or (p.episodes and max(p.episodes) > 100) else p.year
-                for query in queries:
+                # 多译名时最具体的候选优先：系列通称（如「数码宝贝」）精确命中第一作
+                # 不能压过更长候选命中的本作（「数码宝贝驯兽师」→ 驯兽师之王）。
+                # 故多候选不早停，收集全部命中后按候选长度（具体度）选，同长比分数。
+                hits: list[tuple[str, dict, list]] = []
+                queries.sort(key=lambda q: -len(tmdb.normalize(q)))  # 最具体候选先查
+                for index, query in enumerate(queries):
                     for kind in query_kinds:
                         found, found_candidates = await asyncio.to_thread(
                             tmdb.best_match, kind, query, query_year, language=language, timeout=timeout)
-                        if found and (hit is None or found["_score"] > hit["_score"]):
-                            hit, candidates = found, found_candidates
+                        if found:
+                            hits.append((query, found, found_candidates))
                         elif not candidates:
                             candidates = found_candidates
-                        if hit and hit["_score"] >= 1.0 and not unknown:
-                            break
-                    if hit and hit["_score"] >= 1.0 and not unknown:
+                    # 最具体候选已可信命中：短通称再精确也不查了，免得误配系列第一作
+                    if index == 0 and hits and hits[0][1]["_score"] >= 0.85 and not unknown:
                         break
+                    if len(queries) == 1 and hits and hits[0][1]["_score"] >= 1.0 and not unknown:
+                        break
+                if hits:
+                    def _specificity(item: tuple[str, dict, list]) -> tuple[int, float]:
+                        return (len(tmdb.normalize(item[0])), item[1]["_score"])
+                    # 只在分数可接受的命中里比具体度；最长候选命中分数明显更低时仍取高分
+                    best_score = max(h[1]["_score"] for h in hits)
+                    pool = [h for h in hits if h[1]["_score"] >= max(0.8, best_score - 0.15)]
+                    _, hit, candidates = max(pool, key=_specificity)
         except Exception as exc:
             log.warning("TMDB 查询失败：%s", exc)
             ns["matched"] = False

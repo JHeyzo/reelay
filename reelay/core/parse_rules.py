@@ -377,6 +377,22 @@ def is_dirty_candidate(value: str) -> bool:
     return not text or is_episode_segment(text) is not None or not any(ch.isalpha() for ch in text)
 
 
+def looks_like_release_title(value: str) -> bool:
+    """整串发布名（字幕组括号/规格括号/斜杠多译名未切分）：不是可直接搜 TMDB 的片名。
+
+    存量任务在解析器修好之前入库时，title/候选可能就是整串发布名；重识别时靠它
+    判断要不要用当前解析器重新切候选，而不是拿脏串再搜一遍。
+    """
+    text = (value or "").strip()
+    if not text:
+        return False
+    if re.match(r"^[【\[][^】\]]*[】\]]\s*\S", text):
+        return True  # 【字幕组】片名… / [组] 片名…
+    if re.search(r"\[(?:BDrip|HEVC|AVC|x26[45]|1080p|720p|2160p|WEB[- ]?DL|简繁|繁日|简日)[^\]]*\]", text, re.I):
+        return True
+    return bool(re.search(r"[\u4e00-\u9fff]/[\u4e00-\u9fff]", text) and len(text) > 12)
+
+
 def _clean_candidate(value: str) -> str:
     """清洗一个候选片名：剥规格尾巴、季/部分后缀、年份括号与尾部集号。"""
     text = " ".join((value or "").split()).strip(" -·•:：/（(【[】)]★")
@@ -555,6 +571,23 @@ def fansub_fields(line: str, source: str | None = None) -> dict | None:
             for part in dash_parts:
                 extra += _candidate_variants(re.sub(r"\s*[（(][^()（）]*[)）]\s*$", "", part))
             candidates = [c for c in extra if re.search(r"[\u4e00-\u9fff]", c)] + candidates + extra
+    # 斜杠多译名同属一个系列时拼组合候选：「数码宝贝/数码暴龙/数码兽驯兽师」里
+    # 短名是系列通称（搜 TMDB 精确命中第一作），长名尾巴才是本作标识；拼出
+    # 「数码宝贝驯兽师」这类组合名才能命中《数码宝贝：驯兽师之王》。
+    cjk = [c for c in dict.fromkeys(candidates)
+           if re.fullmatch(r"[\u4e00-\u9fff]+", c) and len(c) >= 3]
+    if len(cjk) >= 2:
+        longest = max(cjk, key=len)
+        for short in cjk:
+            if short == longest or len(short) >= len(longest):
+                continue
+            prefix = 0
+            while prefix < min(len(short), len(longest)) and short[prefix] == longest[prefix]:
+                prefix += 1
+            if prefix >= 2:
+                tail = longest[prefix + 1:]  # 跳过系列名变体字（宝贝/暴龙/兽 的首字）
+                if len(tail) >= 2:
+                    candidates.append(short + tail)
     candidates = list(dict.fromkeys(candidates))
     # 纯数字候选（01 / 86 这类）在有真名候选时一律让位；只剩它时保留（可能是真片名）
     named = [c for c in candidates if any(ch.isalpha() for ch in c)]
