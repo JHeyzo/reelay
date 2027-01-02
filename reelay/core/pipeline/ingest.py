@@ -34,6 +34,7 @@ class _IngestMixin(_DeliveryMixin):
             return
         if not await self.run_hooks("before_parse", ctx):
             ctx.state = TaskState.SKIPPED
+            ctx.ns("task").setdefault("skip_reason", "hook")
             self.store.save_task(ctx)
             return
 
@@ -60,25 +61,32 @@ class _IngestMixin(_DeliveryMixin):
 
         if not await self.run_hooks("after_parse", ctx):
             ctx.state = TaskState.SKIPPED
+            ctx.ns("task").setdefault("skip_reason", "hook")
             self.store.save_task(ctx)
             return
 
         # 决策只看确定性信号算出的置信度；TMDB 等补全 Hook 已在上面跑完。
         confidence.apply(ctx)
+        ctx.ns("task").pop("skip_reason", None)
         blocked = ignored.match(self.store.ignored_works(), ctx.parsed, ctx.meta.get("tmdb", {}))
         if blocked:
             ctx.decision = Decision.SKIP
+            ctx.ns("task")["skip_reason"] = "ignored"
             ctx.log(f"你已设置不再接收《{blocked['title']}》，直接忽略")
         else:
             ctx.decision = await self.decide(ctx)
         ctx.log(f"决策 = {ctx.decision.value}")
 
         if ctx.decision == Decision.SKIP:
-            ctx.state = (
-                TaskState.REJECTED
-                if (ctx.parsed and ctx.parsed.is_ad)
-                else TaskState.SKIPPED
-            )
+            if ctx.parsed and ctx.parsed.is_ad:
+                ctx.state = TaskState.REJECTED
+                ctx.ns("task").pop("skip_reason", None)
+            else:
+                ctx.state = TaskState.SKIPPED
+                if not ctx.ns("task").get("skip_reason"):
+                    ctx.ns("task")["skip_reason"] = (
+                        "prefilter" if (ctx.meta.get("parse") or {}).get("prefilter") else "decision"
+                    )
             await self.emit("on_rejected", ctx, persist=False)
             self.store.save_task(ctx)
             return
@@ -100,11 +108,13 @@ class _IngestMixin(_DeliveryMixin):
 
     async def decide(self, ctx: PipelineContext) -> Decision:
         """正式识别与测试预览共用的决策入口：订阅白名单不能被放行方式或自定义决策器绕过。"""
+        ctx.ns("task").pop("skip_reason", None)
         if ctx.source_rule.get("subscriptions_only"):
             p = ctx.parsed
             active = [item for item in self.store.subscriptions() if not item.get("finished")]
             if p and p.media_type == "movie" and not p.episodes:
                 if not subscriptions.match(active, p, ctx.meta.get("tmdb", {}), seasons=None, auto_only=False):
+                    ctx.ns("task")["skip_reason"] = "unsubscribed"
                     ctx.log("仅处理订阅：未匹配到该电影的有效追更订阅，直接忽略")
                     return Decision.SKIP
             else:
@@ -112,6 +122,7 @@ class _IngestMixin(_DeliveryMixin):
                 seasons = {p.season} if p and p.season is not None else {season for season, _ in planned_pairs(ctx)}
                 if not seasons or not all(subscriptions.match(active, p, ctx.meta.get("tmdb", {}),
                                                               seasons={season}, auto_only=False) for season in seasons):
+                    ctx.ns("task")["skip_reason"] = "unsubscribed"
                     ctx.log("仅处理订阅：未匹配到覆盖资源所属季的有效订阅，直接忽略")
                     return Decision.SKIP
                 if p.season is None and len(seasons) == 1:
