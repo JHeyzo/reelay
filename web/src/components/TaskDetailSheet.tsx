@@ -638,6 +638,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs, autoOpen
             <MediaCover
               title={parsed?.title}
               posterPath={parsed?.raw_fields?.poster_path as string | undefined}
+              backdropPath={parsed?.raw_fields?.backdrop_path as string | undefined}
               mediaType={parsed?.media_type}
               className="relative w-16 shrink-0 rounded-md shadow-xl ring-1 ring-border sm:w-[76px]"
               quality="w185"

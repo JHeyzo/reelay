@@ -5,8 +5,8 @@ import { mediaTypeLabel } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
 /** 海报卡片：手机触屏单击直达详情；桌面鼠标悬停时浮起并展示底部渐变简介层。 */
-export function PosterCard({ title, subtitle, posterPath, mediaType, rating, overview, details, done, quality = 'w342', onOpen, className }: {
-  title: string; subtitle?: ReactNode; posterPath?: string | null; mediaType?: string | null;
+export function PosterCard({ title, subtitle, posterPath, backdropPath, mediaType, rating, overview, details, done, quality = 'w342', onOpen, className }: {
+  title: string; subtitle?: ReactNode; posterPath?: string | null; backdropPath?: string | null; mediaType?: string | null;
   rating?: number | null; overview?: string | null;
   /** 悬停层里简介下面的几行（季集、大小、来源等）。 */
   details?: ReactNode;
@@ -25,6 +25,7 @@ export function PosterCard({ title, subtitle, posterPath, mediaType, rating, ove
         <MediaCover
           title={title}
           posterPath={posterPath}
+          backdropPath={backdropPath}
           mediaType={mediaType}
           quality={quality}
           hideIcon={Boolean(mediaType && quality !== 'w185')}

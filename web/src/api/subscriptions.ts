@@ -169,6 +169,7 @@ export interface IShowCandidate {
   original_title: string | null;
   year: number | null;
   poster_path: string | null;
+  backdrop_path?: string | null;
   overview: string;
   seasons: Array<{ season: number; episodes: number | null; air_date: string | null }>;
 }

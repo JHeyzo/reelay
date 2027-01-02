@@ -147,7 +147,7 @@ export function ReelBar({ dashboard, active, recent, recentlyQueuedId, onOpenTas
                 >
                   <MediaCover
                     title={item.title}
-                    posterPath={item.poster_path}
+                    posterPath={item.poster_path} backdropPath={item.backdrop_path}
                     mediaType={item.media_type}
                     quality="w185"
                     className="w-10 shrink-0 rounded-sm"

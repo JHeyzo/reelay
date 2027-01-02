@@ -63,6 +63,7 @@ export interface IMovieCollectionPart {
   release_date: string;
   year: number | null;
   poster_path: string | null;
+  backdrop_path?: string | null;
   rating: number | null;
   overview: string;
   in_library: boolean;

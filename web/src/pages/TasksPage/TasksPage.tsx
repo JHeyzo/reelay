@@ -71,7 +71,7 @@ function TaskRow({ item, onOpen, selecting, selected, onSelect }: {
           <MessageSquareText className="size-4" />
         </span>
       ) : (
-        <MediaCover title={item.title} posterPath={item.poster_path} mediaType={item.media_type} quality="w185" className="w-9 shrink-0 rounded-md" />
+        <MediaCover title={item.title} posterPath={item.poster_path} backdropPath={item.backdrop_path} mediaType={item.media_type} quality="w185" className="w-9 shrink-0 rounded-md" />
       )}
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-1.5">

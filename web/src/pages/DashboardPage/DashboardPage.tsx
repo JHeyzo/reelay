@@ -92,7 +92,7 @@ function QueueItem({ item, selected, onSelect }: { item: IInboxItem; selected: b
     >
       <MediaCover
         title={item.title}
-        posterPath={item.poster_path}
+        posterPath={item.poster_path} backdropPath={item.backdrop_path}
         mediaType={item.media_type}
         quality="w185"
         className="w-11 shrink-0 rounded-sm shadow-sm"

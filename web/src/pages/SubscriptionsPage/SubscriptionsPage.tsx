@@ -46,7 +46,7 @@ function CandidateRow({ candidate, wanted, onSubscribe, busy }: {
   return (
     <div className="flex flex-col gap-3 py-3.5 first:pt-2 last:pb-0 sm:flex-row sm:items-center">
       <div className="flex min-w-0 flex-1 gap-3.5">
-        <MediaCover title={candidate.title} posterPath={candidate.poster_path} mediaType="tv" quality="w185" className="w-12 shrink-0 rounded-sm shadow-sm" />
+        <MediaCover title={candidate.title} posterPath={candidate.poster_path} backdropPath={candidate.backdrop_path} mediaType="tv" quality="w185" className="w-12 shrink-0 rounded-sm shadow-sm" />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <span className="truncate font-serif text-[15px] font-bold text-foreground">{candidate.title}</span>
@@ -141,7 +141,7 @@ function SubscriptionRow({
       <SideBackdrop path={item.backdrop_path} className="-z-10" />
       <MediaCover
         title={item.title}
-        posterPath={item.poster_path}
+        posterPath={item.poster_path} backdropPath={item.backdrop_path}
         mediaType={item.media_type === 'movie' ? 'movie' : 'tv'}
         quality="w185"
         className={cn('w-12 shrink-0 rounded-sm shadow-card sm:w-[52px]', finished && !watched && 'opacity-60 grayscale')}

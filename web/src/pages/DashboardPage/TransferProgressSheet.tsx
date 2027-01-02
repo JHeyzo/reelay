@@ -105,7 +105,7 @@ export function TransferProgressSheet({
                   >
                     <MediaCover
                       title={task.title}
-                      posterPath={task.poster_path}
+                      posterPath={task.poster_path} backdropPath={task.backdrop_path}
                       mediaType={task.media_type}
                       quality="w185"
                       className="w-10 shrink-0 rounded-md"
@@ -160,7 +160,7 @@ export function TransferProgressSheet({
                   >
                     <MediaCover
                       title={item.title}
-                      posterPath={item.poster_path}
+                      posterPath={item.poster_path} backdropPath={item.backdrop_path}
                       mediaType={item.media_type}
                       quality="w185"
                       className="w-10 shrink-0 rounded-md"
@@ -213,7 +213,7 @@ export function TransferProgressSheet({
                   >
                     <MediaCover
                       title={task.title}
-                      posterPath={task.poster_path}
+                      posterPath={task.poster_path} backdropPath={task.backdrop_path}
                       mediaType={task.media_type}
                       quality="w185"
                       className="w-9 shrink-0 rounded-sm"

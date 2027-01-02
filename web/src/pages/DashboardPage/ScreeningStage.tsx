@@ -197,7 +197,7 @@ export function ScreeningStage({
               >
                 <MediaCover
                   title={item.title}
-                  posterPath={item.poster_path}
+                  posterPath={item.poster_path} backdropPath={item.backdrop_path}
                   mediaType={item.media_type}
                   quality="w342"
                   className="rounded-md shadow-xl ring-1 ring-border transition-transform duration-300 ease-(--ease-out-strong) group-hover:-translate-y-0.5"

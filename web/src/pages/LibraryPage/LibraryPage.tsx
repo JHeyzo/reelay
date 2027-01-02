@@ -625,7 +625,7 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
       {group ? (
         <div className="space-y-5">
           <div className={cn('flex gap-4', group.backdrop_path && 'pt-24')}>
-            <MediaCover title={group.title} posterPath={group.poster_path} mediaType={group.media_type} className="relative w-28 shrink-0 shadow-raised" />
+            <MediaCover title={group.title} posterPath={group.poster_path} backdropPath={group.backdrop_path} mediaType={group.media_type} className="relative w-28 shrink-0 shadow-raised" />
             <dl className="relative grid content-end gap-x-4 gap-y-2 text-sm [grid-template-columns:auto_1fr]">
               {group.rating ? (
                 <>
@@ -782,7 +782,7 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
                       <div key={part.tmdbid} className="flex items-center gap-3 px-3 py-2.5">
                         <MediaCover
                           title={part.title}
-                          posterPath={part.poster_path}
+                          posterPath={part.poster_path} backdropPath={part.backdrop_path}
                           mediaType="movie"
                           quality="w185"
                           className="w-9 shrink-0 rounded"
@@ -987,7 +987,7 @@ export default function LibraryPage() {
       ) : view === 'grid' ? (
         <div className="grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-4 sm:gap-x-4 md:grid-cols-5 lg:grid-cols-6">
           {groups.map((g) => (
-            <PosterCard key={groupKey(g)} title={g.title} subtitle={summary(g)} posterPath={g.poster_path} mediaType={g.media_type}
+            <PosterCard key={groupKey(g)} title={g.title} subtitle={summary(g)} posterPath={g.poster_path} backdropPath={g.backdrop_path} mediaType={g.media_type}
               rating={g.rating} overview={g.overview} onOpen={() => setOpen(g)}
               // 海报墙可能上千部：屏外卡片跳过布局/绘制，contain-intrinsic-size 给预估高度避免滚动条跳动
               className="[content-visibility:auto] [contain-intrinsic-size:auto_320px]"
@@ -1001,7 +1001,7 @@ export default function LibraryPage() {
           {groups.map((g) => (
             <button key={groupKey(g)} type="button" onClick={() => setOpen(g)}
               className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/50">
-              <MediaCover title={g.title} posterPath={g.poster_path} mediaType={g.media_type} quality="w185" className="w-9 shrink-0 rounded-md" />
+              <MediaCover title={g.title} posterPath={g.poster_path} backdropPath={g.backdrop_path} mediaType={g.media_type} quality="w185" className="w-9 shrink-0 rounded-md" />
               <div className="min-w-0 flex-1">
                 <div className="truncate text-sm font-medium">
                   {g.title}{g.year ? <span className="ml-1.5 text-xs font-normal text-muted-foreground">{g.year}</span> : null}

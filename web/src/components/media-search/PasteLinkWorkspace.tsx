@@ -457,6 +457,7 @@ export function PasteLinkWorkspace({
             <div className="w-16 shrink-0">
               <MediaCover
                 posterPath={titleEdited ? null : preview.poster_path}
+                backdropPath={titleEdited ? null : preview.backdrop_path}
                 title={displayTitle}
                 mediaType={draftType}
                 quality="w185"

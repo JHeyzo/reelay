@@ -1,5 +1,5 @@
 import { Clapperboard, Tv } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { hueOf, posterUrl } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
@@ -20,9 +20,12 @@ interface MediaCoverProps {
 
 /** 2:3 海报；没有 TMDB 海报或加载失败时，用片名生成配色稳定的文字封面。 */
 export function MediaCover({ title, posterPath, backdropPath, mediaType, className, hideIcon = false, monogramOnly = false, quality = 'w342' }: MediaCoverProps) {
-  const [failed, setFailed] = useState(false);
+  // 三段兜底：poster 失败切 backdrop 裁切，再失败才首字占位。
+  const [stage, setStage] = useState(0);
   const [loaded, setLoaded] = useState(false);
-  const url = failed ? null : (posterUrl(posterPath, quality) ?? posterUrl(backdropPath, 'w342'));
+  useEffect(() => { setStage(0); setLoaded(false); }, [posterPath, backdropPath]);
+  const candidates = [posterUrl(posterPath, quality), posterUrl(backdropPath, 'w342')].filter(Boolean) as string[];
+  const url = candidates[stage] ?? null;
   const name = (title || '未识别').trim();
   const hue = hueOf(name);
   const Icon = mediaType === 'movie' ? Clapperboard : Tv;
@@ -31,7 +34,7 @@ export function MediaCover({ title, posterPath, backdropPath, mediaType, classNa
       {url ? (
         <>
           {loaded ? null : <div aria-hidden className="shimmer absolute inset-0" />}
-          <img src={url} alt={name} loading="lazy" onLoad={() => setLoaded(true)} onError={() => setFailed(true)}
+          <img src={url} alt={name} loading="lazy" onLoad={() => setLoaded(true)} onError={() => { setLoaded(false); setStage((v) => v + 1); }}
             className={cn('size-full object-cover transition-opacity duration-500 ease-(--ease-out-strong)', loaded ? 'opacity-100' : 'opacity-0')} />
         </>
       ) : (

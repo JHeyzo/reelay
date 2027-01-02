@@ -419,7 +419,7 @@ export function MobileSwipeDeck({
             <div className="relative z-10 mt-3 flex items-end gap-3.5">
               <MediaCover
                 title={item.title}
-                posterPath={item.poster_path}
+                posterPath={item.poster_path} backdropPath={item.backdrop_path}
                 mediaType={item.media_type}
                 quality="w342"
                 className="w-[78px] shrink-0 rounded-lg shadow-xl ring-1 ring-white/15"

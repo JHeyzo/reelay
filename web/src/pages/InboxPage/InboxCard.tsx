@@ -118,7 +118,7 @@ export function InboxCard({ item, dirs, dirPaths, selected, busy, onToggle, onOp
           className="relative w-16 shrink-0 self-start sm:w-[82px]"
           aria-label={`查看 ${item.title ?? '任务'} 详情`}
         >
-          <MediaCover title={item.title} posterPath={item.poster_path} mediaType={item.media_type} quality="w185" className="rounded-sm shadow-card" />
+          <MediaCover title={item.title} posterPath={item.poster_path} backdropPath={item.backdrop_path} mediaType={item.media_type} quality="w185" className="rounded-sm shadow-card" />
           {item.rating ? (
             <span className="pointer-events-none absolute right-1 top-1 inline-flex items-center gap-0.5 rounded-sm bg-black/82 px-1 py-px font-mono text-[11px] font-bold text-[#e5a93c]">
               <Star className="size-2.5 fill-current" />{item.rating.toFixed(1)}

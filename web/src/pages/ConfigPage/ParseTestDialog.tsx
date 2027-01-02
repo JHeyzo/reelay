@@ -94,13 +94,14 @@ function Trail({ entries }: { entries: string[] }) {
 function ResultView({ result }: { result: ITestParseResp }) {
   const p = result.parsed;
   const posterPath = typeof p?.raw_fields?.poster_path === 'string' ? p.raw_fields.poster_path : null;
+  const backdropPath = typeof p?.raw_fields?.backdrop_path === 'string' ? p.raw_fields.backdrop_path : null;
   const link = resourceLinkMeta(p);
 
   return (
     <div className="space-y-4">
       {p?.is_media ? (
         <div className="flex gap-4">
-          <MediaCover title={p.title} posterPath={posterPath} mediaType={p.media_type} quality="w185" className="w-[72px] shrink-0 self-start sm:w-20" />
+          <MediaCover title={p.title} posterPath={posterPath} backdropPath={backdropPath} mediaType={p.media_type} quality="w185" className="w-[72px] shrink-0 self-start sm:w-20" />
           <div className="min-w-0 flex-1">
             <h3 className="text-lg font-semibold leading-7">
               {p.title || <span className="text-muted-foreground">未能识别片名</span>}
