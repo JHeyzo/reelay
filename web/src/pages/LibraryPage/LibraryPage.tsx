@@ -236,8 +236,11 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
   }, [group?.genres, meta?.genres]);
 
   const seasonTotals = useMemo(
-    () => ({ ...(meta?.season_totals ?? {}), ...(group?.season_totals ?? {}) }),
-    [group?.season_totals, meta?.season_totals],
+    // 编号口径不一致时后端已修正/清空 season_totals，TMDB 元数据的分段总数不能再合并回来
+    () => (group?.season_totals_mismatch
+      ? { ...(group?.season_totals ?? {}) }
+      : { ...(meta?.season_totals ?? {}), ...(group?.season_totals ?? {}) }),
+    [group?.season_totals, group?.season_totals_mismatch, meta?.season_totals],
   );
 
   // 合并「库里已有季」与「TMDB 全部正片季」生成按季进度表（始终标清 S01/S02 与具体缺集，绝不丢弃无季号集数）
@@ -298,8 +301,9 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
       .filter(([k, v]) => Number(k) > 0 && v > 0)
       .map(([, v]) => v);
     if (totals.length > 0) return totals.reduce((a, b) => a + b, 0);
+    if (group?.season_totals_mismatch) return group?.total_episodes ?? null;
     return group?.total_episodes ?? meta?.total_episodes ?? null;
-  }, [seasonTotals, group?.total_episodes, meta?.total_episodes]);
+  }, [seasonTotals, group?.season_totals_mismatch, group?.total_episodes, meta?.total_episodes]);
 
   const ownedCount = group ? episodeCount(group) : 0;
   const totalMissingCount = useMemo(

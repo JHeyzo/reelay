@@ -16,6 +16,8 @@ export interface ITitleGroup {
   episode_pairs: number[][] | null;
   /** 各季总集数映射（{"1": 20}）。 */
   season_totals?: Record<string, number>;
+  /** 文件集号与 TMDB 集号两套编号（分段 vs 整集）：season_totals 已按文件口径修正或清空，勿再合并 TMDB 元数据总数。 */
+  season_totals_mismatch?: boolean;
   /** 当前展示维度的总集数（仅剧集/动漫）。 */
   total_episodes?: number | null;
   /** 电影所属 TMDB 系列合集 ID 与名称。 */

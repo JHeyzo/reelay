@@ -36,9 +36,13 @@ log = logging.getLogger("reelay.plugin.episode_tracker")
 MAX_EPISODE_GAP = 5000
 
 
-def missing_episodes(have: set[int], *, total: int | None, aired: int | None, from_first: bool) -> list[int]:
+def missing_episodes(have: set[int], *, total: int | None, aired: int | None, from_first: bool,
+                     mismatch: bool = False) -> list[int]:
     valid = {ep for ep in have if 1 <= ep <= MAX_EPISODE_GAP}
-    upper = min(max([*valid, total or 0, aired or 0], default=0), MAX_EPISODE_GAP)
+    # 文件与 TMDB 两套编号（分段 vs 整集）时，TMDB 总数/已播集号与文件集号不可比，
+    # 只看已入库集之间的断档，不把 TMDB 编号的尾巴报成缺集（如整集 S05E01-E15 对分段 33 集）。
+    upper = min(max(valid, default=0), MAX_EPISODE_GAP) if mismatch else min(
+        max([*valid, total or 0, aired or 0], default=0), MAX_EPISODE_GAP)
     if not upper:
         return []
     start = min(valid) if (from_first and valid) else 1
@@ -238,6 +242,52 @@ class EpisodeTracker(_Base):
 
         active_subs = [item for item in services.subscriptions()
                        if not item["finished"] and item.get("media_type") != "movie"]
+        # 文件与 TMDB 两套编号的作品（分段 vs 整集）：任一季已入库集号超过 TMDB 该季总数即整部判定，
+        # 之后缺集只看断档、订阅不按 TMDB 集数自动完结，避免 15/33 缺 E16-E33 这类假缺集。
+        detail_tasks: dict[int, asyncio.Task[dict | None]] = {}
+
+        async def fetch_details(tmdbid: int) -> dict | None:
+            task = detail_tasks.get(tmdbid)
+            if task is None:
+                async def load() -> dict | None:
+                    async with semaphore:
+                        try:
+                            return await asyncio.to_thread(
+                                tmdb.tv_details, tmdbid,
+                                language=runtime.get("tmdb.language", "zh-CN"),
+                                timeout=runtime.get("tmdb.timeout", 10))
+                        except Exception as exc:  # noqa: BLE001 - TMDB 不可用时降级处理
+                            log.warning("TMDB 剧集信息获取失败：%s", exc)
+                            return None
+                task = detail_tasks[tmdbid] = asyncio.create_task(load())
+            return await task
+
+        async def work_mismatch(title: str, tmdbid) -> bool:
+            if not tmdbid or not tmdb.api_key():
+                return False
+            details = await fetch_details(int(tmdbid))
+            totals = {int(s["season"]): int(s["episodes"]) for s in (details or {}).get("seasons") or []
+                      if type(s.get("season")) is int and s["season"] > 0
+                      and type(s.get("episodes")) is int and s["episodes"] > 0}
+            if not totals:
+                return False
+            work = works.identity(title, tmdbid=tmdbid)
+            owned = {season: works.episodes(stored, work, season) for season in totals}
+            return works.numbering_mismatch(owned, totals)
+
+        candidate_works = {(title, info.get("tmdbid")) for (title, _), info in targets.items()}
+        candidate_works |= {(item["title"], item["tmdbid"]) for item in active_subs}
+        candidate_works |= {
+            (item["title"], (records.get(f"series:{item['title']}|S{item['season']:02d}") or {}).get("tmdbid"))
+            for item in active_subs
+        }
+        mismatch_works = {
+            work_key for work_key, flag in zip(
+                candidate_works,
+                await asyncio.gather(*(work_mismatch(title, tmdbid) for title, tmdbid in candidate_works)),
+                strict=True)
+            if flag
+        }
         sub_checks = await asyncio.gather(*(
             self._season_complete(
                 item,
@@ -245,6 +295,7 @@ class EpisodeTracker(_Base):
                 today,
                 fetch_season=fetch_season,
                 semaphore=semaphore,
+                mismatch=(item["title"], item["tmdbid"]) in mismatch_works,
             )
             for item in active_subs
         ))
@@ -280,12 +331,15 @@ class EpisodeTracker(_Base):
         report = {}
         for ((title, season), info, silence), (aired, air_dates) in zip(ordered_targets, aired_results, strict=True):
             have = works.episodes(stored, works.identity(title, tmdbid=info.get("tmdbid")), season)
-            missing = missing_episodes(have, total=info.get("total"), aired=aired, from_first=info["from_first"])
+            mismatch = (title, info.get("tmdbid")) in mismatch_works
+            missing = missing_episodes(have, total=info.get("total"), aired=aired,
+                                       from_first=info["from_first"], mismatch=mismatch)
             missing = [ep for ep in missing if ep not in set(silence.get("episodes", []))]
             if not missing:
                 continue
-            overdue = overdue_episodes(missing, air_dates, today)
-            report[f"{title}|S{season:02d}"] = {"have": sorted(have), "missing": missing, "aired": aired,
+            overdue = [] if mismatch else overdue_episodes(missing, air_dates, today)
+            report[f"{title}|S{season:02d}"] = {"have": sorted(have), "missing": missing,
+                                                "aired": None if mismatch else aired,
                                                 "overdue": overdue, "media_type": media_types.get(title)}
         state.set("last_report", {"date": today, "series": report})
         if report:
@@ -293,12 +347,16 @@ class EpisodeTracker(_Base):
 
     @staticmethod
     async def _season_complete(item: dict, have: set[int], today: str, *,
-                               fetch_season=None, semaphore: asyncio.Semaphore | None = None) -> int | None:
+                               fetch_season=None, semaphore: asyncio.Semaphore | None = None,
+                               mismatch: bool = False) -> int | None:
         """订阅的这一季是否已播完且全部入库；是则返回集数，否则 None。
 
         有 tmdbid 时要求 TMDB 上该季每一集都已播出、都已入库，并且剧已完结 / 被砍、已有下一季，或最后
         一集播出满 14 天（防止 TMDB 还没登记完后面的集就提前结束）。没有 tmdbid 时只按订阅写的总集数判断。
+        文件与 TMDB 两套编号时 TMDB 集数不可比，不自动完结（订阅保留但缺集只看断档，不会假报）。
         """
+        if mismatch:
+            return None
         total = item.get("total") or 0
         if not item.get("tmdbid") or not tmdb.api_key():
             return total if total and set(range(1, total + 1)) <= have else None

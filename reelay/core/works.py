@@ -77,6 +77,30 @@ def episodes(stored: list[dict], work: dict, season: int) -> set[int]:
                          if entry["season"] == season and _entry_matches(entry, work)))
 
 
+def numbering_mismatch(owned: dict[int, Any], totals: dict[int, Any]) -> bool:
+    """文件集号与 TMDB 集号是不是两套编号（分段集 vs 整集是最常见的一类）。
+
+    TMDB 把每集拆成两个 11 分钟分段编号、流媒体整集文件按整集编号时，各季文件数
+    约为 TMDB 总数的一半；只看比例分不清「编号不同」与「还没收齐」，不能据此抑制
+    缺集。硬证据是某一季已入库的最大集号超过 TMDB 该季总集数（如已收 S04E11、
+    TMDB 该季只有 10 集）：同一套编号下不可能出现，此时整部作品的 TMDB 总数 /
+    已播集号都不能再拿来算缺集，只能看已入库集之间的断档。
+    """
+    for season, total in (totals or {}).items():
+        if type(season) is not int or season <= 0 or type(total) is not int or total <= 0:
+            continue
+        eps = [ep for ep in (owned or {}).get(season) or () if type(ep) is int and ep > 0]
+        if eps and max(eps) > total:
+            return True
+    return False
+
+
+def contiguous_from_first(eps: Any) -> bool:
+    """集号是否从第 1 集起连续无断档（空集不算）。"""
+    values = sorted({ep for ep in eps or () if type(ep) is int and ep > 0})
+    return bool(values) and values == list(range(1, values[-1] + 1))
+
+
 def external_episode_info(stored: list[dict], work: dict, season: int, ep: int) -> tuple[int, bool]:
     """查询绑定到精确 (work, season, ep) 的画质信息：返回 ``(内外综合已知最高画质等级, 持有该集的外部扩展是否允许洗版)``。
 

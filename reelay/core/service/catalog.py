@@ -5,12 +5,12 @@ import asyncio
 import time
 from typing import Any
 
-from .. import cooldown, library, media, release, rules, runtime, tmdb
+from .. import cooldown, library, media, release, rules, runtime, tmdb, works
 from .base import ConflictError, NotFoundError, ServiceBase
 
 # 管理台媒体库页每部作品需要的字段
 _WEB_FIELDS = ("title", "original_title", "media_type", "tmdb_kind", "year", "tmdbid", "episodes", "episode_pairs",
-               "seasons", "season_totals", "total_episodes", "collection_id", "collection_name",
+               "seasons", "season_totals", "season_totals_mismatch", "total_episodes", "collection_id", "collection_name",
                "tasks", "bytes", "poster_path", "backdrop_path", "rating", "rating_source", "overview",
                "save_dir_alias", "files", "updated_at", "resolution", "release", "origin_country",
                "genre_ids", "genres", "source", "storage_kind")
@@ -145,11 +145,31 @@ class CatalogMixin(ServiceBase):
                     if sub_tid == int(tmdbid) and sub_total > 0:
                         season_totals.setdefault(str(sub_season), sub_total)
 
-        if not is_movie and season_totals:
-            owned_seasons = sorted({
-                int(s) for s in (group.get("seasons") or {}).keys()
-                if str(s).isdigit() and int(s) > 0
-            })
+        # 文件集号与 TMDB 集号两套编号时（TMDB 按分段、文件按整集），TMDB 各季总数
+        # 不能当分母：会出现 11/10、15/33 缺 E16-E33 这类假缺集。判定见 works.numbering_mismatch。
+        owned_by_season = {
+            int(s): [int(ep) for ep in eps or () if type(ep) is int and ep > 0]
+            for s, eps in (group.get("seasons") or {}).items()
+            if str(s).isdigit() and int(s) > 0
+        }
+        totals_by_season = {
+            int(s): int(v) for s, v in season_totals.items()
+            if str(s).isdigit() and int(s) > 0 and type(v) is int and v > 0
+        }
+        mismatch = not is_movie and works.numbering_mismatch(owned_by_season, totals_by_season)
+        out["season_totals_mismatch"] = mismatch
+        if mismatch:
+            # TMDB 每一季都已收录且从第 1 集起无断档时，按文件编号口径展示各季集数
+            # （13/13、15/15）；否则只展示已收集数，不编造分母、也不报假缺集。
+            if totals_by_season and set(totals_by_season) <= set(owned_by_season) and all(
+                    works.contiguous_from_first(owned_by_season[s]) for s in totals_by_season):
+                season_totals = {str(s): max(owned_by_season[s]) for s in sorted(totals_by_season)}
+                total_episodes = sum(season_totals.values())
+            else:
+                season_totals = {}
+                total_episodes = None
+        elif not is_movie and season_totals:
+            owned_seasons = sorted(owned_by_season)
             if len(owned_seasons) == 1 and str(owned_seasons[0]) in season_totals:
                 total_episodes = season_totals[str(owned_seasons[0])]
             elif owned_seasons and all(str(s) in season_totals for s in owned_seasons):

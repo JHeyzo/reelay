@@ -350,6 +350,7 @@ async def compute_subscription_missing(service: Any, sub: dict[str, Any]) -> dic
     original_title = ""
     year: int | None = None
     tmdb_checked = False
+    mismatch = False
 
     if sub.get("tmdbid") and tmdb.api_key():
         tid = int(sub["tmdbid"])
@@ -375,10 +376,24 @@ async def compute_subscription_missing(service: Any, sub: dict[str, Any]) -> dic
                 first_air = str(details.get("first_air_date") or "")
                 if len(first_air) >= 4 and first_air[:4].isdecimal():
                     year = int(first_air[:4])
+                # 文件与 TMDB 两套编号（分段 vs 整集）：任一季已入库集号超过 TMDB 该季总数即判定，
+                # 之后不拿 TMDB 已播集号算缺集，避免去搜不存在的整集 E16-E33。
+                totals = {int(s["season"]): int(s["episodes"]) for s in details.get("seasons") or []
+                          if type(s.get("season")) is int and s["season"] > 0
+                          and type(s.get("episodes")) is int and s["episodes"] > 0}
+                if totals:
+                    work = works.identity(sub["title"], tmdbid=sub.get("tmdbid"))
+                    owned = {s: works.episodes(stored, work, s) for s in totals}
+                    mismatch = works.numbering_mismatch(owned, totals)
         except Exception as exc:  # noqa: BLE001
             log.warning("补集计算查询 TMDB 失败（%s）：%s", sub.get("title"), exc)
 
-    if aired_eps:
+    if mismatch:
+        # 只看已入库集之间的断档；TMDB 的 aired/total 与文件集号不可比，不展示也不补
+        missing = [ep for ep in range(1, max(have) + 1) if ep not in have_set] if have else []
+        aired = None
+        total = max(have) if have and works.contiguous_from_first(have) else None
+    elif aired_eps:
         missing = [ep for ep in aired_eps if ep not in have_set]
     else:
         report = (service.pipeline.query("episode_report") or {}).get("series", {})
@@ -395,6 +410,7 @@ async def compute_subscription_missing(service: Any, sub: dict[str, Any]) -> dic
         "original_title": original_title,
         "year": year,
         "tmdb_checked": tmdb_checked,
+        "numbering_mismatch": mismatch,
     }
 
 
