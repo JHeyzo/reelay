@@ -14,7 +14,7 @@ from dataclasses import asdict
 from typing import Any
 
 
-from .. import ai_identify, collection_split, cooldown, ignored, link_preview, messages, runtime, subscriptions, works
+from .. import ai_identify, collection_split, cooldown, ignored, link_preview, messages, parse_rules, runtime, subscriptions, works
 from ..contracts import ParsedResource, PipelineContext, RawMessage, TaskState
 from ..media import RESOLUTION_LABELS, incoming_movie_rank, incoming_pair_rank, is_episodic, is_video, planned_pairs
 from ..parse_rules import parse_115_url, parse_ed2k, parse_magnet
@@ -1946,3 +1946,80 @@ class TaskOpsMixin(ServiceBase):
             if isinstance(res, tuple) and len(res) == 2 and res[0] and res[1]:
                 return str(res[0]), [str(u) for u in res[1]]
         return None
+
+    def _validate_manual_input(self, text: Any, urls: list[str] | None = None) -> tuple[str, list[str]]:
+        """校验手动投递文本并抽取可被当前默认存储识别的链接（支持 115 分享 / ed2k / magnet），避免写入无链接脏任务。"""
+        if not isinstance(text, str):
+            raise ValueError("投递内容必须是文本")
+        cleaned = text.strip()
+        if not cleaned:
+            raise ValueError("请输入包含有效链接的资源文本或链接")
+        if len(cleaned) > 16000:
+            raise ValueError("投递内容不能超过 16000 个字符")
+        extracted_urls = list(dict.fromkeys([
+            *(u.strip() for u in (urls or ()) if isinstance(u, str) and u.strip()),
+            *re.findall(r"(?:https?://[^\s<>\"'\]）)]+|ed2k://\|file\|[^\s<>\"']+|magnet:\?[^\s<>\"']+)", cleaned, re.I),
+        ]))
+        storage_name = self.pipeline.cfg["defaults"]["storage"]
+        storage = self.pipeline.reg.providers.get("storage", {}).get(storage_name)
+        if hasattr(storage, "extract_links"):
+            extracted = storage.extract_links(cleaned, extracted_urls) or {}
+            has_link = False
+            if isinstance(extracted, dict):
+                own = extracted.get("links")
+                if not isinstance(own, dict):
+                    own = {storage_name: {k: v for k, v in extracted.items() if k != "links" and v}}
+                links = {k: v for k, v in own.items() if v and (not isinstance(v, dict) or any(v.values()))}
+                has_link = bool(links)
+            if not has_link:
+                raise ValueError("未检测到有效的分享链接")
+        else:
+            _, share_code, _ = parse_rules.parse_115_url(cleaned, extracted_urls)
+            ed2k = [] if share_code else parse_rules.parse_ed2k(cleaned, extracted_urls)
+            magnet = [] if (share_code or ed2k) else parse_rules.parse_magnet(cleaned, extracted_urls)
+            if not share_code and not ed2k and not magnet:
+                raise ValueError("未检测到有效的 115 分享、ed2k 或磁力链接")
+        return cleaned, extracted_urls
+
+    def validate_manual_text(self, text: Any, *, urls: list[str] | None = None) -> tuple[str, list[str]]:
+        """对外公开的手动投递输入校验（供 Agent 工具与 Bot 复核链接有效性）。"""
+        self.pipeline.reload_config()
+        return self._validate_manual_input(text, urls)
+
+    def has_manual_link(self, text: str | None, *, urls: list[str] | None = None) -> bool:
+        """快速判断文本或附加链接中是否包含当前默认存储可受理的有效资源链接。"""
+        body = (text or "").strip()
+        if not body and urls:
+            body = "\n".join(u for u in urls if isinstance(u, str) and u.strip())
+        if not body:
+            return False
+        try:
+            self._validate_manual_input(body, urls)
+            return True
+        except ValueError:
+            return False
+
+    async def submit_manual(
+        self,
+        text: str,
+        *,
+        save_dir_alias: str | None = None,
+        auto_approve: bool = False,
+        urls: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Bot / MCP / 对话助手手动投递资源链接或消息：校验后走统一入库识别链路。"""
+        self.pipeline.reload_config()
+        cleaned, extracted_urls = self._validate_manual_input(text, urls)
+        alias: str | None = None
+        if save_dir_alias is not None:
+            if not isinstance(save_dir_alias, str):
+                raise ValueError("保存目录别名必须是字符串")
+            alias = save_dir_alias.strip() or None
+        record = await self.submit_message(
+            cleaned,
+            urls=extracted_urls,
+            save_dir_alias=alias,
+            source="manual",
+            auto_approve=auto_approve,
+        )
+        return {"ok": True, "task_id": record["task_id"], "state": record["state"]}
