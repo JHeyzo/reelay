@@ -97,7 +97,10 @@ class TestVersionsAndAdvice(ServiceCase):
         subbed = self.save_pending("2", resolution="1080p", release={**release.empty(), "subtitles": ["chs"]})
         other = self.save_pending("3", episodes=(4,))
         items = {item["task_id"]: item for item in self.service.inbox()["items"]}
-        self.assertEqual(items[subbed.task_id]["version"], {"count": 2, "best": True, "best_task_id": subbed.task_id})
+        self.assertEqual(
+            items[subbed.task_id]["version"],
+            {"count": 2, "best": True, "best_task_id": subbed.task_id, "selected": [subbed.task_id]},
+        )
         self.assertFalse(items[plain.task_id]["version"]["best"])
         self.assertIsNone(items[other.task_id]["version"])
         self.assertEqual(items[subbed.task_id]["release_tags"], ["简体中字"])

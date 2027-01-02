@@ -120,14 +120,21 @@ def pick_versions(contexts: list[PipelineContext], prefs: dict) -> dict[str, dic
         for group in groups:
             if len(group) < 2:
                 continue
-            ranked = sorted(group, key=lambda c: _quality_key(c, coverage[c.task_id]), reverse=True)
-            # 同质量时用 release 偏好细排（字幕/HDR/音轨/片源）
-            for i in range(len(ranked)):
-                for j in range(i + 1, len(ranked)):
-                    if _quality_key(ranked[i], coverage[ranked[i].task_id]) == \
-                            _quality_key(ranked[j], coverage[ranked[j].task_id]) and \
-                            release.compare(candidate(ranked[j]), candidate(ranked[i]), prefs) > 0:
-                        ranked[i], ranked[j] = ranked[j], ranked[i]
+            from functools import cmp_to_key
+
+            def _cmp_ctx(a: PipelineContext, b: PipelineContext, _cov: dict = coverage) -> int:
+                cov_a, cov_b = _cov[a.task_id], _cov[b.task_id]
+                if cov_a == cov_b:
+                    # 同一季集/同一电影：完全按用户偏好（字幕/清晰度/HDR/音轨/片源/体积）排序
+                    diff = release.compare(candidate(b), candidate(a), prefs)
+                    if diff:
+                        return diff
+                qa, qb = _quality_key(a, cov_a), _quality_key(b, cov_b)
+                if qa != qb:
+                    return -1 if qa > qb else 1
+                return release.compare(candidate(b), candidate(a), prefs)
+
+            ranked = sorted(group, key=cmp_to_key(_cmp_ctx))
             selected: list[PipelineContext] = []
             covered: set = set()
             for ctx in ranked:

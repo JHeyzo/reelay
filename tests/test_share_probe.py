@@ -434,10 +434,10 @@ class TestMultiSeasonAndShareProbe(ServiceCase):
             ctx.state = TaskState.PENDING_APPROVAL
             self.store.save_task(ctx)
         items = {item["task_id"]: item for item in self.service.inbox()["items"]}
-        self.assertEqual(items[second.task_id]["version"]["count"], 2)  # 同样的季集才算同一内容的不同版本
-        self.assertIsNone(items[other.task_id]["version"])
+        self.assertEqual(items[second.task_id]["version"]["count"], 3)  # S01E01-E02 覆盖重叠，归入同一推荐组
+        self.assertFalse(items[other.task_id]["version"]["best"])  # 已被更优的 second 完全覆盖
         self.assertEqual(items[second.task_id]["advice"]["text"],
-                         "已入库 S01 E01-E02；这是 S02 E01（2160p）；同一集 2 个版本中最符合偏好；在你的订阅里")
+                         "已入库 S01 E01-E02；这是 S02 E01（2160p）；覆盖重叠的 3 个版本中属于推荐组合；在你的订阅里")
         self.assertEqual(items[first.task_id]["advice"]["action"], "reject")
         self.assertEqual(items[other.task_id]["advice"]["action"], "reject")  # 分享里的集都已入库
         self.assertTrue(items[second.task_id]["subscribed"])  # 涉及的第 2 季在订阅里

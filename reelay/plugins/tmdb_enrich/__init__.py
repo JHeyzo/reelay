@@ -145,18 +145,20 @@ def _extra_query_candidates(ctx: PipelineContext) -> list[str]:
     """
     p = ctx.parsed
     out: list[str] = []
+    creds = link_text.task_credentials(ctx)
+    clean_text = link_text.mask_credentials(link_text.metadata_text(ctx.raw.text or ""), creds, mask="")
     if p:
         names = [str(m.get("name") or "") for m in (p.magnet or []) if isinstance(m, dict)]
         names += [str(m.get("name") or "") for m in (p.ed2k or []) if isinstance(m, dict)]
-        # 正文里的发布行（- 文件名 (大小)）同样带 scene 名
-        for line in (ctx.raw.text or "").splitlines():
+        # 正文里的发布行（- 文件名 (大小)）同样带 scene 名；先脱敏再提取，防止短链/提取码进 TMDB 查询
+        for line in clean_text.splitlines():
             line = line.strip().lstrip("- ").strip()
             if re.search(r"(?i)s\d{1,2}e\d{1,4}|\d{3,4}p", line) and "." in line:
                 names.append(re.sub(r"\s*\([\d.]+\s*[KMGT]B\)\s*$", "", line))
         out += parse_rules.scene_title_candidates(names)
         # 文件名/发布行方括号段里的中英日真名：结构化标题是 BOX1 类合集标记或
         # 译名对不上时，这是唯一身份信号（此前只取 scene 英文名，中文名没进查询）
-        for line in [*(ctx.raw.text or "").splitlines(), *names]:
+        for line in [*clean_text.splitlines(), *names]:
             line = line.strip().lstrip("- ").strip()
             if "[" not in line and "【" not in line:
                 continue
@@ -170,7 +172,11 @@ def _extra_query_candidates(ctx: PipelineContext) -> list[str]:
     if isinstance(structured, dict):
         for key in ("original_title", "aliases"):
             out += parse_rules.alias_candidates(str(structured.get(key) or ""))
-    return list(dict.fromkeys(out))
+    sanitized = [
+        link_text.mask_credentials(link_text.metadata_text(q), creds, mask="").strip()
+        for q in out
+    ]
+    return list(dict.fromkeys(q for q in sanitized if q))
 
 
 # 本地别名学习：识别成功（含人工纠错后重识别成功）就把「来源标题/源站作品 ID → TMDB 条目」
