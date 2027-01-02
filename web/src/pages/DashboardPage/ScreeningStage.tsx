@@ -245,11 +245,17 @@ export function ScreeningStage({
             </div>
 
             {/* 版本特征与告警徽标 */}
-            {(item.release_tags?.length || item.fallback || item.confidence_caps.length || share || item.version) ? (
+            {(item.subtitle_status || item.release_tags?.length || item.fallback || item.confidence_caps.length || share || item.version) ? (
               <div className="mt-3 flex flex-wrap items-center gap-1.5">
                 {item.version ? (
                   <ToneBadge tone={item.version.best ? 'success' : 'neutral'} dot={false}>
                     {item.version.best ? `推荐版本（共 ${item.version.count} 个）` : `已有更优版本（共 ${item.version.count} 个）`}
+                  </ToneBadge>
+                ) : null}
+                {item.subtitle_status ? (
+                  <ToneBadge tone={item.subtitle_status.status === 'zh' ? 'success'
+                    : item.subtitle_status.status === 'none' || item.subtitle_status.status === 'unknown' ? 'warning' : 'neutral'} dot={false}>
+                    {item.subtitle_status.label}
                   </ToneBadge>
                 ) : null}
                 {item.release_tags?.map((tag) => (

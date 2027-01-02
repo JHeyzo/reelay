@@ -11,6 +11,7 @@ from ...core.media import (
     file_resolution_rank,
     is_episodic,
     is_extra,
+    is_subtitle,
     is_video,
     pairs_text,
     parse_episodes_in_filename,
@@ -396,6 +397,7 @@ def describe_share(share_fs, parsed, *, max_dirs: int = DESCRIBE_MAX_DIRS,
     与转存使用同一套选集规则，但不改识别结果：转存时仍以那时的分享清单为准。
     """
     videos: list[dict] = []
+    subtitle_names: list[str] = []
     queue, listed = [(0, 0)], 0
     while queue:
         cid, depth = queue.pop(0)
@@ -418,7 +420,16 @@ def describe_share(share_fs, parsed, *, max_dirs: int = DESCRIBE_MAX_DIRS,
                 queue.append((item['id'], depth + 1))
             elif is_video(item.get('name', '')):
                 videos.append(file_record(item))
-    return _describe_videos(videos, parsed, tmdb_ns=tmdb_ns)
+            elif is_subtitle(item.get('name', '')):
+                subtitle_names.append(item.get('name', ''))
+    described = _describe_videos(videos, parsed, tmdb_ns=tmdb_ns)
+    if subtitle_names:
+        # 分享里带外挂字幕文件是实测证据：审片卡据此标字幕状态，不靠发布名猜
+        described['external_subtitles'] = {
+            'count': len(subtitle_names),
+            'langs': release.external_subtitle_langs(subtitle_names),
+        }
+    return described
 
 
 def _describe_videos(videos: list[dict], parsed, *, tmdb_ns: dict | None = None) -> dict[str, Any]:
@@ -466,9 +477,15 @@ def share_root_facts(entries: list[dict], complete: bool) -> dict[str, Any]:
         filter(None, (VDI_RESOLUTION.get(v['vdi']) for v in main_videos)), None)
     if resolution:
         out['resolution'] = resolution
-    info = {key: value for key, value in release.from_text(main_videos[0]['name']).items() if value}
+    merged = release.merge(*(release.from_text(v['name']) for v in main_videos))
+    info = {key: value for key, value in merged.items() if value}
     if info:
         out['release'] = info
+    subtitle_names = [e['name'] for e in entries
+                      if not e.get('is_dir') and not e.get('is_directory') and is_subtitle(e.get('name', ''))]
+    if subtitle_names:
+        out['external_subtitles'] = {'count': len(subtitle_names),
+                                     'langs': release.external_subtitle_langs(subtitle_names)}
     if complete and all(v['size'] is not None for v in videos):
         root_info: dict[str, Any] = {'videos': len(videos), 'size': sum(v['size'] for v in videos)}
         if has_dirs:
@@ -518,7 +535,7 @@ def describe_magnet(parsed, *, tmdb_ns: dict | None = None) -> dict[str, Any]:
     if resolution:
         out['resolution'] = resolution
     if names:
-        info = {key: value for key, value in release.from_text(names[0]).items() if value}
+        info = {key: value for key, value in release.merge(*(release.from_text(n) for n in names)).items() if value}
         if info:
             out['release'] = info
     sizes = [item.get('size') for item in parsed.magnet]

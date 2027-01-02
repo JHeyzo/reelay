@@ -479,6 +479,15 @@ export function MobileSwipeDeck({
                   <span className="rounded-md bg-background/80 px-2 py-0.5 text-[11px] text-muted-foreground ring-1 ring-border/80">
                     {friendlySourceName(item.source)}
                   </span>
+                  {item.subtitle_status ? (
+                    <span className={item.subtitle_status.status === 'zh'
+                      ? 'rounded-md bg-success/20 px-2 py-0.5 text-[11px] font-medium text-success-ink ring-1 ring-success/40'
+                      : item.subtitle_status.status === 'none' || item.subtitle_status.status === 'unknown'
+                        ? 'rounded-md bg-warning/20 px-2 py-0.5 text-[11px] font-medium text-warning-ink ring-1 ring-warning/40'
+                        : 'rounded-md bg-background/80 px-2 py-0.5 text-[11px] text-foreground/90 ring-1 ring-border/80'}>
+                      {item.subtitle_status.label}
+                    </span>
+                  ) : null}
                 </div>
               </div>
             </div>

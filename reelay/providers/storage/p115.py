@@ -424,7 +424,10 @@ class P115Storage(ShareStorage):
             return {'status': 'available', **extra}
         share_fs = P115Share(client, parsed.share_code, parsed.receive_code)
         described = describe_share(share_fs, parsed, tmdb_ns=tmdb_ns) if tmdb_ns else describe_share(share_fs, parsed)
-        return {**described, **extra}
+        merged = {**described, **extra}
+        if described.get('external_subtitles'):
+            merged['external_subtitles'] = described['external_subtitles']  # 全清单计数优先于根目录
+        return merged
 
     def preview_share(self, share_code: str, receive_code: str | None = None) -> dict[str, Any]:
         """只读读取 115 分享的根目录与视频清单（最多下探 2 层子目录且带时间预算），供粘贴裸 115 链接时快速识别。"""

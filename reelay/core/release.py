@@ -92,9 +92,11 @@ def validate(value: Any, label: str = "release") -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 _TOKEN = r"(?<![A-Za-z0-9])(?:{})(?![A-Za-z0-9])"
 _RULES: list[tuple[str, str, re.Pattern]] = [
-    ("subtitles", "chs", re.compile(r"简繁|简中|简体|中字|中文字幕|简日|简英|中英(?:双|字)|双语字幕")),
-    ("subtitles", "cht", re.compile(r"简繁|繁中|繁体|繁體|繁日|繁英")),
-    ("subtitles", "eng", re.compile(r"中英(?:双|字)|简英|繁英|英字|英文字幕|双语字幕")),
+    ("subtitles", "chs", re.compile(r"简繁|简中|简体|中字|中文字幕|简日|简英|中英(?:双|字)|双语字幕|官字|官方字幕|多国字幕|"
+                                    + _TOKEN.format(r"CHS"), re.I)),
+    ("subtitles", "cht", re.compile(r"简繁|繁中|繁体|繁體|繁日|繁英|官字|官方字幕|多国字幕|"
+                                    + _TOKEN.format(r"CHT|BIG5"), re.I)),
+    ("subtitles", "eng", re.compile(r"中英(?:双|字)|简英|繁英|英字|英文字幕|双语字幕|多国字幕")),
     ("subtitle_formats", "embedded", re.compile(r"内封")),
     ("subtitle_formats", "external", re.compile(r"外挂")),
     ("subtitle_formats", "hardsub", re.compile(r"内嵌|硬字幕")),
@@ -151,6 +153,86 @@ def describe(value: dict | None) -> list[str]:
     out = [LABELS[item] for key in ("subtitles", "subtitle_formats", "audio", "hdr") for item in value.get(key) or []]
     out += [LABELS[value[key]] for key in ("source", "codec", "packaging") if value.get(key)]
     return out
+
+
+_NO_SUBTITLE = re.compile(r"无字幕|无中字|没有字幕|生肉|无字版|" + _TOKEN.format(r"RAW|NO[ ._-]?SUBS?"), re.I)
+_EXTERNAL_LANG = [
+    ("chs", re.compile(r"简|chs|gb|sc|zh[-_. ]?cn|chi", re.I)),
+    ("cht", re.compile(r"繁|cht|big5|tc|zh[-_. ]?tw|zh[-_. ]?hk", re.I)),
+    ("eng", re.compile(r"英|eng|en", re.I)),
+    ("jpn", re.compile(r"日|jpn|ja|jp", re.I)),
+    ("kor", re.compile(r"韩|kor|ko|kr", re.I)),
+]
+
+
+def declared_no_subtitle(text: str | None) -> bool:
+    """发布名/正文明说无字幕（生肉/RAW/无中字）。"""
+    return bool(_NO_SUBTITLE.search(text or ""))
+
+
+def external_subtitle_langs(names: list[str]) -> list[str]:
+    """外挂字幕文件名 → 语言列表（.chs.ass / 简体.srt / .zh.default.srt 等）；认不出语言不猜。"""
+    langs: list[str] = []
+    for name in names or []:
+        stem = re.sub(r"\.(srt|ass|ssa|vtt|sub|sup)$", "", name or "", flags=re.I)
+        tail = stem.rsplit(".", 1)[-1] if "." in stem else stem
+        for lang, pattern in _EXTERNAL_LANG:
+            if lang not in langs and pattern.search(tail):
+                langs.append(lang)
+        if not langs and re.search(r"(?<![A-Za-z])zh(?![A-Za-z])", tail, re.I):
+            langs.append("chs")
+    return langs
+
+
+def merge(*values: dict | None) -> dict[str, Any]:
+    """合并多处 release（消息/文件名/分享清单）：列表并集，单值取第一个非空。"""
+    out = empty()
+    for value in values:
+        if not value:
+            continue
+        for key in _LISTS:
+            for item in value.get(key) or []:
+                if item in _LISTS[key] and item not in out[key]:
+                    out[key].append(item)
+        for key in _ONE_OF:
+            if out[key] is None and value.get(key):
+                out[key] = value[key]
+        if out["group"] is None and value.get("group"):
+            out["group"] = value["group"]
+    return out
+
+
+def subtitle_status(info: dict | None, *, text: str = "", external_count: int = 0,
+                    external_langs: list[str] | None = None) -> dict[str, Any]:
+    """入库字幕状态：有中字 / 只有外语字幕 / 明说无字幕 / 中文音轨 / 未知。
+
+    依据依次为外挂字幕文件（分享清单实测）、release 标记（消息/文件名）、正文重扫；
+    都没有时不猜——中文音轨单独标出（这类资源没字幕也能看），其余显示「字幕未知」，
+    审片时一眼能看出要不要等补字幕，而不是默认以为有。
+    """
+    merged = merge(info, from_text(text) if text else None)
+    langs = list(merged["subtitles"])
+    for lang in external_langs or []:
+        if lang not in langs:
+            langs.append(lang)
+    formats = list(merged["subtitle_formats"])
+    if external_count and "external" not in formats:
+        formats.append("external")
+    lang_labels = [LABELS[lang] for lang in langs]
+    format_labels = [LABELS[fmt] for fmt in formats]
+    if any(lang in langs for lang in ("chs", "cht")):
+        status, label = "zh", "·".join(lang_labels + format_labels)
+    elif langs or external_count:
+        status = "foreign"
+        label = "·".join(lang_labels + format_labels) if lang_labels else f"外挂字幕×{external_count}"
+    elif declared_no_subtitle(text):
+        status, label = "none", "无字幕"
+    elif any(lang in merged["audio"] for lang in ("mandarin", "cantonese")):
+        status, label = "zh_audio", "中文音轨"
+    else:
+        status, label = "unknown", "字幕未知"
+    return {"status": status, "label": label, "langs": langs, "formats": formats,
+            "external_count": external_count}
 
 
 # --------------------------------------------------------------------------- #

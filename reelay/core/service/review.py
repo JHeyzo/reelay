@@ -20,6 +20,19 @@ log = logging.getLogger("reelay.service")
 class ReviewMixin(ServiceBase):
     """收件箱与审批洞察。"""
 
+    def _subtitle_status(self, ctx: PipelineContext) -> dict[str, Any]:
+        """审片卡字幕状态：合并识别 release、分享探测 release/外挂字幕文件、原始正文重扫。
+
+        存量任务读时重算，旧任务没存字幕信息也能显示；都无依据时明确标「字幕未知」。"""
+        p = ctx.parsed or ParsedResource()
+        share = ctx.meta.get("share") or {}
+        external = share.get("external_subtitles") or {}
+        merged = release.merge(p.release, share.get("release"))
+        return release.subtitle_status(
+            merged, text=ctx.raw.text or "",
+            external_count=int(external.get("count") or 0),
+            external_langs=list(external.get("langs") or []))
+
     def inbox(self, state: str = TaskState.PENDING_APPROVAL.value, limit: int = 200) -> dict[str, Any]:
         """待处理收件箱：一次返回卡片需要的全部字段，前端无需逐条请求详情。"""
         if state not in (TaskState.PENDING_APPROVAL.value, TaskState.NEED_MANUAL.value):
@@ -103,6 +116,7 @@ class ReviewMixin(ServiceBase):
                     + [GENRES[gid].replace("（剧集）", "").replace("（电影）", "").strip() for gid in (p.genre_ids or []) if gid in GENRES]
                 )),
                 "cast": list(p.raw_fields.get("cast") or [])[:4],
+                "subtitle_status": self._subtitle_status(ctx),
                 "save_dir_alias": ctx.save_dir_alias,
                 **self._auto_target(ctx if pending else None, paths=dir_paths),
                 "preview": "\n".join(preview_lines)[:400],

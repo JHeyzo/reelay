@@ -312,6 +312,8 @@ export interface IInboxItem {
   release?: IRelease;
   /** 版本信息的中文标签，如 ["简体中字", "内封字幕", "杜比视界"]。 */
   release_tags?: string[];
+  /** 入库字幕状态：zh 有中字 / foreign 只有外语 / none 无字幕 / zh_audio 中文音轨 / unknown 未知。 */
+  subtitle_status?: { status: string; label: string; langs: string[]; formats: string[]; external_count: number };
   /** 同一集（或同一部电影）有多个待确认版本时的择优结果；只有一个版本时为 null。 */
   version?: IVersionPick | null;
   /** 是否属于已订阅的剧。 */
