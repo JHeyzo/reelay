@@ -23,6 +23,7 @@ from reelay.core.pipeline import Pipeline
 from reelay.core.registry import Registry, discover
 from reelay.core.service import ManagementService
 from reelay.core.store import Store
+from reelay.core.store.base import Database
 
 try:
     from fastapi.testclient import TestClient
@@ -134,6 +135,20 @@ class FakeAI:
         message = types.SimpleNamespace(content=content, refusal=self.refusal)
         usage = types.SimpleNamespace(prompt_tokens=100, completion_tokens=20)
         return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message)], usage=usage)
+
+
+def _fast_init_pragmas(self: Database) -> None:
+    """仅测试夹具使用的临时库 PRAGMA：在切换 WAL 前关闭 synchronous 以省去每次事务 fsync（不改变生产默认）。"""
+    cur = self._conn
+    cur.execute("PRAGMA busy_timeout=5000;")
+    cur.execute("PRAGMA synchronous=OFF;")
+    cur.execute("PRAGMA journal_mode=WAL;")
+    cur.execute("PRAGMA foreign_keys=ON;")
+
+
+def fast_store_pragmas():
+    """测试作用域内加速临时 SQLite Store，不改动生产代码的 PRAGMA synchronous=FULL 默认配置。"""
+    return patch.object(Database, "_init_pragmas", _fast_init_pragmas)
 
 
 class _Isolated:

@@ -2696,7 +2696,7 @@ class TestFourthReviewRegressions(ServiceCase):
             return orig_loads(s, *a, **kw)
 
         self.store._read_cache.clear()
-        with patch.object(dedup_mod.json, "loads", side_effect=counting_loads):
+        with patch.object(dedup_mod.jsonlib, "loads", side_effect=counting_loads):
             series = self.store.stored_series()
             self.assertEqual(len(series[0]["episodes"]), 150)
             self.assertEqual(decode_calls[0], 1)
