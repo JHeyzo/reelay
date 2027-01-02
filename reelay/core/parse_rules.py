@@ -495,6 +495,14 @@ def _candidate_variants(value: str) -> list[str]:
         parts = [part.strip(" 。") for part in cleaned.split(" ") if part.strip()]
         if len(parts) >= 3 and any(re.search(r"[^\x00-\x7f]", part) for part in parts):
             out = [part for part in parts if len(part) >= 2] + out
+    # 中/英/日三语长串并列（剧场版长标题）：按文字系统切段，各段作候选
+    if len(cleaned) > 24:
+        segs = []
+        for seg in re.findall(r"[^\x00-\x7f]+(?: [^\x00-\x7f]+)*|[A-Za-z][A-Za-z :'’.-]*", cleaned):
+            seg = re.sub(r"^(?:剧场版|劇場版|电影版)\s*", "", seg.strip(" :：-"))
+            if len(seg) >= 4:
+                segs.append(seg)
+        out = segs + out  # 长串整段相似度必低，分段候选优先占查询名额
     return [item for item in dict.fromkeys(out) if item and len(item) >= 2]
 
 
@@ -513,6 +521,8 @@ def fansub_fields(line: str, source: str | None = None) -> dict | None:
         text = quoted.group(1).strip()
     if not text:
         return None
+    if text.count("[") > text.count("]"):
+        text += "]" * (text.count("[") - text.count("]"))  # 发布名截断缺右括号（如剧场版长标题）
     anime_hint = bool(re.search(r"新番|月番|国漫|日漫|番剧", text))
     brackets = [(m.group(1) if m.group(1) is not None else m.group(2) or "").strip()
                 for m in _BRACKET_RE.finditer(text)]
@@ -533,7 +543,7 @@ def fansub_fields(line: str, source: str | None = None) -> dict | None:
         if start <= end <= start + 999 and start not in (480, 576, 720, 1080, 2160) and not 1900 <= start <= 2099:
             episodes.update(range(start, end + 1))
     title_part = ""
-    if re.fullmatch(r"(?:\[[^\[\]]*\]|【[^【】]*】\s*)+", body):
+    if re.fullmatch(r"(?:\[[^\[\]]*\]\s*|【[^【】]*】\s*)+", body):
         # 全括号格式：非规格、非字幕组名的括号内容依次是候选名
         names = []
         for content in brackets:
