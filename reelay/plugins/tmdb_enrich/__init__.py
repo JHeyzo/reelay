@@ -34,7 +34,7 @@ log = logging.getLogger("reelay.plugin.tmdb")
 # 4 = 存量整串发布名重切字幕组候选 + 多译名最具体候选优先（系列通称精确命中不压本作）；
 # 5 = 年份放宽须真实片名重叠（防脏标题靠年份误认），低分已匹配存量自动重识别；
 # 6 = 文件名英文原名候选 + 别名串拆分 + 本地别名学习 + 动漫电影兜底，未匹配存量补跑。
-IDENTIFY_VERSION = 6
+IDENTIFY_VERSION = 7
 
 _MOVIE_HINT_RE = None  # 延迟编译，见 _movie_hint
 
