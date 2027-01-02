@@ -488,6 +488,7 @@ export function MobileSwipeDeck({
                       {item.subtitle_status.label}
                     </span>
                   ) : null}
+                  {item.subtitle_precheck ? (<span className={item.subtitle_precheck.status === 'available' ? 'rounded-md bg-success/20 px-2 py-0.5 text-[11px] font-medium text-success-ink ring-1 ring-success/40' : 'rounded-md bg-warning/20 px-2 py-0.5 text-[11px] font-medium text-warning-ink ring-1 ring-warning/40'}>{item.subtitle_precheck.label}</span>) : null}
                 </div>
               </div>
             </div>

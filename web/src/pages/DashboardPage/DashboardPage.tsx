@@ -235,6 +235,20 @@ export default function DashboardPage() {
     }).catch(() => undefined);
   }, [pendingItems, mutate]);
 
+  const prechecked = useRef(new Set<string>());
+  useEffect(() => {
+    const ask = pendingItems.filter((i) => !i.subtitle_precheck
+      && i.subtitle_status && !['zh', 'zh_audio'].includes(i.subtitle_status.status)
+      && !prechecked.current.has(i.task_id)).slice(0, 15);
+    if (!ask.length) return;
+    ask.forEach((i) => prechecked.current.add(i.task_id));
+    inboxApi.subtitlePrecheck(ask.map((i) => i.task_id)).then(({ items }) => {
+      if (!Object.keys(items).length) return;
+      mutate((prev) => prev && ({ ...prev, pending_approval: { ...prev.pending_approval,
+        items: prev.pending_approval.items.map((i) => (items[i.task_id] ? { ...i, subtitle_precheck: items[i.task_id] } : i)) } }));
+    }).catch(() => undefined);
+  }, [pendingItems, mutate]);
+
   const queueItems = tab === 'pending_approval' ? pendingItems : manualItems;
   // 检片台每类最多取 50 条；总数来自 dashboard counts，超出时提示去批量审批页处理剩余。
   const queueTotal = tab === 'pending_approval' ? d?.counts?.pending_approval : d?.counts?.need_manual;

@@ -34,6 +34,8 @@ NAMES = {
     "media_server_api_key": "Jellyfin / Emby API Key",
     "moviepilot_api_token": "MoviePilot API Token",
     "source_repo_token": "外部资源仓访问令牌",
+    "assrt_token": "ASSRT 字幕源 Token",
+    "subdl_api_key": "SubDL 字幕源 API Key",
 }
 _DYNAMIC_NAMES: dict[str, str] = {}
 

@@ -190,6 +190,10 @@ def router(service) -> APIRouter:
     async def inbox(state: str = "pending_approval", limit: int = Query(default=200, ge=1, le=500)):
         return service.inbox(state, limit)
 
+    @api.post("/api/inbox/subtitle-precheck")
+    async def inbox_subtitle_precheck(payload: TaskIdsPayload):
+        return {"items": await service.subtitle_precheck(payload.task_ids)}
+
     @api.post("/api/inbox/advice")
     async def inbox_advice(payload: TaskIdsPayload):
         """收件箱建议：列表先显示规则写的理由，前端再请求 AI 措辞（按事实指纹缓存）。"""

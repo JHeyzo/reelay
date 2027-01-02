@@ -7,7 +7,7 @@ import logging
 from typing import Any
 
 
-from .. import ai, confidence, inbox, link_text, messages, release, subscriptions, tmdb
+from .. import ai, confidence, inbox, link_text, messages, release, subtitle_sources, subscriptions, tmdb
 from ..config import find_source, source_bots
 from ..contracts import ParsedResource, PipelineContext, TaskState
 from ..media import multi_season
@@ -117,6 +117,7 @@ class ReviewMixin(ServiceBase):
                 )),
                 "cast": list(p.raw_fields.get("cast") or [])[:4],
                 "subtitle_status": self._subtitle_status(ctx),
+                "subtitle_precheck": (ctx.meta.get("subtitle") or {}).get("precheck"),
                 "save_dir_alias": ctx.save_dir_alias,
                 **self._auto_target(ctx if pending else None, paths=dir_paths),
                 "preview": "\n".join(preview_lines)[:400],
@@ -188,6 +189,30 @@ class ReviewMixin(ServiceBase):
         ids = [task_id for task_id, title, tmdbid in self.store.task_shows(TaskState.PENDING_APPROVAL)
                if task_id != ctx.task_id and inbox.show_key(title, tmdbid) == show]
         return [ctx, *self.store.task_contexts(ids)]
+
+    async def subtitle_precheck(self, task_ids: list[str]) -> dict[str, dict]:
+        """审片预查外挂中字：只查无中字卡；结果与发行文件名落库，入库后匹配复用。失败不阻塞。"""
+        out = {}
+        if not (self.pipeline.cfg.get("subtitles") or {}).get("precheck", True):
+            return out
+        for task_id in list(dict.fromkeys(task_ids))[:30]:
+            ctx = self.store.get_task(task_id)
+            if not ctx or not ctx.parsed:
+                continue
+            if self._subtitle_status(ctx)["status"] in ("zh", "zh_audio"):
+                continue
+            cached = (ctx.meta.get("subtitle") or {}).get("precheck")
+            if cached and cached.get("status") in ("available", "none"):
+                out[task_id] = cached
+                continue
+            result = await asyncio.to_thread(subtitle_sources.precheck, ctx)
+            ctx.meta["subtitle"] = {**(ctx.meta.get("subtitle") or {}),
+                "release_filename": result.get("release_filename") or "",
+                "original_title": ctx.parsed.raw_fields.get("original_title") or "",
+                "precheck": result}
+            self.store.update_task_context(ctx)
+            out[task_id] = result
+        return out
 
     async def phrase_advice(self, task_ids: list[str]) -> dict[str, dict]:
         """为待审批任务生成 AI 措辞的建议理由并缓存（事实变化后重新生成）；AI 不可用时返回空。"""

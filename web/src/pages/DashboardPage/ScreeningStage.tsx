@@ -258,6 +258,7 @@ export function ScreeningStage({
                     {item.subtitle_status.label}
                   </ToneBadge>
                 ) : null}
+                {item.subtitle_precheck ? (<ToneBadge tone={item.subtitle_precheck.status === 'available' ? 'success' : 'warning'} dot={false}>{item.subtitle_precheck.label}</ToneBadge>) : null}
                 {item.release_tags?.map((tag) => (
                   <span key={tag} className="rounded-sm bg-muted px-2 py-0.5 text-[11.5px] font-medium text-muted-foreground">
                     {tag}
