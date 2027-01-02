@@ -9,6 +9,9 @@ from __future__ import annotations
 import io
 import json
 import re
+import shutil
+import subprocess
+import tempfile
 import time
 import urllib.parse
 import urllib.request
@@ -108,7 +111,7 @@ def download_files(cand: dict, providers: list | None = None) -> list[tuple[str,
 
 
 def extract_subtitles(data: bytes, hint_name: str = "") -> list[tuple[str, bytes]]:
-    """zip 包或直链字幕 -> [(文件名, 内容)]；防 zip-slip/超大。"""
+    """zip/rar 包或直链字幕 -> [(文件名, 内容)]；防路径穿越/超大。rar 需系统 7z。"""
     if data[:2] == b"PK":
         out = []
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
@@ -116,6 +119,24 @@ def extract_subtitles(data: bytes, hint_name: str = "") -> list[tuple[str, bytes
                 name = Path(info.filename).name
                 if name.lower().endswith(_SUB_EXT) and info.file_size <= _MAX_BYTES:
                     out.append((name, zf.read(info)))
+        return out
+    if data[:4] == b"Rar!" and shutil.which("7z"):
+        out = []
+        with tempfile.TemporaryDirectory() as td:
+            archive = Path(td) / "sub.rar"
+            archive.write_bytes(data)
+            listing = subprocess.run(["7z", "l", "-slt", str(archive)],
+                                     capture_output=True, timeout=30)
+            names = [line.split("=", 1)[1].strip() for line in
+                     listing.stdout.decode("utf-8", "replace").splitlines()
+                     if line.startswith("Path = ")][1:]
+            for name in names:
+                if not name.lower().endswith(_SUB_EXT):
+                    continue
+                proc = subprocess.run(["7z", "e", "-so", str(archive), name],
+                                      capture_output=True, timeout=60)
+                if proc.returncode == 0 and 0 < len(proc.stdout) <= _MAX_BYTES:
+                    out.append((Path(name).name, proc.stdout))
         return out
     if hint_name.lower().endswith(_SUB_EXT):
         return [(Path(hint_name).name, data)]
