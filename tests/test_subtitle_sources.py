@@ -28,3 +28,49 @@ def test_assrt_available():
     with secret_store.override(assrt_token="x"), patch.object(subtitle_sources, "_get_json", return_value=fake), patch.object(subtitle_sources, "_subhd", return_value={"source":"subhd","count":0}):
         r = subtitle_sources.precheck(ctx())
     assert r["status"] == "available" and any(s["count"]==1 for s in r["sources"])
+
+
+def test_original_names_recorded_and_stock_backfill():
+    from reelay.core import original_names
+    c = ctx()
+    c.raw.text = "这里可是佛罗里达 S01 1080p\nmagnet:?xt=urn:btih:abc"
+    names = original_names.stamp(c)
+    assert c.meta["original_names"] == names
+    assert names["release_title"].startswith("这里可是佛罗里达")
+    assert names["release_filename"].endswith("-GRP.mkv")
+    assert names["original_title"] == "It's Florida, Man."
+    assert names["subhd_url"].startswith("https://subhd.tv/search/Its.Florida.Man")
+    # 存量快照无 meta.original_names 时读时回填
+    snap = {"raw_text": "旧发布名 2024", "parsed": {"raw_fields": {}}, "meta": {}}
+    assert original_names.for_snapshot(snap)["release_title"] == "旧发布名 2024"
+
+
+def test_subtitle_fetch_manual_and_mount(tmp_path=None):
+    import tempfile
+    from pathlib import Path
+    from unittest.mock import patch
+    from reelay.core import subtitle_fetch
+    c = ctx()
+    c.meta = {"organize": {"plan": [{"target_dir": "TV/此乃佛州/Season 01",
+                                     "target_name": "此乃佛州 - S01E01.mkv"}]}}
+    srt = b"1\n00:00:01,000 --> 00:00:02,000\nhi\n\n2\n00:24:00,000 --> 00:24:01,000\nbye\n"
+    cand = [{"source": "subdl", "label": "Its.Florida.Man.S01E01.1080p.WEB.H264-GRP",
+             "release_name": "Its.Florida.Man.S01E01.1080p.WEB.H264-GRP",
+             "language": "zh", "season": 1, "episode": 1, "tmdbid": 273801,
+             "download_url": "/x.zip"}]
+    with tempfile.TemporaryDirectory() as td:
+        strm = Path(td) / "TV/此乃佛州/Season 01/此乃佛州 - S01E01.strm"
+        strm.parent.mkdir(parents=True); strm.write_text("http://x")
+        with patch.object(subtitle_fetch, "candidates", return_value=cand), \
+             patch.object(subtitle_fetch, "_download_url", return_value="https://x/y.srt"), \
+             patch.object(subtitle_fetch, "_get", return_value=srt):
+            r = subtitle_fetch.fetch_for_task(c, strm_dir=td, runtime_sec=1445)
+        assert r["status"] == "mounted", r
+        assert Path(r["mounted"][0]).name.endswith(".zh.default.srt")
+        # 无时长校验不自动挂
+        c2 = ctx(); c2.meta = dict(c.meta)
+        with patch.object(subtitle_fetch, "candidates", return_value=cand), \
+             patch.object(subtitle_fetch, "_download_url", return_value="https://x/y.srt"), \
+             patch.object(subtitle_fetch, "_get", return_value=srt):
+            r2 = subtitle_fetch.fetch_for_task(c2, strm_dir=td)
+        assert r2["status"] in ("manual", "reject") and not r2["mounted"], r2

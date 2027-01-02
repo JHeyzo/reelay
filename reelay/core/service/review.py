@@ -7,7 +7,7 @@ import logging
 from typing import Any
 
 
-from .. import ai, confidence, inbox, link_text, messages, release, subtitle_sources, subscriptions, tmdb
+from .. import ai, confidence, inbox, link_text, messages, original_names, release, subtitle_fetch, subtitle_sources, subscriptions, tmdb
 from ..config import find_source, source_bots
 from ..contracts import ParsedResource, PipelineContext, TaskState
 from ..media import multi_season
@@ -118,6 +118,7 @@ class ReviewMixin(ServiceBase):
                 "cast": list(p.raw_fields.get("cast") or [])[:4],
                 "subtitle_status": self._subtitle_status(ctx),
                 "subtitle_precheck": (ctx.meta.get("subtitle") or {}).get("precheck"),
+                "original_names": original_names.for_ctx(ctx),
                 "save_dir_alias": ctx.save_dir_alias,
                 **self._auto_target(ctx if pending else None, paths=dir_paths),
                 "preview": "\n".join(preview_lines)[:400],
@@ -210,9 +211,21 @@ class ReviewMixin(ServiceBase):
                 "release_filename": result.get("release_filename") or "",
                 "original_title": ctx.parsed.raw_fields.get("original_title") or "",
                 "precheck": result}
+            original_names.stamp(ctx)
             self.store.update_task_context(ctx)
             out[task_id] = result
         return out
+
+    async def subtitle_fetch(self, task_id: str) -> dict[str, Any]:
+        """入库补字幕：下载校验、auto 挂载/manual 记录候选对照（原名/SubHD 直达）。"""
+        ctx = self.store.get_task(task_id)
+        if not ctx or not ctx.parsed:
+            raise ValueError("任务不存在或未识别")
+        cfg = self.pipeline.cfg.get("subtitles") or {}
+        result = await asyncio.to_thread(
+            subtitle_fetch.fetch_for_task, ctx, strm_dir=str(cfg.get("strm_dir") or "/media"))
+        self.store.update_task_context(ctx)
+        return result
 
     async def phrase_advice(self, task_ids: list[str]) -> dict[str, dict]:
         """为待审批任务生成 AI 措辞的建议理由并缓存（事实变化后重新生成）；AI 不可用时返回空。"""

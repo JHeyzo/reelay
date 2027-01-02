@@ -8,7 +8,7 @@ from typing import Any
 
 
 from ... import __version__
-from .. import runtime, secret_store, upgrade, versions
+from .. import original_names, runtime, secret_store, upgrade, versions
 from ..contracts import PipelineContext, TaskState
 from ..media import multi_season
 from .base import ConflictError, NotFoundError, ServiceBase
@@ -338,6 +338,7 @@ class OverviewMixin(ServiceBase):
                     if isinstance(conf_dict, dict):
                         conf_dict["score"] = eff_score
                         conf_dict["caps"] = eff_caps
+        record["original_names"] = original_names.for_ctx(ctx) if ctx else None
         record["actions"] = self.task_actions(ctx)
         record["cloud_recheck"] = self._cloud_recheck_info(ctx)
         split_context = self._split_context(ctx)

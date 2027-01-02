@@ -108,6 +108,7 @@ class Worker:
         self._next_recheck = 0.0
         self._next_watch_sync = 0.0
         self._next_subtitle_sync = 0.0
+        self._next_subtitle_fetch = 0.0
         self._next_landing_verify = 0.0
         self._last_auto_backfill_day = ""
         # 监控循环最近一次推进完一轮的 monotonic 时刻；None 表示尚未开始。只在内存里，不放进心跳时间戳。
@@ -463,6 +464,7 @@ class Worker:
         await self._tick_downstream()
         await self._maybe_sync_watched()
         await self._maybe_sync_subtitle_inventory()
+        await self._maybe_fetch_subtitles()
         await self._maybe_verify_landing()
         await self._maybe_auto_backfill()
         self.start_periodic_extensions()
@@ -590,6 +592,31 @@ class Worker:
         except Exception as exc:  # noqa: BLE001 - 媒体服务器离线不影响主链路
             log.warning("同步 Jellyfin 字幕状态失败（已忽略）：%s", exc)
 
+
+    async def _maybe_fetch_subtitles(self) -> None:
+        """入库后低速补字幕：每轮最多 3 条未尝试的 done 任务，无 key 直接跳过。"""
+        cfg = self.pipeline.cfg.get("subtitles") or {}
+        if not cfg.get("auto_fetch", True):
+            return
+        now = time.time()
+        if now < self._next_subtitle_fetch:
+            return
+        self._next_subtitle_fetch = now + 1800
+        from . import secret_store, subtitle_fetch
+        if not (secret_store.get("assrt_token") or secret_store.get("subdl_api_key")):
+            return
+        try:
+            done = self.store.list_task_contexts([TaskState.DONE], limit=200)
+            todo = [ctx for _, ctx in done if ctx.parsed
+                    and not (ctx.meta.get("subtitle") or {}).get("fetch")][:3]
+            for ctx in todo:
+                result = await asyncio.to_thread(
+                    subtitle_fetch.fetch_for_task, ctx,
+                    strm_dir=str(cfg.get("strm_dir") or "/media"))
+                self.store.update_task_context(ctx)
+                log.info("补字幕 %s -> %s", ctx.parsed.title, result.get("status"))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("自动补字幕失败（已忽略）：%s", exc)
 
     def start_periodic_extensions(self) -> None:
         """触发声明了 ``periodic_tick`` 能力的已启用扩展。

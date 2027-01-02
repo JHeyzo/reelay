@@ -13,7 +13,7 @@ _WEB_FIELDS = ("title", "original_title", "media_type", "tmdb_kind", "year", "tm
                "seasons", "season_totals", "season_totals_mismatch", "total_episodes", "collection_id", "collection_name",
                "tasks", "bytes", "poster_path", "backdrop_path", "rating", "rating_source", "overview",
                "save_dir_alias", "files", "updated_at", "resolution", "release", "origin_country",
-               "genre_ids", "genres", "source", "storage_kind", "subtitle_status")
+               "genre_ids", "genres", "source", "storage_kind", "subtitle_status", "original_names")
 
 _TV_META_STATE = ("library", "tv_meta")
 _MOVIE_META_STATE = ("library", "movie_meta")

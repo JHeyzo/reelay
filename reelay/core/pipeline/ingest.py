@@ -1,7 +1,7 @@
 """阶段 1 与阶段 2：消息接收、识别解析、确定性置信度、决策与审批回调。"""
 from __future__ import annotations
 
-from .. import confidence, ignored, subscriptions
+from .. import confidence, ignored, original_names, subscriptions
 from ..contracts import Decision, PipelineContext, TaskState
 from ..media import planned_pairs
 from .hooks import _DeliveryMixin
@@ -18,6 +18,7 @@ class _IngestMixin(_DeliveryMixin):
         ctx.source_rule = self.rule_for(ctx.raw.source)
         self.stamp_config(ctx)
         await self.emit("on_message", ctx, persist=False)
+        original_names.stamp(ctx)
         ctx.state = TaskState.RECEIVED
         ctx.log("消息已接收并落库")
         if not self.store.accept_task(ctx):
@@ -49,6 +50,7 @@ class _IngestMixin(_DeliveryMixin):
             self.store.save_task(ctx, error=str(exc))
             return
 
+        original_names.stamp(ctx)
         ctx.state = TaskState.PARSED
         ctx.log(
             f"解析完成 is_media={ctx.parsed.is_media} is_ad={ctx.parsed.is_ad} "

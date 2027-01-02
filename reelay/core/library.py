@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import media, release, tmdb, works
+from . import media, original_names, release, tmdb, works
 from .media import RESOLUTION_LABELS, multi_season, resolution_rank
 from .rules import MIN_RESOLUTIONS
 
@@ -96,7 +96,10 @@ def group_library(snapshots: list[dict], replaced: set[str] = frozenset()) -> li
             "genre_ids": set(), "origin_country": set(), "best_rank": 0, "release": set(), "seasons": {},
             "save_dir_alias": snap.get("save_dir_alias"), "poster_path": None, "backdrop_path": None, "rating": None,
             "overview": None, "tasks": 0, "file_count": 0,
-            "bytes": 0, "files": [], "updated_at": snap.get("updated_at") or 0})
+            "bytes": 0, "files": [], "original_names": [], "updated_at": snap.get("updated_at") or 0})
+        names = original_names.for_snapshot(snap)
+        if any(names.values()) and names not in group["original_names"] and len(group["original_names"]) < 6:
+            group["original_names"].append(names)
         if p["title"] not in group["aliases"]:
             group["aliases"].append(p["title"])
         if not group["year"] and year:

@@ -42,6 +42,9 @@ class ReportRepository(TaskRepository):
             "json_extract(snapshot,'$.meta.organize.plan') plan, "
             "json_extract(snapshot,'$.meta.organize.conflicts') conflicts, "
             "json_extract(snapshot,'$.meta.organize.skipped_ids') skipped_ids, "
+            "json_extract(snapshot,'$.meta.original_names') original_names, "
+            "json_extract(snapshot,'$.meta.subtitle') subtitle, "
+            "substr(json_extract(snapshot,'$.raw.text'),1,800) raw_text, "
             f"json_extract(snapshot,'$.meta.external_library.movie_force_approved') movie_force_approved FROM tasks WHERE {where} ORDER BY updated_at DESC", args)
         def load(text: str | None) -> Any:
             return json.loads(text) if text else None
@@ -49,10 +52,13 @@ class ReportRepository(TaskRepository):
         out = []
         for r in rows:
             out.append({"task_id": r["task_id"], "updated_at": r["updated_at"], "save_dir_alias": r["alias"], "parsed": load(r["parsed"]),
+                        "raw_text": r["raw_text"] or "",
                         "meta": {"storage": {"provider": r["provider"], "landed": load(r["landed"]),
                                              "manifest": {"pairs": load(r["pairs"]), "files": load(r["manifest_files"])}},
                                  "tmdb": {"kind": r["tmdb_kind"]} if r["tmdb_kind"] else {},
                                  "external_library": {"movie_force_approved": True} if r["movie_force_approved"] else {},
+                                 "original_names": load(r["original_names"]) or {},
+                                 "subtitle": load(r["subtitle"]) or {},
                                  "organize": {"plan": load(r["plan"]), "conflicts": load(r["conflicts"]),
                                               "skipped_ids": load(r["skipped_ids"])}}})
         return out

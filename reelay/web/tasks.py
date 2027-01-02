@@ -190,6 +190,10 @@ def router(service) -> APIRouter:
     async def inbox(state: str = "pending_approval", limit: int = Query(default=200, ge=1, le=500)):
         return service.inbox(state, limit)
 
+    @api.post("/api/tasks/{task_id}/subtitle-fetch")
+    async def task_subtitle_fetch(task_id: str):
+        return await service.subtitle_fetch(task_id)
+
     @api.post("/api/inbox/subtitle-precheck")
     async def inbox_subtitle_precheck(payload: TaskIdsPayload):
         return {"items": await service.subtitle_precheck(payload.task_ids)}

@@ -48,7 +48,7 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     "ai": {"examples": 3, "history": 20, "assist": True, "advice": True,
            "suggest_auto": {"min_decisions": 20, "approve_rate": 0.9, "max_correct_rate": 0.1}},
     # 同一集多个版本时的偏好（收件箱推荐版本与洗版共用），顺序即优先级
-    "subtitles": {"precheck": True},
+    "subtitles": {"precheck": True, "auto_fetch": True, "strm_dir": "/media"},
     "release": {"prefer_subtitles": ["chs", "cht"], "prefer_audio": [], "hdr": "any", "prefer_sources": []},
     # OpenAI 兼容接口；密钥在 secrets.json；reasoning_effort 留空不传
     "llm": {"base_url": "", "model": DEFAULT_LLM_MODEL, "reasoning_effort": "",
