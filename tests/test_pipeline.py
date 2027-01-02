@@ -1019,6 +1019,32 @@ class TestRefreshMetadataAfterTmdbConfigured(PipelineCase):
         self.assertEqual((untouched.parsed.title, untouched.parsed.raw_fields.get("poster_path")), ("美人余 竖屏版", None))
         self.assertEqual({task_id: self.updated_at(task_id) for task_id in (same, renamed)}, before)  # 入库统计不变
 
+    async def test_skipped_unmatched_stock_is_reidentified_but_stays_skipped(self):
+        task_id = self.task("美人余", TaskState.SKIPPED, msg_id="1")
+        matched = self.task("美人余", TaskState.SKIPPED, msg_id="2")
+        ctx = self.store.get_task(matched)
+        ctx.meta["tmdb"] = {"matched": True, "kind": "tv", "score": 1.0}  # 已匹配存量不重跑
+        self.store.save_task(ctx)
+        before = self.updated_at(task_id)
+        with patch.object(tmdb, "best_match", return_value=(self.HIT, [self.HIT])) as match:
+            self.assertEqual(await self.pl.refresh_metadata(), 1)
+            self.assertEqual(await self.pl.refresh_metadata(), 0)  # 版本推进后不再重复
+        self.assertEqual(match.call_count, 1)
+        kept = self.store.get_task(task_id)
+        self.assertEqual(kept.state, TaskState.SKIPPED)  # 只补识别元数据，不复活不重新审批
+        self.assertTrue(kept.meta["tmdb"]["matched"])
+        # 补跑按当前配置执行，不沿用任务旧配置快照（AI 未配置时期快照会让兜底认证失败）
+        self.assertEqual(kept.meta["runtime"]["revision"], self.pl.revision)
+        self.assertEqual(kept.parsed.raw_fields.get("tmdbid"), 294446)
+        self.assertEqual(self.updated_at(task_id), before)
+
+    async def test_refresh_metadata_round_limit(self):
+        for i in range(3):
+            self.task("美人余", TaskState.SKIPPED, msg_id=str(i))
+        with patch.object(tmdb, "best_match", return_value=(self.HIT, [self.HIT])):
+            self.assertEqual(await self.pl.refresh_metadata(limit=2), 2)  # 单轮上限护额度
+            self.assertEqual(await self.pl.refresh_metadata(limit=2), 1)  # 剩余下轮继续
+
     async def test_corrected_title_is_matched_against_tmdb_again(self):
         task_id = self.task("美人余3")
         ctx = self.store.get_task(task_id)

@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from reelay.core import runtime, secret_store, tmdb
-from reelay.core.contracts import ParsedResource, PipelineContext, RawMessage
+from reelay.core.contracts import ParsedResource, PipelineContext, RawMessage, TaskState
 from reelay.plugins.tmdb_enrich import TmdbEnrich, search_kinds
 
 from tests.fakes import message
@@ -379,6 +379,13 @@ class TestAliasMatching(unittest.IsolatedAsyncioTestCase):
             from reelay.plugins.tmdb_enrich import IDENTIFY_VERSION
             self.assertFalse(hook.needs_refresh(ctx_with(
                 {"matched": False, "identify_version": IDENTIFY_VERSION})))
+            # 已忽略存量：未匹配要补跑自愈，已匹配（哪怕低分/配错类型）不重跑烧额度
+            skipped_unmatched = ctx_with({"matched": False})
+            skipped_unmatched.state = TaskState.SKIPPED
+            self.assertTrue(hook.needs_refresh(skipped_unmatched))
+            skipped_matched = ctx_with({"matched": True, "kind": "movie", "score": 0.5})
+            skipped_matched.state = TaskState.SKIPPED
+            self.assertFalse(hook.needs_refresh(skipped_matched))
 
 
 class TestSceneAndAliasCandidates(unittest.TestCase):

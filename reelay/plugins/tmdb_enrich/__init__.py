@@ -23,7 +23,7 @@ import logging
 import re
 
 from ...core import ai_identify, link_text, parse_rules, tmdb
-from ...core.contracts import PipelineContext
+from ...core.contracts import PipelineContext, TaskState
 from ...core.registry import register
 
 log = logging.getLogger("reelay.plugin.tmdb")
@@ -36,7 +36,9 @@ log = logging.getLogger("reelay.plugin.tmdb")
 # 6 = 文件名英文原名候选 + 别名串拆分 + 本地别名学习 + 动漫电影兜底，未匹配存量补跑；
 # 7 = 字幕组无括号/全括号标题修复后存量补跑；
 # 8 = 合集标记标题（BOX1/DISC2/Vol.1）回退文件名方括号段提取真名，存量未匹配补跑。
-IDENTIFY_VERSION = 8
+# 9 = 补跑范围纳入 skipped 未匹配存量且按当前配置执行（旧快照 AI 未配置曾致兜底认证失败），
+#     被误标 v8 的存量一并重跑。
+IDENTIFY_VERSION = 9
 
 _MOVIE_HINT_RE = None  # 延迟编译，见 _movie_hint
 
@@ -270,6 +272,8 @@ class TmdbEnrich:
         if not (self._key and p and p.is_media and p.title
                 and not ctx.meta.get("parse", {}).get("prefilter")):
             return False
+        if ctx.state == TaskState.SKIPPED and ns and ns.get("matched"):
+            return False  # 已忽略且已匹配：不重跑，不烧 AI/TMDB 额度（存量只救未匹配）
         if ns is None or ns.get("note") or ns.get("error"):
             return True
         if int(ns.get("identify_version") or 0) >= IDENTIFY_VERSION:

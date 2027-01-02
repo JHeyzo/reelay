@@ -170,18 +170,26 @@ class _ConfigMixin(_PipelineState):
         """任务从此按当前配置执行（接收、重新识别、重新整理时）。"""
         ctx.ns("runtime")["revision"] = self.revision
 
-    async def refresh_metadata(self) -> int:
-        """补跑元数据补全（如配置 TMDB 之前识别的任务），不重新调用 LLM；返回更新的任务数。
+    async def refresh_metadata(self, limit: int = 250) -> int:
+        """补跑元数据补全（如配置 TMDB 之前识别的任务）；返回更新的任务数。
 
         由声明 ``needs_refresh(ctx)`` 的 after_parse Hook 决定哪些任务需要补跑。待审批任务整体
         采用新结果并重算置信度；已入库任务的片名、路径与去重键都已落地，只在片名不变时补海报。
+        已忽略（skipped）任务只补识别元数据、不改状态：识别逻辑升级后存量未匹配也要能自愈，
+        否则旧账永远压着识别率（已匹配的 skipped 由 Hook 判定跳过，不烧 AI 额度）。
+        单轮上限 ``limit`` 条（AI 兜底逐条调用，防一轮打爆周额度；超出的下次启动继续，
+        识别版本未推进的任务仍会被判定需要补跑）。
         """
         refreshed = 0
-        for state in (TaskState.PENDING_APPROVAL, TaskState.NEED_MANUAL, TaskState.DONE):
+        for state in (TaskState.PENDING_APPROVAL, TaskState.NEED_MANUAL, TaskState.DONE,
+                      TaskState.SKIPPED):
             for _, ctx in self.store.iter_task_contexts(state):
+                if refreshed >= limit:
+                    log.info("元数据补跑达到单轮上限 %d 条，剩余存量下次启动继续", limit)
+                    return refreshed
                 if await self._refresh_task(ctx, state):
                     refreshed += 1
-                await asyncio.sleep(0)  # 已入库的任务可能很多，逐条让出事件循环，不拖住监听与投递
+                await asyncio.sleep(0)  # 存量任务可能很多，逐条让出事件循环，不拖住监听与投递
         return refreshed
 
     async def refresh_task(self, task_id: str) -> bool:
@@ -209,7 +217,10 @@ class _ConfigMixin(_PipelineState):
         if not hooks:
             return False
         fresh = copy.deepcopy(ctx)
-        fresh.log("补跑元数据补全（未重新调用 LLM）")
+        # 补跑是重新识别：按当前配置执行。旧任务的配置快照可能还是 AI/TMDB 未配置时期
+        # （默认模型、无 base_url、无备用源），照旧快照跑 AI 兜底只会认证失败。
+        self.stamp_config(fresh)
+        fresh.log("补跑元数据补全（按当前配置重新识别）")
         for hook in hooks:
             try:
                 with self.scope(fresh):
@@ -224,6 +235,11 @@ class _ConfigMixin(_PipelineState):
             confidence.apply(fresh)
             fresh.ns("library")["preview"] = self.display_target(self.target_preview(fresh))
             ctx = fresh
+        elif state == TaskState.SKIPPED:
+            # 已忽略任务没有落地路径要保护：采用新识别结果（规范片名/类型/季集/海报），
+            # 但状态保持 skipped，不复活、不重新审批。
+            ctx.parsed = fresh.parsed
+            ctx.meta, ctx.trail = fresh.meta, fresh.trail
         else:
             if fresh.parsed.title == ctx.parsed.title:
                 for key in ("poster_path", "backdrop_path"):
