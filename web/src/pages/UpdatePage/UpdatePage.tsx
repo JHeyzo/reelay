@@ -187,7 +187,7 @@ export default function UpdatePage() {
             <div className="grid gap-5 xl:grid-cols-2 xl:items-start">
               <Panel
                 icon={PackageCheck}
-                title={`Reelay v${status.latest} 更新说明`}
+                title={`NestFlix v${status.latest} 更新说明`}
                 description={status.published_at ? `v${status.current} → v${status.latest} · ${status.published_at.slice(0, 10)}` : `v${status.current} → v${status.latest}`}
                 actions={(
                   <a href={status.url} target="_blank" rel="noreferrer"

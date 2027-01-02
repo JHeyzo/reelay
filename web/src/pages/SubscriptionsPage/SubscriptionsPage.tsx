@@ -203,7 +203,7 @@ function SubscriptionRow({
                 disabled={busy}
                 onClick={onCleanCloud}
                 className="h-8 border-destructive/35 px-2.5 text-xs text-destructive-ink not-disabled:hover:bg-destructive/12 not-disabled:hover:text-destructive-ink"
-                title="将该季在 Reelay 中入库的 115 文件移入回收站并清除去重记录"
+                title="将该季在 NestFlix 中入库的 115 文件移入回收站并清除去重记录"
               >
                 <Trash2 className="size-3.5" />
                 <span>清理文件</span>
@@ -500,7 +500,7 @@ export default function SubscriptionsPage() {
   const cleanCloud = async (item: ISubscription) => {
     const ok = await confirmDialog({
       title: `清理《${item.title}》第 ${item.season} 季的 115 文件？`,
-      description: '将把该季在 Reelay 中入库的精确网盘文件移入 115 回收站（可从 115 回收站恢复），并清除本地影库与去重记录。',
+      description: '将把该季在 NestFlix 中入库的精确网盘文件移入 115 回收站（可从 115 回收站恢复），并清除本地影库与去重记录。',
       confirmText: '移入 115 回收站',
       destructive: true,
     });

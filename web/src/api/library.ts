@@ -50,7 +50,7 @@ export interface ITitleGroup {
   save_dir_alias: string | null;
   files: string[];
   updated_at: number;
-  /** 来源：reelay（仅 Reelay 入库）、local（仅本地影视库）、both（两边都有）。 */
+  /** 来源：reelay（仅 NestFlix 入库）、local（仅本地影视库）、both（两边都有）。 */
   source?: 'reelay' | 'local' | 'both';
   /** 存储形式：cloud（网盘）/ strm / video / mixed。 */
   storage_kind?: 'cloud' | 'strm' | 'video' | 'mixed';

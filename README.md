@@ -1,15 +1,15 @@
 <div align="center">
 
-<img src="docs/assets/readme-hero.webp" width="100%" alt="Reelay — 把消息流与资源站影视，接力成 115 媒体库">
+<img src="docs/assets/readme-hero.webp" width="100%" alt="NestFlix — 把消息流与资源站影视，接力成 115 媒体库">
 
 <br>
 
-[![CI](https://img.shields.io/github/actions/workflow/status/JHeyzo/reelay/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white&color=1F9E8F)](https://github.com/JHeyzo/reelay/actions/workflows/ci.yml)
-[![Docker](https://img.shields.io/badge/ghcr.io-jheyzo%2Freelay-2496ED?logo=docker&logoColor=white)](https://github.com/JHeyzo/reelay/pkgs/container/reelay)
+[![CI](https://img.shields.io/github/actions/workflow/status/JHeyzo/nestflix/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white&color=1F9E8F)](https://github.com/JHeyzo/nestflix/actions/workflows/ci.yml)
+[![Docker](https://img.shields.io/badge/ghcr.io-jheyzo%2Fnestflix-2496ED?logo=docker&logoColor=white)](https://github.com/JHeyzo/nestflix/pkgs/container/nestflix)
 ![Python](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)
 [![License](https://img.shields.io/badge/license-MIT-64748B)](LICENSE)
 
-**简体中文** · 基于 [Derrors/reelay](https://github.com/Derrors/reelay)（已同步至 `v1.7.4`）持续定制维护
+**简体中文** · NestFlix（原 Reelay fork）· 基于 [Derrors/reelay](https://github.com/Derrors/reelay)（已同步至 `v1.7.4`）持续定制维护
 
 </div>
 
@@ -17,7 +17,7 @@
 
 ## 简介
 
-**Reelay** 是一款面向 NAS / 家用服务器的自托管 **影视资源接力 → 115 媒体库** 整理工具。
+**NestFlix** 是一款面向 NAS / 家用服务器的自托管 **影视资源接力 → 115 媒体库** 整理工具。
 
 它可以将 **Telegram 频道**、**自定义 YAML 资源站（HTML / RSS / Atom / Torznab）与外部扩展插件**、以及 **主动聚合搜片 / 手动粘贴的 115 分享、磁力、电驴链接** 统一汇聚到一条流水线：自动识别片名、季集与画质规格，经审片确认或按规则放行后完成 115 转存 / 离线下载、外挂字幕随片搬运与规范重命名，输出直接适配 Jellyfin / Emby / Infuse 等播放器的整洁媒体库。
 
@@ -44,7 +44,7 @@
 ### 桌面端核心工作台
 
 <p align="center">
-  <img src="docs/screenshots/desktop-overview.png" width="100%" alt="Reelay 桌面端审片工作台">
+  <img src="docs/screenshots/desktop-overview.png" width="100%" alt="NestFlix 桌面端审片工作台">
   <br>
   <sub><b>审片工作台</b> · 队列快捷键审片（J/K/Enter）、规则判定建议、批量审片/重解析与最近入库胶片轨</sub>
 </p>

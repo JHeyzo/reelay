@@ -25,7 +25,7 @@ function GateShell({ subtitle, children }: { subtitle: string; children: ReactNo
       <main className="relative w-full max-w-[380px]">
         <div className="flex flex-col items-center text-center">
           <BrandMark className="size-12 rounded-lg" />
-          <h1 className="mt-4 font-serif text-2xl font-bold tracking-[0.06em]">REELAY</h1>
+          <h1 className="mt-4 font-serif text-2xl font-bold tracking-[0.06em]">NESTFLIX</h1>
           <p className="mt-1 text-sm text-muted-foreground">{subtitle}</p>
         </div>
         {children}

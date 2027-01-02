@@ -75,13 +75,13 @@ const VIEWS = [
 
 const SOURCES: Array<{ value: LibrarySourceFilter; label: string }> = [
   { value: 'all', label: '全部来源' },
-  { value: 'reelay', label: 'Reelay' },
+  { value: 'reelay', label: 'NestFlix' },
   { value: 'local', label: '本地库' },
 ];
 const SOURCE_LABELS: Record<NonNullable<ITitleGroup['source']>, string> = {
-  reelay: 'Reelay 入库',
+  reelay: 'NestFlix 入库',
   local: '本地影视库',
-  both: 'Reelay + 本地库',
+  both: 'NestFlix + 本地库',
 };
 
 /** 同名作品（如翻拍）与同 ID 的动画电影/剧集按 TMDB 身份空间与编号或年份区分。 */
@@ -477,8 +477,8 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
     const ok = await confirmDialog({
       title: deleteCloudFiles ? `删除《${group.title}》并移入 115 回收站？` : `仅清除《${group.title}》的本地入库记录？`,
       description: deleteCloudFiles
-        ? '将把 Reelay 记录中该作品对应的网盘文件移入 115 回收站（可从 115 回收站恢复），并清除本地影库与去重记录，之后可重新搜索入库。'
-        : '保留 115 网盘里的文件不动，只清除 Reelay 的本地影库与去重记录。',
+        ? '将把 NestFlix 记录中该作品对应的网盘文件移入 115 回收站（可从 115 回收站恢复），并清除本地影库与去重记录，之后可重新搜索入库。'
+        : '保留 115 网盘里的文件不动，只清除 NestFlix 的本地影库与去重记录。',
       confirmText: deleteCloudFiles ? '移入回收站并清除' : '仅清除记录',
       destructive: true,
     });

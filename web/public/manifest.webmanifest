@@ -1,6 +1,6 @@
 {
-  "name": "Reelay · 网盘转存助手",
-  "short_name": "Reelay",
+  "name": "NestFlix · 网盘转存助手",
+  "short_name": "NestFlix",
   "description": "Telegram 资源识别、115 转存与媒体库整理",
   "lang": "zh-CN",
   "start_url": "./",

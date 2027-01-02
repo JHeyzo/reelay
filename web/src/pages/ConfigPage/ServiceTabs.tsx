@@ -414,7 +414,7 @@ export function SystemTab({ config, setField, secrets, onSecrets }: { config: Ob
         </Panel>
       </>}
       right={<>
-        <Panel icon={Bot} title="Agent 接入（MCP）" description="外部 Agent（如 Claude Code）凭访问令牌经管理台的 /mcp 查询和操作 Reelay。"
+        <Panel icon={Bot} title="Agent 接入（MCP）" description="外部 Agent（如 Claude Code）凭访问令牌经管理台的 /mcp 查询和操作 NestFlix。"
           bodyClassName="p-4 sm:p-5">
           <div className="space-y-4">
             <SecretField name="mcp_token" secrets={secrets} onSaved={onSecrets} generate placeholder="至少 24 个字符"
@@ -423,7 +423,7 @@ export function SystemTab({ config, setField, secrets, onSecrets }: { config: Ob
               hint="只能查询，看不到写操作工具。" />
             <p className="text-xs leading-5 text-muted-foreground">
               地址 <code className={CODE}>{window.location.origin}{appUrl('mcp')}</code>，请求头 <code className={CODE}>Authorization: Bearer 令牌</code>。令牌保存后读不回原值，生成后先复制再保存；两个都没设置时
-              /mcp 不可用。与 Reelay 同机时也可以用 stdio 方式（reelay-mcp），见 README。
+              /mcp 不可用。与 NestFlix 同机时也可以用 stdio 方式（reelay-mcp），见 README。
             </p>
           </div>
         </Panel>

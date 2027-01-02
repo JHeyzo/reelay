@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="docs/assets/logo.svg" width="92" alt="Reelay">
+<img src="docs/assets/logo.svg" width="92" alt="NestFlix">
 
-# Reelay
+# NestFlix
 
 **Relay Telegram picks into an organized media library on your 115 drive.**
 
@@ -24,13 +24,13 @@ Self-hosted · AI / rules · Approval &amp; subscriptions · Verified transfers 
 
 ---
 
-## Reel + Relay
+## Nest + Flix
 
-Reelay is a **self-hosted Telegram → 115 resource organizer** for a NAS or home server. It monitors sources with your own Telegram account, identifies titles, episodes and releases with AI or rules, then transfers, verifies and files approved resources into your own 115 drive in Jellyfin / Emby-friendly order.
+NestFlix is a **self-hosted Telegram → 115 resource organizer** for a NAS or home server. It monitors sources with your own Telegram account, identifies titles, episodes and releases with AI or rules, then transfers, verifies and files approved resources into your own 115 drive in Jellyfin / Emby-friendly order.
 
-Configure it in the web console; approve, correct and follow shows from the web or Telegram. **Reel** (film reel) + **Relay** — carrying resources from a noisy message feed, frame by frame, into a tidy library.
+Configure it in the web console; approve, correct and follow shows from the web or Telegram. **Nest** (home for your library) + **Flix** (films) — carrying resources from a noisy message feed into a tidy library. Formerly the Reelay fork, based on [Derrors/reelay](https://github.com/Derrors/reelay).
 
-> Reelay does not search for resources or missing episodes, provide playback, mount your drive, or generate STRM files. See [Connecting Emby / Jellyfin](https://derrors.github.io/reelay/en/deployment.html#connecting-emby--jellyfin) and the [full capabilities & boundaries](https://derrors.github.io/reelay/en/introduction.html).
+> NestFlix does not search for resources or missing episodes, provide playback, mount your drive, or generate STRM files. See [Connecting Emby / Jellyfin](https://derrors.github.io/reelay/en/deployment.html#connecting-emby--jellyfin) and the [full capabilities & boundaries](https://derrors.github.io/reelay/en/introduction.html).
 
 ---
 
@@ -49,7 +49,7 @@ Every resource follows one track: **visible, intervenable, verifiable and tracea
 The console uses a **Film Screening Desk** design in its default darkroom theme, plus a warm-light theme. Keyboard navigation (`J / K`, `Enter`) and a live relay rail are built in. All images below are real captures.
 
 <div align="center">
-<a href="docs/assets/desk-dark.webp"><img src="docs/assets/desk-dark.webp" width="100%" alt="Reelay Screening Desk dark console: pending queue, AI recommendation and TMDB match, message excerpt, recent-library rail"></a>
+<a href="docs/assets/desk-dark.webp"><img src="docs/assets/desk-dark.webp" width="100%" alt="NestFlix Screening Desk dark console: pending queue, AI recommendation and TMDB match, message excerpt, recent-library rail"></a>
 </div>
 
 <br>
@@ -89,7 +89,7 @@ The console uses a **Film Screening Desk** design in its default darkroom theme,
 
 ## Local library index (optional)
 
-If you already run an Emby / Jellyfin library or maintain **STRM + NFO** folders with MoviePilot, enable the built-in **Local library index** plugin: mount the host library folder into both `worker` and `web` **read-only (`:ro`)**. Reelay incrementally scans it, parses NFO metadata and merges it into the library, so transfers are deduplicated against what you own and completion reflects real inventory.
+If you already run an Emby / Jellyfin library or maintain **STRM + NFO** folders with MoviePilot, enable the built-in **Local library index** plugin: mount the host library folder into both `worker` and `web` **read-only (`:ro`)**. NestFlix incrementally scans it, parses NFO metadata and merges it into the library, so transfers are deduplicated against what you own and completion reflects real inventory.
 
 > ⚠️ Point it at a **local disk or local STRM folder** — never a CloudDrive2 / rclone 115 FUSE mount: scanning only reads local metadata and NFO files and does not trigger 115 risk control. The container runs as UID `10001`; `0700` folders need matching permissions. See the [deployment guide · mounting a local library](https://derrors.github.io/reelay/en/deployment.html#mount-a-local-media-library-optional) for the full Compose example.
 

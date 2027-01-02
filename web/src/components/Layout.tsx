@@ -411,7 +411,7 @@ export const Layout = () => {
         <div className="flex shrink-0 items-center gap-2.5">
           <NavLink to="/dashboard" className="flex items-center gap-2.5 outline-none">
             <BrandMark className="size-[26px]" />
-            <span className="font-serif text-[17px] font-bold tracking-[0.06em] text-foreground">REELAY</span>
+            <span className="font-serif text-[17px] font-bold tracking-[0.06em] text-foreground">NESTFLIX</span>
           </NavLink>
           {versionTag ? (
             <span className="hidden border-l border-border pl-2.5 font-mono text-[11px] tracking-[0.06em] text-faint 2xl:inline">
@@ -490,7 +490,7 @@ export const Layout = () => {
       <header className="glass-page glass-blur sticky top-0 z-30 flex h-[calc(3.25rem+env(safe-area-inset-top))] shrink-0 items-center justify-between border-b border-border/70 px-4 pt-[env(safe-area-inset-top)] lg:hidden">
         <NavLink to="/dashboard" className="flex items-center gap-2">
           <BrandMark className="size-6" />
-          <span className="font-serif text-[15px] font-bold tracking-[0.06em] text-foreground">REELAY</span>
+          <span className="font-serif text-[15px] font-bold tracking-[0.06em] text-foreground">NESTFLIX</span>
           <span
             aria-label={!status.workerOnline ? '后台未运行' : status.stalled ? '有任务卡住' : status.monitorStalled ? '监控循环卡住' : status.configError ? '配置文件有误' : '后台运行中'}
             className={cn(

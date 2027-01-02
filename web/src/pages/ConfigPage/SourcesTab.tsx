@@ -363,7 +363,7 @@ export function SourcesTab({ config, catalog, update }: SourcesTabProps) {
       <EmptyState
         icon={Radio}
         title="还没有添加 Telegram 频道"
-        description="添加要监听的 Telegram 资源 Bot 或频道，Reelay 只会处理来自这些频道的消息。"
+        description="添加要监听的 Telegram 资源 Bot 或频道，NestFlix 只会处理来自这些频道的消息。"
         action={(
           <div className="flex flex-wrap justify-center gap-2">
             <Button variant="outline" onClick={() => setWizard(true)}><Sparkles />用样例消息接入</Button>
