@@ -968,6 +968,10 @@ class WebSourcesPlugin:
                 "structured_media": {
                     "title": title,
                     "title_candidates": [title, *(part.strip() for part in (first.aliases or "").split("/") if part.strip())],
+                    # 英文原名/别名/海报等详情页元数据不能在这条路径丢掉：中文译名与
+                    # TMDB 名对不上时，英文原名是唯一身份信号（与 adapters/base 同口径）
+                    "original_title": (first.aliases.split("/")[0].strip() if first.aliases else "") or None,
+                    "aliases": first.aliases or None,
                     "media_type": media_type,
                     "year": year,
                     "season": None if media_type == "movie" else eff_season,
@@ -975,6 +979,11 @@ class WebSourcesPlugin:
                     "resolution": first.resolution,
                     "size": first.size_text if len(resolved_items) == 1 else None,
                     "source_label": adapter.label,
+                    **({"poster": first.extra["poster"]} if first.extra.get("poster") else {}),
+                    **({"overview": first.extra["overview"]} if first.extra.get("overview") else {}),
+                    **({"genres": first.extra["genres"]} if first.extra.get("genres") else {}),
+                    **({"cast": first.extra["cast"]} if first.extra.get("cast") else {}),
+                    **({"imdb_id": first.extra["imdb_id"]} if first.extra.get("imdb_id") else {}),
                 },
             },
         }

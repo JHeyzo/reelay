@@ -379,3 +379,25 @@ class TestAliasMatching(unittest.IsolatedAsyncioTestCase):
             from reelay.plugins.tmdb_enrich import IDENTIFY_VERSION
             self.assertFalse(hook.needs_refresh(ctx_with(
                 {"matched": False, "identify_version": IDENTIFY_VERSION})))
+
+
+class TestSceneAndAliasCandidates(unittest.TestCase):
+    def test_scene_filename_english_title(self):
+        from reelay.core import parse_rules
+        self.assertEqual(
+            parse_rules.scene_title_candidates(
+                ["its.florida.man.s01e01.1080p.web.h264-successfulcrab[EZTVx.to].mkv[eztv]",
+                 "Its.Florida.Man.S03E04.1080p.WEB.H264-CAKES.mkv"]),
+            ["its florida man"])
+        self.assertEqual(parse_rules.scene_title_candidates(["S01E01.1080p.mkv"]), [])
+
+    def test_alias_string_split(self):
+        from reelay.core import parse_rules
+        self.assertEqual(parse_rules.alias_candidates("羊毛战记,羊毛记"),
+                         ["羊毛战记", "羊毛记"])
+        self.assertIn("魔法禁书目录",
+                      parse_rules.alias_candidates("魔法禁书目录Ⅲ,魔法禁书目录 第三季"))
+
+    def test_candidate_slash_alias_segments(self):
+        cand = {"name": "第二个信号/ 信号2 / 信号 第二季"}
+        self.assertEqual(tmdb.title_similarity("第二个信号", cand), 1.0)

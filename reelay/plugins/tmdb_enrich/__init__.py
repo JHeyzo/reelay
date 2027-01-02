@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 
 from ...core import ai_identify, link_text, parse_rules, tmdb
 from ...core.contracts import PipelineContext
@@ -31,8 +32,9 @@ log = logging.getLogger("reelay.plugin.tmdb")
 # 在启动补跑时自动重识别一次。2 = 纯数字候选过滤 + 集数段解析 + 动漫禁配电影 + 别名比对；
 # 3 = 别名精确命中压过年份冲突（存量年份常错）+ 清理存量集号候选；
 # 4 = 存量整串发布名重切字幕组候选 + 多译名最具体候选优先（系列通称精确命中不压本作）；
-# 5 = 年份放宽须真实片名重叠（防脏标题靠年份误认），低分已匹配存量自动重识别。
-IDENTIFY_VERSION = 5
+# 5 = 年份放宽须真实片名重叠（防脏标题靠年份误认），低分已匹配存量自动重识别；
+# 6 = 文件名英文原名候选 + 别名串拆分 + 本地别名学习 + 动漫电影兜底，未匹配存量补跑。
+IDENTIFY_VERSION = 6
 
 _MOVIE_HINT_RE = None  # 延迟编译，见 _movie_hint
 
@@ -87,6 +89,89 @@ def _extract_alt_title(ctx: PipelineContext) -> str:
     first_line = (ctx.raw.text or "").splitlines()[0] if (ctx.raw.text or "").strip() else ""
     m = re.search(r"《[^》]+》\s*[（(]([A-Za-z0-9][^()（）]{1,80})[)）]", first_line)
     return _valid_alt_title(m.group(1)) if m else ""
+
+
+def _extra_query_candidates(ctx: PipelineContext) -> list[str]:
+    """文件名英文原名 + 别名串拆分候选。
+
+    两类此前完全没进查询的身份信号：
+    - 磁力/电驴文件名里的 scene 英文名（its.florida.man.s01e01…）；
+    - 源站 original_title/aliases 字段里逗号/斜杠拼的别名表，整串搜必然无果。
+    """
+    p = ctx.parsed
+    out: list[str] = []
+    if p:
+        names = [str(m.get("name") or "") for m in (p.magnet or []) if isinstance(m, dict)]
+        names += [str(m.get("name") or "") for m in (p.ed2k or []) if isinstance(m, dict)]
+        # 正文里的发布行（- 文件名 (大小)）同样带 scene 名
+        for line in (ctx.raw.text or "").splitlines():
+            line = line.strip().lstrip("- ").strip()
+            if re.search(r"(?i)s\d{1,2}e\d{1,4}|\d{3,4}p", line) and "." in line:
+                names.append(re.sub(r"\s*\([\d.]+\s*[KMGT]B\)\s*$", "", line))
+        out += parse_rules.scene_title_candidates(names)
+        rf = p.raw_fields or {}
+        for key in ("source_original_title", "original_title", "aliases"):
+            out += parse_rules.alias_candidates(str(rf.get(key) or ""))
+    structured = (ctx.raw.extra or {}).get("structured_media") or {}
+    if isinstance(structured, dict):
+        for key in ("original_title", "aliases"):
+            out += parse_rules.alias_candidates(str(structured.get(key) or ""))
+    return list(dict.fromkeys(out))
+
+
+# 本地别名学习：识别成功（含人工纠错后重识别成功）就把「来源标题/源站作品 ID → TMDB 条目」
+# 记下来，下次同源同作（新季/新集/换译名）直接命中，不再靠译名猜。只存条目元数据，无凭据。
+_ALIAS_PLUGIN = "tmdb_alias"
+
+
+def _alias_keys(ctx: PipelineContext, source_title: str) -> list[str]:
+    keys = []
+    extra = ctx.raw.extra or {}
+    for key in ("yysub_rid", "web_source_work_id", "resource_id", "rid"):
+        if extra.get(key):
+            keys.append(f"work:{ctx.raw.source}:{extra[key]}")
+    norm = tmdb.normalize(source_title)
+    if norm:
+        keys.append(f"title:{norm}")
+    return keys
+
+
+def _alias_lookup(ctx: PipelineContext, source_title: str) -> dict | None:
+    try:
+        from ...core import runtime
+        state = runtime.PluginState(runtime.services().store, _ALIAS_PLUGIN)
+        for key in _alias_keys(ctx, source_title):
+            record = state.get(key)
+            if isinstance(record, dict) and record.get("id") and record.get("kind"):
+                return {**record, "_kind": record["kind"], "_score": 1.0,
+                        "_matched_alias": "本地别名库"}
+    except Exception as exc:  # noqa: BLE001 - 别名库只是补强
+        log.debug("本地别名库查询跳过：%s", exc)
+    return None
+
+
+def _alias_record(ctx: PipelineContext, source_title: str, hit: dict) -> None:
+    try:
+        from ...core import runtime
+        state = runtime.PluginState(runtime.services().store, _ALIAS_PLUGIN)
+        record = {
+            "id": hit.get("id"), "kind": hit.get("_kind"),
+            "title": hit.get("title"), "name": hit.get("name"),
+            "original_title": hit.get("original_title"),
+            "original_name": hit.get("original_name"),
+            "release_date": hit.get("release_date"),
+            "first_air_date": hit.get("first_air_date"),
+            "poster_path": hit.get("poster_path"),
+            "backdrop_path": hit.get("backdrop_path"),
+            "overview": hit.get("overview"),
+            "vote_average": hit.get("vote_average"),
+            "genre_ids": hit.get("genre_ids") or [],
+            "origin_country": hit.get("origin_country") or [],
+        }
+        for key in _alias_keys(ctx, source_title):
+            state.set(key, record)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("本地别名库写入跳过：%s", exc)
 
 
 def _apply_site_fallback(ctx: PipelineContext, *, alt_title: str) -> None:
@@ -235,6 +320,8 @@ class TmdbEnrich:
             or ""
         ).strip()
 
+        queries: list[str] = [title]
+        query_year = p.year
         try:
             # 1) 优先 IMDb ID 直查（最准，彻底绕开中文字幕组译名差异）
             if imdb_id:
@@ -263,9 +350,11 @@ class TmdbEnrich:
                         queries.append(cand.strip())
                 if alt_title:
                     queries.append(alt_title)
+                # 文件名英文原名 + 别名串拆分：译名对不上时的身份信号，不能漏
+                queries += _extra_query_candidates(ctx)
                 queries = list(dict.fromkeys(q for q in queries if tmdb.normalize(q)))
                 named = [q for q in queries if not parse_rules.is_dirty_candidate(q)]
-                queries = (named or queries)[:6]  # 集号候选（01 / 01-12）不拿去搜
+                queries = (named or queries)[:8]  # 集号候选（01 / 01-12）不拿去搜
                 if fresh:
                     p.raw_fields["title_candidates"] = fresh[:6]
                 elif named and isinstance((p.raw_fields or {}).get("title_candidates"), list):
@@ -309,6 +398,27 @@ class TmdbEnrich:
             await asyncio.to_thread(_apply_site_fallback, ctx, alt_title=alt_title)
             return True  # 失败不阻断
 
+        # 本地别名学习命中：同源同作此前识别成功过（或人工纠错过），直接复用
+        if not hit:
+            hit = _alias_lookup(ctx, title)
+            if hit:
+                ctx.log(f"本地别名库命中「{title}」→ {hit.get('title') or hit.get('name')}")
+
+        # 动漫无季集且剧集搜不到：可能是动画电影（如《长安三万里》被判 anime），
+        # 电影侧只接受高分命中，防系列通称误配剧场版
+        if not hit and p.media_type == "anime" and not has_positive_ep and kinds == ["tv"]:
+            try:
+                for query in queries:
+                    found, found_candidates = await asyncio.to_thread(
+                        tmdb.best_match, "movie", query, query_year,
+                        language=language, timeout=timeout)
+                    if found and found["_score"] >= 0.9:
+                        hit, candidates = found, found_candidates
+                        ctx.log(f"动漫电影兜底命中「{query}」")
+                        break
+            except Exception as exc:  # noqa: BLE001
+                log.debug("动漫电影兜底跳过：%s", exc)
+
         # 规则/候选名 TMDB 未命中：AI 解析脏标题兜底（字幕组/大包命名），结果仍经 TMDB 校验
         if not hit:
             try:
@@ -318,6 +428,11 @@ class TmdbEnrich:
                 first_line = (ctx.raw.text or "").splitlines()[0].strip() if (ctx.raw.text or "").strip() else ""
                 if first_line and len(first_line) > len(title):
                     raw_for_ai = first_line[:300]
+                # 文件名带英文原名时一并给 AI：只给中文译名它也猜不出 TMDB 名
+                file_names = [str(m.get("name") or "") for m in (p.magnet or [])
+                              if isinstance(m, dict) and m.get("name")]
+                if file_names and file_names[0].lower() not in raw_for_ai.lower():
+                    raw_for_ai = f"{raw_for_ai} | {file_names[0][:160]}"
                 hints = await ai_identify.identify_titles(
                     [raw_for_ai], state=state, task_id=ctx.task_id,
                     context=f"单任务识别未命中，类型={p.media_type or 'unknown'}")
@@ -375,6 +490,7 @@ class TmdbEnrich:
                   canonical_title=canonical,
                   canonical_original=hit.get("original_title") or hit.get("original_name"),
                   matched_alias=hit.get("_matched_alias"))
+        _alias_record(ctx, title, hit)  # 本地别名学习：下次同源同作直接命中
         if unknown or (p.media_type == "movie" and hit["_kind"] == "tv") or (
             p.media_type == "tv" and hit["_kind"] == "movie" and not has_positive_ep
         ):

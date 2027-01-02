@@ -393,6 +393,58 @@ def looks_like_release_title(value: str) -> bool:
     return bool(re.search(r"[\u4e00-\u9fff]/[\u4e00-\u9fff]", text) and len(text) > 12)
 
 
+_SCENE_CUT_RE = re.compile(
+    r"(?i)(?:^|[._\-\s])(?:s\d{1,2}e\d{1,4}|season[._\-\s]*\d{1,2}|ep?\d{1,4}|"
+    r"(?:19|20)\d{2}|\d{3,4}p|4k|8k|web[._\-]?(?:dl|rip)?|bdrip|blu[._\-]?ray|remux|hdtv|"
+    r"hevc|avc|av1|x26[45]|h[._]?26[45])(?=$|[._\-\s\[])")
+
+
+def scene_title_candidates(names: list[str]) -> list[str]:
+    """从 scene 文件名提取英文原名候选：``its.florida.man.s01e01.1080p...`` → ``its florida man``。
+
+    结构化源站有时只给中文译名（与 TMDB 中文名完全不同、别名也没登记），但磁力/电驴
+    文件名里带着英文原名，这是最可靠的身份信号。此前识别链完全没用文件名，译名对不上
+    就漏认（如「这里可是佛罗里达」= It's Florida, Man，TMDB 名「此乃佛州」）。
+    只取季集/年份/规格码之前的段，要求至少两个词或 5 个字母，防单词误配。
+    """
+    out: list[str] = []
+    for name in names or []:
+        text = str(name or "").strip()
+        text = re.sub(r"(?i)\.(?:mkv|mp4|avi|mov|wmv|flv|ts|m2ts|rmvb|webm)(?:\[.*)?$", "", text)
+        text = re.sub(r"\[[^\]]*\]\s*$", "", text).strip()
+        cut = _SCENE_CUT_RE.search(text)
+        head = text[:cut.start()] if cut else text
+        head = re.sub(r"[._]+", " ", head)
+        head = re.sub(r"\s*-\s*$", "", head).strip(" -")
+        words = [w for w in head.split() if any(ch.isalpha() for ch in w)]
+        if not words or _is_spec_token(head):
+            continue
+        if len(words) < 2 and len("".join(words)) < 5:
+            continue
+        if not re.search(r"[A-Za-z]{2,}", head):
+            continue  # 纯中文文件名走字幕组候选，不在这里重复
+        candidate = " ".join(words)
+        if candidate.lower() not in {c.lower() for c in out}:
+            out.append(candidate)
+    return out[:3]
+
+
+def alias_candidates(value: str) -> list[str]:
+    """别名串拆分：源站 original_title 常是逗号/斜杠拼的别名表，逐个作候选查。
+
+    如 btbtla 的「羊毛战记,羊毛记」「魔法禁书目录Ⅲ,魔法禁书目录 第三季」整串拿去搜
+    TMDB 必然无果，拆开后任一别名命中即可。
+    """
+    parts = re.split(r"[,，、;；/|]", str(value or ""))
+    out = []
+    for part in parts:
+        cleaned = _clean_candidate(part)
+        if cleaned and len(cleaned) >= 2 and not is_dirty_candidate(cleaned) \
+                and cleaned not in out:
+            out.append(cleaned)
+    return out[:6]
+
+
 def _clean_candidate(value: str) -> str:
     """清洗一个候选片名：剥规格尾巴、季/部分后缀、年份括号与尾部集号。"""
     text = " ".join((value or "").split()).strip(" -·•:：/（(【[】)]★")

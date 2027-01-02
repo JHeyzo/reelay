@@ -110,8 +110,16 @@ def title_similarity(query: str, candidate: dict) -> float:
     if not wanted:
         return 0.0  # 纯年份查询（如误提取的 alt_title「2021」）直接拒绝匹配
     best = 0.0
+    names: list[str] = []
     for name in (candidate.get("title"), candidate.get("name"),
                  candidate.get("original_title"), candidate.get("original_name")):
+        if not name:
+            continue
+        names.append(name)
+        # TMDB 条目名有时是斜杠拼的别名表（「第二个信号/ 信号2 / 信号 第二季」），
+        # 整串比对相似度被稀释到 0.5 以下，拆段逐个比
+        names += [seg.strip() for seg in re.split(r"[/|、]", str(name)) if seg.strip()]
+    for name in names:
         other = _without_year_tokens(normalize(strip_season_suffix(name)))
         if not wanted or not other:
             continue
