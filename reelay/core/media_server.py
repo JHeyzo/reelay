@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import proxy as proxy_mod
-from . import secret_store, tmdb
+from . import release, secret_store, tmdb
 
 log = logging.getLogger("reelay.media_server")
 
@@ -542,6 +542,173 @@ async def sync_watched_with_store(
             "newly_watched": newly_watched,
             "skipped_incomplete": skipped_incomplete,
         }
+
+
+
+SUBTITLE_INVENTORY_KEY = ("media_server", "subtitle_inventory")
+_SUBTITLE_SYNC_LOCK = asyncio.Lock()
+_PATH_ROOTS = (
+    "/media/strm/movies/", "/media/strm/tv/", "/media/strm/",
+    "/media/local/anime-movies/", "/media/local/anime-tv/", "/media/local/",
+)
+
+
+def subtitle_path_key(path: str | None) -> str:
+    """媒体服务器路径与 Reelay 落地路径的共同尾巴键（去库根、去扩展名、规范空白）。
+
+    例：/media/strm/TV/分类/片名/Season 01/片名 - S01E01.strm 与
+    分类/片名/Season 01/片名 - S01E01.mkv 得到同一键。只用于已入库文件对齐，
+    不凭片名猜字幕；目录尾巴越长越可信，读时优先最长后缀匹配。
+    """
+    value = str(path or "").replace("\\", "/").strip().lower()
+    for root in _PATH_ROOTS:
+        if value.startswith(root):
+            value = value[len(root):]
+            break
+    # ISO 原盘的 STRM 是 file.iso.strm，需连续剥两层扩展名才能与落地 file.iso 对齐。
+    for _ in range(2):
+        stripped = re.sub(r"\.(strm|mkv|mp4|avi|mov|wmv|flv|ts|m2ts|iso|rmvb|webm)$", "", value)
+        if stripped == value:
+            break
+        value = stripped
+    value = re.sub(r"\s+", " ", value).strip(" /")
+    return value
+
+
+def _subtitle_inventory_item(item: dict[str, Any]) -> dict[str, Any]:
+    status = release.probed_subtitle_status(item.get("MediaStreams") or [])
+    runtime = item.get("RunTimeTicks")
+    return {
+        "id": str(item.get("Id") or ""),
+        "type": item.get("Type"),
+        "path_key": subtitle_path_key(item.get("Path")),
+        "tmdbid": _provider_tmdb_id(item) if "_provider_tmdb_id" in globals() else "",
+        "season": item.get("ParentIndexNumber"),
+        "episode": item.get("IndexNumber"),
+        "episode_end": item.get("IndexNumberEnd"),
+        "runtime_sec": round(int(runtime) / TICKS_PER_SEC) if isinstance(runtime, (int, float)) and runtime else None,
+        **status,
+    }
+
+
+async def fetch_subtitle_inventory(cfg: dict[str, Any], *, api_key: str | None = None) -> dict[str, Any]:
+    """低速只读拉取 Jellyfin/FastSTRM 已有探测结果；不触发 ffprobe、不扫 115。
+
+    每页 500 条、页间让出事件循环。未探测项原样保留 unprobed，等 FastSTRM 后台
+    预探测推进后下一轮自动补齐，绝不把未探测误报无字幕。
+    """
+    ms = cfg.get("media_server") or {}
+    base_url = str(ms.get("base_url") or "").strip().rstrip("/")
+    token = (api_key if api_key is not None else (secret_store.get("media_server_api_key") or "")).strip()
+    if not base_url or not token:
+        raise ValueError("尚未配置 Jellyfin / Emby 地址或 API Key")
+    server_type = str(ms.get("type") or "jellyfin").strip().lower()
+    via = _resolve_proxy(cfg)
+    user_id = str(ms.get("user_id") or "").strip()
+    if not user_id:
+        users = await _get_json(f"{base_url}/Users", api_key=token, server_type=server_type, proxy_url=via)
+        if not isinstance(users, list) or not users:
+            raise ValueError("媒体服务器没有可用用户")
+        admin = next((u for u in users if (u.get("Policy") or {}).get("IsAdministrator")), users[0])
+        user_id = str(admin["Id"])
+    items: list[dict[str, Any]] = []
+    start = 0
+    while True:
+        payload = await _get_json(
+            f"{base_url}/Users/{user_id}/Items", api_key=token, server_type=server_type, proxy_url=via,
+            params={
+                "IncludeItemTypes": "Movie,Episode", "Recursive": "true",
+                "Fields": "MediaStreams,Path,ProviderIds,ParentIndexNumber,IndexNumber,IndexNumberEnd,RunTimeTicks",
+                "StartIndex": str(start), "Limit": "500",
+            },
+        )
+        batch = (payload or {}).get("Items") or []
+        items.extend(_subtitle_inventory_item(item) for item in batch if isinstance(item, dict))
+        total = int((payload or {}).get("TotalRecordCount") or len(items))
+        start += len(batch)
+        if not batch or start >= total:
+            break
+        await asyncio.sleep(0.2)
+    counts: dict[str, int] = {}
+    for item in items:
+        counts[item["status"]] = counts.get(item["status"], 0) + 1
+    return {"updated_at": time.time(), "total": len(items), "counts": counts, "items": items}
+
+
+async def sync_subtitle_inventory_with_store(cfg: dict[str, Any], store: Any, *, api_key: str | None = None) -> dict[str, Any]:
+    async with _SUBTITLE_SYNC_LOCK:
+        inventory = await fetch_subtitle_inventory(cfg, api_key=api_key)
+        store.state_set(*SUBTITLE_INVENTORY_KEY, inventory)
+        return {"total": inventory["total"], "counts": inventory["counts"], "updated_at": inventory["updated_at"]}
+
+
+def get_subtitle_inventory(store: Any) -> dict[str, Any]:
+    raw = store.state_get(*SUBTITLE_INVENTORY_KEY) or {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def subtitle_status_for_files(files: list[str] | None, inventory: dict[str, Any] | None) -> dict[str, Any] | None:
+    """按落地文件尾巴把 Jellyfin 实测状态聚合到一部作品；无匹配返回 None（保持未知）。"""
+    items = [item for item in (inventory or {}).get("items") or [] if isinstance(item, dict) and item.get("path_key")]
+    if not files or not items:
+        return None
+    by_suffix: dict[str, list[dict[str, Any]]] = {}
+    for item in items:
+        parts = str(item["path_key"]).split("/")
+        for size in (1, 2, 3, 4):
+            if len(parts) >= size:
+                by_suffix.setdefault("/".join(parts[-size:]), []).append(item)
+    matched: dict[str, dict[str, Any]] = {}
+    for file_path in files:
+        key = subtitle_path_key(file_path)
+        parts = key.split("/")
+        found: list[dict[str, Any]] = []
+        for size in (4, 3, 2, 1):
+            if len(parts) >= size:
+                found = by_suffix.get("/".join(parts[-size:]), [])
+                if found:
+                    break
+        # 同尾巴多版本时全部计入，避免只挑一份把缺字幕版本藏掉。
+        for item in found:
+            matched[str(item.get("id") or item["path_key"])] = item
+    if not matched:
+        return None
+    counts: dict[str, int] = {}
+    langs: list[str] = []
+    codecs: list[str] = []
+    external_count = 0
+    for item in matched.values():
+        counts[item["status"]] = counts.get(item["status"], 0) + 1
+        external_count += int(item.get("external_count") or 0)
+        for lang in item.get("langs") or []:
+            if lang not in langs:
+                langs.append(lang)
+        for codec in item.get("codecs") or []:
+            if codec not in codecs:
+                codecs.append(codec)
+    total = len(matched)
+    zh = counts.get("zh", 0)
+    unprobed = counts.get("unprobed", 0)
+    foreign = counts.get("foreign", 0)
+    none = counts.get("none", 0)
+    zh_audio = counts.get("zh_audio", 0)
+    if zh == total:
+        status, label = "zh", f"中字 {zh}/{total}"
+    elif zh:
+        status, label = "partial_zh", f"中字 {zh}/{total}" + (f"·未探测 {unprobed}" if unprobed else "")
+    elif unprobed == total:
+        status, label = "unprobed", f"字幕未探测 {total}"
+    elif foreign:
+        status, label = "foreign", f"只有外语字幕 {foreign}/{total}" + (f"·未探测 {unprobed}" if unprobed else "")
+    elif zh_audio and not none:
+        status, label = "zh_audio", "中文音轨·无字幕轨"
+    elif none or zh_audio:
+        status, label = "none", f"实测无中字 {none + zh_audio}/{total}" + (f"·未探测 {unprobed}" if unprobed else "")
+    else:
+        status, label = "unknown", "字幕未知"
+    return {"status": status, "label": label, "langs": langs, "codecs": codecs,
+            "external_count": external_count, "matched_files": total, "counts": counts,
+            "source": "media_server", "updated_at": (inventory or {}).get("updated_at")}
 
 
 LANDING_STATE_KEY = ("media_server", "landing_verify")

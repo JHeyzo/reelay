@@ -56,3 +56,33 @@ def test_share_root_facts_external_and_all_names():
     facts = share_root_facts(entries, True)
     assert facts["external_subtitles"] == {"count": 1, "langs": ["cht"]}
     assert "chs" in facts["release"]["subtitles"]
+
+
+def test_probed_status_distinguishes_unprobed_none_and_pgs():
+    assert release.probed_subtitle_status([])["status"] == "unprobed"
+    assert release.probed_subtitle_status([{"Type": "Video", "Codec": "hevc"}])["status"] == "none"
+    st = release.probed_subtitle_status([
+        {"Type": "Video", "Codec": "hevc"},
+        {"Type": "Subtitle", "Language": "zho", "Codec": "pgssub", "IsExternal": False},
+        {"Type": "Subtitle", "Language": "eng", "Codec": "subrip", "IsExternal": True},
+    ])
+    assert st["status"] == "zh" and st["codecs"] == ["pgssub", "subrip"] and st["external_count"] == 1
+
+
+def test_subtitle_match_confidence_tiers():
+    target = {"tmdbid": 1, "season": 1, "episode": 2, "runtime_sec": 2700,
+              "release_name": "Show.S01E02.1080p.WEB-DL.H265-GRP", "source": "web-dl", "group": "GRP"}
+    exact = release.subtitle_match_assessment(
+        {**target, "language": "chs", "runtime_sec": 2701}, target)
+    assert exact["action"] == "auto" and exact["score"] >= 90
+    id_only = release.subtitle_match_assessment(
+        {"tmdbid": 1, "season": 1, "episode": 2, "language": "chs"}, target)
+    assert id_only["action"] in ("manual", "reject")
+    wrong_ep = release.subtitle_match_assessment(
+        {**target, "episode": 3, "language": "chs"}, target)
+    assert wrong_ep["action"] == "reject"
+    director_cut = release.subtitle_match_assessment(
+        {**target, "runtime_sec": 3000, "language": "chs"}, target)
+    assert director_cut["action"] == "reject"
+    internal = release.subtitle_match_assessment({"source_type": "source_internal"}, target)
+    assert internal["action"] == "auto" and internal["score"] == 100

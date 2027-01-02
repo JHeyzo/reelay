@@ -29,6 +29,12 @@ export interface ITitleGroup {
   resolution: string | null;
   /** 版本标签，如「简体中字」「杜比视界」。 */
   release: string[];
+  /** Jellyfin/FastSTRM 实测字幕状态（后台同步、读时按文件合并）；未匹配为 null，不猜。 */
+  subtitle_status?: {
+    status: string; label: string; langs?: string[]; codecs?: string[];
+    external_count?: number; matched_files?: number; counts?: Record<string, number>;
+    source?: string; updated_at?: number;
+  } | null;
   origin_country: string[];
   genre_ids: number[];
   /** 影片类型中文标签（如 剧情、悬疑、科幻）。 */

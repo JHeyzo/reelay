@@ -5,7 +5,7 @@ import asyncio
 import time
 from typing import Any
 
-from .. import cooldown, library, media, release, rules, runtime, tmdb, works
+from .. import cooldown, library, media, media_server, release, rules, runtime, tmdb, works
 from .base import ConflictError, NotFoundError, ServiceBase
 
 # 管理台媒体库页每部作品需要的字段
@@ -13,7 +13,7 @@ _WEB_FIELDS = ("title", "original_title", "media_type", "tmdb_kind", "year", "tm
                "seasons", "season_totals", "season_totals_mismatch", "total_episodes", "collection_id", "collection_name",
                "tasks", "bytes", "poster_path", "backdrop_path", "rating", "rating_source", "overview",
                "save_dir_alias", "files", "updated_at", "resolution", "release", "origin_country",
-               "genre_ids", "genres", "source", "storage_kind")
+               "genre_ids", "genres", "source", "storage_kind", "subtitle_status")
 
 _TV_META_STATE = ("library", "tv_meta")
 _MOVIE_META_STATE = ("library", "movie_meta")
@@ -111,6 +111,7 @@ class CatalogMixin(ServiceBase):
         movie_meta: dict[str, Any],
         sub_totals: dict[tuple[int, int], int],
         all_subs: list[dict[str, Any]] | None = None,
+        subtitle_inventory: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         out = {key: group.get(key) for key in _WEB_FIELDS}
         tmdbid = group.get("tmdbid")
@@ -177,6 +178,10 @@ class CatalogMixin(ServiceBase):
             elif not total_episodes:
                 total_episodes = sum(v for v in season_totals.values() if type(v) is int and v > 0) or None
 
+        # 库内字幕以 Jellyfin/FastSTRM 实测为准（后台低速同步缓存，读时按文件尾巴合并）；
+        # 未匹配到媒体服务器文件时保持 None，前端不猜、不把未探测当无字幕。
+        out["subtitle_status"] = media_server.subtitle_status_for_files(
+            list(group.get("files") or []), subtitle_inventory)
         out["genre_ids"] = gids
         out["genres"] = _clean_genres(gids)
         out["season_totals"] = season_totals
@@ -223,6 +228,7 @@ class CatalogMixin(ServiceBase):
             found = sorted(found, key=lambda group: -group["bytes"])
         tail = found[max(0, offset):]
         page = tail[:limit] if limit is not None else tail
+        subtitle_inventory = media_server.get_subtitle_inventory(self.store)
         tv_meta = self.store.state_get(*_TV_META_STATE, {}) or {}
         movie_meta = self.store.state_get(*_MOVIE_META_STATE, {}) or {}
         all_subs = self.store.subscriptions()
@@ -235,6 +241,7 @@ class CatalogMixin(ServiceBase):
             "groups": [
                 self._enrich_group_display(
                     group, tv_meta=tv_meta, movie_meta=movie_meta, sub_totals=sub_totals, all_subs=all_subs,
+                    subtitle_inventory=subtitle_inventory,
                 )
                 for group in page
             ],

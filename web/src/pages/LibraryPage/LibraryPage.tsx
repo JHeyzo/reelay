@@ -636,6 +636,8 @@ function GroupSheet({ group, onClose, onDeleted }: { group: ITitleGroup | null; 
               {group.source ? <><dt className="text-muted-foreground">来源</dt><dd>{SOURCE_LABELS[group.source]}</dd></> : null}
               <dt className="text-muted-foreground">{group.source === 'local' ? '目录分类' : '保存目录'}</dt><dd>{group.save_dir_alias ?? '—'}</dd>
               {group.resolution ? <><dt className="text-muted-foreground">清晰度</dt><dd>{group.resolution}</dd></> : null}
+              <dt className="text-muted-foreground">字幕</dt>
+              <dd>{group.subtitle_status?.label ?? '字幕未知'}</dd>
               <dt className="text-muted-foreground">{group.bytes <= 0 && group.storage_kind === 'strm' ? '文件形式' : '估算体积'}</dt>
               <dd className="tabular-nums">{sizeLabel(group)}</dd>
               {group.tasks > 0 ? <><dt className="text-muted-foreground">转存次数</dt><dd className="tabular-nums">{group.tasks}</dd></> : null}
@@ -1011,6 +1013,7 @@ export default function LibraryPage() {
                   {g.media_type !== 'movie' && g.episodes.length
                     ? ` · ${g.episode_pairs ? seasonsLabel(g.episode_pairs) : `${g.episodes.length} 集：${compactEpisodes(g.episodes, 4)}`}` : ''}
                   {g.source === 'local' ? ' · 本地库' : g.source === 'both' ? ' · 双库' : ''}
+                  {g.subtitle_status ? ` · ${g.subtitle_status.label}` : ''}
                 </div>
               </div>
               <span className="hidden w-24 shrink-0 truncate text-xs text-muted-foreground sm:block">{g.save_dir_alias ?? ''}</span>

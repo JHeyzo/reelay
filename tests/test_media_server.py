@@ -476,3 +476,28 @@ class MediaServerWatchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SubtitleInventoryTests(unittest.TestCase):
+    def test_path_key_and_group_aggregation(self) -> None:
+        inv = {"updated_at": 1, "items": [
+            {"id": "1", "path_key": media_server.subtitle_path_key(
+                "/media/strm/TV/欧美剧集/Show (2026)/Season 01/Show - S01E01 - 1080p.strm"),
+             "status": "zh", "langs": ["zh"], "codecs": ["ass"], "external_count": 0},
+            {"id": "2", "path_key": media_server.subtitle_path_key(
+                "/media/strm/TV/欧美剧集/Show (2026)/Season 01/Show - S01E02 - 1080p.strm"),
+             "status": "unprobed", "langs": [], "codecs": [], "external_count": 0},
+        ]}
+        st = media_server.subtitle_status_for_files([
+            "欧美剧集/Show (2026)/Season 01/Show - S01E01 - 1080p.mkv",
+            "欧美剧集/Show (2026)/Season 01/Show - S01E02 - 1080p.mkv",
+        ], inv)
+        self.assertEqual(st["status"], "partial_zh")
+        self.assertEqual(st["label"], "中字 1/2·未探测 1")
+        self.assertIsNone(media_server.subtitle_status_for_files(["Other/x.mkv"], inv))
+
+    def test_iso_strm_double_extension(self) -> None:
+        self.assertEqual(
+            media_server.subtitle_path_key("/media/strm/Movies/A (1991)/A - 2160p.iso.strm"),
+            media_server.subtitle_path_key("A (1991)/A - 2160p.iso"),
+        )

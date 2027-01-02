@@ -24,7 +24,7 @@ PACKAGING = ("single", "batch", "season", "complete")
 HDR_PREFERENCES = ("any", "prefer", "avoid_dv", "avoid")
 
 LABELS = {
-    "chs": "简体中字", "cht": "繁体中字", "eng": "英字", "jpn": "日字", "kor": "韩字",
+    "chs": "简体中字", "cht": "繁体中字", "zh": "中字", "eng": "英字", "jpn": "日字", "kor": "韩字",
     "embedded": "内封字幕", "external": "外挂字幕", "hardsub": "内嵌字幕",
     "mandarin": "国语", "cantonese": "粤语", "english": "英语", "japanese": "日语", "korean": "韩语",
     "hdr10": "HDR10", "hdr10plus": "HDR10+", "dolby_vision": "杜比视界", "hlg": "HLG",
@@ -220,7 +220,7 @@ def subtitle_status(info: dict | None, *, text: str = "", external_count: int = 
         formats.append("external")
     lang_labels = [LABELS[lang] for lang in langs]
     format_labels = [LABELS[fmt] for fmt in formats]
-    if any(lang in langs for lang in ("chs", "cht")):
+    if any(lang in langs for lang in ("chs", "cht", "zh")):
         status, label = "zh", "·".join(lang_labels + format_labels)
     elif langs or external_count:
         status = "foreign"
@@ -233,6 +233,159 @@ def subtitle_status(info: dict | None, *, text: str = "", external_count: int = 
         status, label = "unknown", "字幕未知"
     return {"status": status, "label": label, "langs": langs, "formats": formats,
             "external_count": external_count}
+
+
+# --------------------------------------------------------------------------- #
+# 媒体服务器实测字幕状态与外挂字幕匹配置信分层
+# --------------------------------------------------------------------------- #
+_STREAM_LANG = {
+    "chi": "zh", "zho": "zh", "zh": "zh", "cn": "chs", "chs": "chs", "zh-cn": "chs",
+    "zh-hans": "chs", "cht": "cht", "tw": "cht", "hk": "cht", "zh-tw": "cht",
+    "zh-hk": "cht", "zh-hant": "cht", "zh-hant-tw": "cht", "eng": "eng", "en": "eng",
+    "jpn": "jpn", "ja": "jpn", "kor": "kor", "ko": "kor",
+}
+_STREAM_AUDIO = {"chi": "mandarin", "zho": "mandarin", "zh": "mandarin", "cmn": "mandarin",
+                 "yue": "cantonese", "eng": "english", "jpn": "japanese", "kor": "korean"}
+
+
+def probed_subtitle_status(streams: list[dict] | None) -> dict[str, Any]:
+    """Jellyfin/FastSTRM 已探测 MediaStreams → 字幕状态。
+
+    没有任何流信息是「未探测」，不能当无字幕；已探测且无字幕轨才是实测无字幕。
+    外挂轨以 IsExternal 为准，内封图形字幕保留 codec（如 pgssub）供后续 OCR 判断。
+    """
+    streams = [s for s in streams or [] if isinstance(s, dict)]
+    if not streams:
+        return {"status": "unprobed", "label": "字幕未探测", "langs": [], "formats": [],
+                "external_count": 0, "codecs": [], "source": "media_server"}
+    langs: list[str] = []
+    formats: list[str] = []
+    codecs: list[str] = []
+    external_count = 0
+    subtitle_count = 0
+    for stream in streams:
+        if stream.get("Type") != "Subtitle":
+            continue
+        subtitle_count += 1
+        raw_lang = str(stream.get("Language") or "").strip().lower()
+        lang = _STREAM_LANG.get(raw_lang)
+        # DisplayTitle 有时比 Language 更具体（简体/繁体），只在通用 zh 时细化。
+        title = f"{stream.get('Title') or ''} {stream.get('DisplayTitle') or ''}"
+        if lang == "zh" and re.search(r"简体|简中|CHS", title, re.I):
+            lang = "chs"
+        elif lang == "zh" and re.search(r"繁体|繁中|CHT|BIG5", title, re.I):
+            lang = "cht"
+        if lang and lang not in langs:
+            langs.append(lang)
+        fmt = "external" if stream.get("IsExternal") else "embedded"
+        if fmt not in formats:
+            formats.append(fmt)
+        if stream.get("IsExternal"):
+            external_count += 1
+        codec = str(stream.get("Codec") or "").strip().lower()
+        if codec and codec not in codecs:
+            codecs.append(codec)
+    audio = []
+    for stream in streams:
+        if stream.get("Type") == "Audio":
+            lang = _STREAM_AUDIO.get(str(stream.get("Language") or "").strip().lower())
+            if lang and lang not in audio:
+                audio.append(lang)
+    lang_labels = [LABELS[lang] for lang in langs]
+    format_labels = [LABELS[fmt] for fmt in formats]
+    if any(lang in langs for lang in ("chs", "cht", "zh")):
+        status, label = "zh", "·".join(lang_labels + format_labels)
+    elif subtitle_count:
+        status = "foreign"
+        label = "·".join(lang_labels + format_labels) if lang_labels else "外语/未知语言字幕"
+    elif any(lang in audio for lang in ("mandarin", "cantonese")):
+        status, label = "zh_audio", "中文音轨·无字幕轨"
+    else:
+        status, label = "none", "实测无字幕"
+    return {"status": status, "label": label, "langs": langs, "formats": formats,
+            "external_count": external_count, "codecs": codecs, "source": "media_server"}
+
+
+def subtitle_match_assessment(candidate: dict | None, target: dict | None) -> dict[str, Any]:
+    """外挂字幕候选与库内视频的匹配置信分层；宁可人工确认，不自动乱挂。
+
+    candidate/target 可含：source_type(source_internal/download)、tmdbid、imdbid、season、episode、
+    release_name、source、codec、group、runtime_sec、fps、language、last_cue_sec。
+    返回 score/tier/action/reasons。action=auto 仅限源内字幕或 ID+季集+时长/版本多重吻合；
+    manual 表示展示候选等用户确认；reject 表示硬冲突（错季集、时长/帧率明显不合等）。
+    """
+    c, t = candidate or {}, target or {}
+    reasons: list[str] = []
+    hard: list[str] = []
+    if c.get("source_type") == "source_internal":
+        return {"score": 100, "tier": "source_internal", "action": "auto",
+                "reasons": ["源内字幕，与视频同包同时间轴"]}
+    for field, label in (("season", "季"), ("episode", "集")):
+        if c.get(field) is not None and t.get(field) is not None and int(c[field]) != int(t[field]):
+            hard.append(f"{label}号不一致")
+    runtime_c, runtime_t = c.get("runtime_sec"), t.get("runtime_sec")
+    runtime_diff = None
+    if isinstance(runtime_c, (int, float)) and isinstance(runtime_t, (int, float)) and runtime_t > 0:
+        runtime_diff = abs(float(runtime_c) - float(runtime_t))
+        if runtime_diff > 120 or runtime_diff / float(runtime_t) > 0.05:
+            hard.append(f"时长差 {runtime_diff:.0f} 秒，疑似不同剪辑版本")
+    fps_c, fps_t = c.get("fps"), t.get("fps")
+    if isinstance(fps_c, (int, float)) and isinstance(fps_t, (int, float)) and abs(float(fps_c) - float(fps_t)) > 0.05:
+        hard.append("帧率不一致，未做时间轴转换不能直接挂")
+    last_cue = c.get("last_cue_sec")
+    if isinstance(last_cue, (int, float)) and isinstance(runtime_t, (int, float)) and runtime_t > 0:
+        if float(last_cue) > float(runtime_t) + 10:
+            hard.append("字幕末句超出视频时长")
+        elif float(last_cue) < float(runtime_t) * 0.75:
+            hard.append("字幕末句过早，疑似缺段或错版本")
+    if hard:
+        return {"score": 0, "tier": "reject", "action": "reject", "reasons": hard}
+
+    score = 0
+    if c.get("tmdbid") and t.get("tmdbid") and str(c["tmdbid"]) == str(t["tmdbid"]):
+        score += 35; reasons.append("TMDB ID 一致")
+    if c.get("imdbid") and t.get("imdbid") and str(c["imdbid"]).lower() == str(t["imdbid"]).lower():
+        score += 35; reasons.append("IMDb ID 一致")
+    if t.get("season") is not None and c.get("season") == t.get("season"):
+        score += 10; reasons.append("季号一致")
+    if t.get("episode") is not None and c.get("episode") == t.get("episode"):
+        score += 15; reasons.append("集号一致")
+    name_c = re.sub(r"[^a-z0-9]+", "", str(c.get("release_name") or "").lower())
+    name_t = re.sub(r"[^a-z0-9]+", "", str(t.get("release_name") or "").lower())
+    if name_c and name_t and name_c == name_t:
+        score += 30; reasons.append("发布文件名一致")
+    else:
+        tokens_c = set(re.findall(r"[a-z0-9]{3,}", str(c.get("release_name") or "").lower()))
+        tokens_t = set(re.findall(r"[a-z0-9]{3,}", str(t.get("release_name") or "").lower()))
+        overlap = tokens_c & tokens_t
+        if overlap:
+            score += min(15, len(overlap) * 3); reasons.append(f"版本词重合 {len(overlap)} 个")
+    for field, label, points in (("source", "片源", 5), ("codec", "编码", 3), ("group", "发布组", 8)):
+        if c.get(field) and t.get(field) and str(c[field]).lower() == str(t[field]).lower():
+            score += points; reasons.append(f"{label}一致")
+    if runtime_diff is not None:
+        if runtime_diff <= 2:
+            score += 25; reasons.append("时长差 ≤2 秒")
+        elif runtime_diff <= 5:
+            score += 18; reasons.append("时长差 ≤5 秒")
+        elif runtime_diff <= 15:
+            score += 8; reasons.append("时长差 ≤15 秒")
+        else:
+            reasons.append(f"时长差 {runtime_diff:.0f} 秒，需人工确认版本")
+    else:
+        reasons.append("无时长校验，不能仅凭 ID 自动挂")
+    if str(c.get("language") or "").lower() in ("chs", "cht", "zh", "chi", "zho"):
+        score += 5; reasons.append("中文语言明确")
+    score = min(100, score)
+    has_id = any("ID 一致" in r for r in reasons)
+    episode_ok = t.get("episode") is None or c.get("episode") == t.get("episode")
+    if score >= 90 and has_id and episode_ok and runtime_diff is not None and runtime_diff <= 5:
+        tier, action = "high", "auto"
+    elif score >= 60:
+        tier, action = "medium", "manual"
+    else:
+        tier, action = "low", "reject"
+    return {"score": score, "tier": tier, "action": action, "reasons": reasons}
 
 
 # --------------------------------------------------------------------------- #

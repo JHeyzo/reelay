@@ -107,6 +107,7 @@ class Worker:
         self._next_dir_paths = 0.0
         self._next_recheck = 0.0
         self._next_watch_sync = 0.0
+        self._next_subtitle_sync = 0.0
         self._next_landing_verify = 0.0
         self._last_auto_backfill_day = ""
         # 监控循环最近一次推进完一轮的 monotonic 时刻；None 表示尚未开始。只在内存里，不放进心跳时间戳。
@@ -461,6 +462,7 @@ class Worker:
             log.warning("每日系统事件发送失败：%s", exc)
         await self._tick_downstream()
         await self._maybe_sync_watched()
+        await self._maybe_sync_subtitle_inventory()
         await self._maybe_verify_landing()
         await self._maybe_auto_backfill()
         self.start_periodic_extensions()
@@ -560,6 +562,34 @@ class Worker:
                 log.info("观看记录检测完成：已自动结束并标注已看完 %d 部（%s）", len(res["newly_watched"]), titles)
         except Exception as exc:  # noqa: BLE001 - 媒体服务器离线不影响主链路
             log.warning("同步 Jellyfin/Emby 观看记录失败（已忽略）：%s", exc)
+
+    async def _maybe_sync_subtitle_inventory(self) -> None:
+        """低速同步 Jellyfin/FastSTRM 已有字幕探测结果到本地缓存。
+
+        只读媒体服务器 API（分页 500、页间让步），不触发 ffprobe、不访问 115；
+        未探测项等 FastSTRM 后台预探测推进，下一轮自动补齐。
+        """
+        ms = self.pipeline.cfg.get("media_server") or {}
+        if not ms.get("enabled") or not ms.get("base_url"):
+            return
+        now = time.time()
+        if now < self._next_subtitle_sync:
+            return
+        interval = max(5, int(ms.get("poll_interval_min", 30))) * 60
+        self._next_subtitle_sync = now + interval
+        from . import media_server, secret_store
+
+        if not secret_store.get("media_server_api_key"):
+            return
+        try:
+            res = await asyncio.wait_for(
+                media_server.sync_subtitle_inventory_with_store(self.pipeline.cfg, self.store),
+                timeout=MONITOR_STEP_TIMEOUT_SEC,
+            )
+            log.info("Jellyfin 字幕状态同步完成：%d 项 %s", res.get("total", 0), res.get("counts"))
+        except Exception as exc:  # noqa: BLE001 - 媒体服务器离线不影响主链路
+            log.warning("同步 Jellyfin 字幕状态失败（已忽略）：%s", exc)
+
 
     def start_periodic_extensions(self) -> None:
         """触发声明了 ``periodic_tick`` 能力的已启用扩展。
