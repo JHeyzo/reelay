@@ -569,7 +569,8 @@ def source_quality(snapshots: list[dict], decisions: dict[str, dict]) -> list[di
         source = (snap.get("source") or "").lower()
         item = by_source.setdefault(source, {"source": snap.get("source"), "received": 0, "ads": 0, "filtered": 0,
                                              "duplicates": 0, "done": 0, "media": 0, "unavailable": 0,
-                                             "tmdb_checked": 0, "tmdb_matched": 0, "fallback": 0, "ranks": []})
+                                             "tmdb_checked": 0, "tmdb_matched": 0, "fallback": 0, "ranks": [],
+                                             "unmatched_reasons": {}})
         item["received"] += 1
         meta, parsed, state = snap.get("meta") or {}, snap.get("parsed") or {}, snap["state"]
         trail = " ".join(snap.get("trail") or [])
@@ -593,9 +594,20 @@ def source_quality(snapshots: list[dict], decisions: dict[str, dict]) -> list[di
             if (meta.get("share") or {}).get("status") == "unavailable":
                 item["unavailable"] += 1  # 转存前分享已过期或取消，多是确认得太晚
             tmdb_ns = meta.get("tmdb") or {}
-            if "matched" in tmdb_ns and not tmdb_ns.get("note") and not tmdb_ns.get("error"):
-                item["tmdb_checked"] += 1
-                item["tmdb_matched"] += bool(tmdb_ns["matched"])
+            if "matched" in tmdb_ns:
+                reason = str(tmdb_ns.get("reason") or "").strip()
+                if tmdb_ns.get("note") or tmdb_ns.get("error"):
+                    code = reason or "error_retryable"
+                    item["unmatched_reasons"][code] = item["unmatched_reasons"].get(code, 0) + 1
+                elif not tmdb_ns["matched"] and reason == "collection_pack":
+                    # 合集非单作不计入单作识别失败分母，但保留聚合计数供管理台展示
+                    item["unmatched_reasons"]["collection_pack"] = item["unmatched_reasons"].get("collection_pack", 0) + 1
+                else:
+                    item["tmdb_checked"] += 1
+                    item["tmdb_matched"] += bool(tmdb_ns["matched"])
+                    if not tmdb_ns["matched"]:
+                        code = reason or "tmdb_no_hit"
+                        item["unmatched_reasons"][code] = item["unmatched_reasons"].get(code, 0) + 1
             if state == "done":
                 item["ranks"].append(resolution_rank(parsed.get("resolution")))
         if state == "done":

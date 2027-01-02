@@ -249,8 +249,14 @@ def best_match(kind: str, title: str, year: int | None, *, language: str,
     靠这一步认对；别名相似度同样要过接受线，年份冲突同样拒绝。
     """
     title = strip_season_suffix(title)
-    if not _without_year_tokens(normalize(title)):
-        return None, []  # 纯年份不是片名，不搜也不匹配
+    norm_title = normalize(title)
+    if not norm_title:
+        return None, []
+    if not _without_year_tokens(norm_title):
+        # 纯年份与发行年一致（如从《黄蜂》(2021) 误提取 2021）或无年份剧集查询，不搜也不匹配；
+        # 真实数字片名（如《1917》2019 /《2012》2009）放行查询，由 title_similarity 强制精确一致。
+        if (year is not None and norm_title == str(year)) or (year is None and kind == "tv"):
+            return None, []
     if re.fullmatch(r"0\d+|\d+\s*[-~～]\s*\d+", title.strip()):
         return None, []  # 「01」「01-12」是集号/集数段，不是片名
     ranked = []

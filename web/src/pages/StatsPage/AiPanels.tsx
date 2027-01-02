@@ -140,6 +140,34 @@ export function SourceQualityPanel({ days }: { days: number }) {
             }}
             columns={QUALITY_COLUMNS}
           />
+          {(() => {
+            const totals: Record<string, number> = {};
+            for (const r of rows) {
+              for (const [k, v] of Object.entries(r.unmatched_reasons ?? {})) {
+                if (v > 0) totals[k] = (totals[k] ?? 0) + v;
+              }
+            }
+            const entries = Object.entries(totals).sort((a, b) => b[1] - a[1]);
+            if (!entries.length) return null;
+            const LABELS: Record<string, string> = {
+              meaningless_title: '标题无意义',
+              low_score: '候选全低分',
+              tmdb_no_hit: 'TMDB 无条目',
+              type_mismatch: '类型不符',
+              error_retryable: '异常待重试',
+              collection_pack: '合集非单作（不计入分母）',
+            };
+            return (
+              <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-xs">
+                <span className="text-muted-foreground">未识别原因分布：</span>
+                {entries.map(([code, count]) => (
+                  <ToneBadge key={code} tone={code === 'collection_pack' ? 'neutral' : code === 'error_retryable' ? 'warning' : 'danger'}>
+                    {LABELS[code] ?? code} {count}
+                  </ToneBadge>
+                ))}
+              </div>
+            );
+          })()}
           {shown ? (
             <div className="space-y-3 rounded-lg border border-primary/25 bg-primary/[0.04] p-3.5">
               {shown.items.map((item) => (

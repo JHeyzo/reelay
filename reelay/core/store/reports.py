@@ -102,6 +102,7 @@ class ReportRepository(TaskRepository):
             "json_extract(snapshot,'$.meta.tmdb.matched') AS tmdb_matched, "
             "json_extract(snapshot,'$.meta.tmdb.note') AS tmdb_note, "
             "json_extract(snapshot,'$.meta.tmdb.error') AS tmdb_error, "
+            "json_extract(snapshot,'$.meta.tmdb.reason') AS tmdb_reason, "
             "CASE WHEN state='skipped' AND json_extract(snapshot,'$.meta.task.skip_reason') IS NULL "
             "  AND json_type(snapshot,'$.trail')='array' "
             "  THEN EXISTS(SELECT 1 FROM json_each(snapshot,'$.trail') WHERE instr(CAST(value AS TEXT),'去重命中')>0) "
@@ -142,6 +143,8 @@ class ReportRepository(TaskRepository):
                 tmdb_ns["note"] = r["tmdb_note"]
             if r["tmdb_error"]:
                 tmdb_ns["error"] = r["tmdb_error"]
+            if r["tmdb_reason"]:
+                tmdb_ns["reason"] = r["tmdb_reason"]
             if tmdb_ns:
                 meta["tmdb"] = tmdb_ns
             trail: list[str] = []

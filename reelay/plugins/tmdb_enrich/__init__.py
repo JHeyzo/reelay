@@ -38,16 +38,57 @@ log = logging.getLogger("reelay.plugin.tmdb")
 # 8 = 合集标记标题（BOX1/DISC2/Vol.1）回退文件名方括号段提取真名，存量未匹配补跑。
 # 9 = 补跑范围纳入 skipped 未匹配存量且按当前配置执行（旧快照 AI 未配置曾致兜底认证失败），
 #     被误标 v8 的存量一并重跑。
-IDENTIFY_VERSION = 9
+# 10 = 多路并行候选统一打分 + 未识别原因码（合集非单作剔除分母）+ 末尾数字季后缀候选 + 纯数字片名精确保护。
+IDENTIFY_VERSION = 10
+
+IDENTIFY_REASONS = (
+    "meaningless_title",
+    "collection_pack",
+    "type_mismatch",
+    "low_score",
+    "tmdb_no_hit",
+    "error_retryable",
+)
 
 _MOVIE_HINT_RE = None  # 延迟编译，见 _movie_hint
+_COLLECTION_PACK_RE = re.compile(
+    r"(?:全系列|系列合集|电影合集|影片合集|多部合集|精选合集|作品合集|导演合集|大合集"
+    r"|\d+\s*部(?:合集|全集|打包)|合集\s*\d+\s*部|\bcollection\s+pack\b|\bmovie\s+pack\b)",
+    re.I,
+)
+_TRAILING_SEASON_NUM_RE = re.compile(r"^(.+?[\u4e00-\u9fff])\s*(?:([2-9])|([ⅡⅢⅣⅤⅥⅦⅧⅨ]))\s*$")
+
+
+def _is_collection_pack(ctx: PipelineContext, title: str) -> bool:
+    """判断是否为多部独立影片打包的合集（非单作），这类任务不应计入单作识别失败分母。"""
+    p = ctx.parsed
+    if p and (p.episodes or (p.season is not None and p.season > 0)):
+        return False
+    if (ctx.meta.get("collection_split") or {}).get("is_collection"):
+        return True
+    first_line = (ctx.raw.text or "").splitlines()[0] if (ctx.raw.text or "").strip() else ""
+    probe = f"{title} {first_line}"
+    return bool(_COLLECTION_PACK_RE.search(probe))
+
+
+def _trailing_season_variants(query: str) -> list[str]:
+    """为《魔法禁书目录3》《魔法禁书目录Ⅲ》等中文续作季号生成去后缀候选（不替换原候选，并行打分）。"""
+    out: list[str] = []
+    stripped = tmdb.strip_season_suffix(query)
+    if stripped and stripped != query:
+        out.append(stripped)
+    m = _TRAILING_SEASON_NUM_RE.match((query or "").strip())
+    if m:
+        base = m.group(1).strip()
+        if len(base) >= 2 and base != query:
+            out.append(base)
+    return out
 
 
 def _movie_hint(ctx: PipelineContext) -> bool:
     """明说剧场版/动画电影才允许动漫搜电影；普通番剧（含无集数合集）禁配 movie。"""
     global _MOVIE_HINT_RE
     if _MOVIE_HINT_RE is None:
-        import re
         _MOVIE_HINT_RE = re.compile(r"剧场版|劇場版|電影版|电影版|动画电影|動畫電影|the\s+movie|movie\s*版", re.I)
     p = ctx.parsed
     texts = [ctx.raw.text or "", (p.title if p else "") or ""]
@@ -300,6 +341,7 @@ class TmdbEnrich:
         alt_title = _extract_alt_title(ctx)
         if not self._key:
             ns["matched"] = False
+            ns["reason"] = "error_retryable"
             ns["note"] = "未配 TMDB key，沿用识别出的标题"
             await asyncio.to_thread(_apply_site_fallback, ctx, alt_title=alt_title)
             return True
@@ -309,6 +351,7 @@ class TmdbEnrich:
                                            mask="").strip()
         if not title:
             ns["matched"] = False
+            ns["reason"] = "meaningless_title"
             return True
 
         from ...core import runtime
@@ -336,19 +379,26 @@ class TmdbEnrich:
             or ""
         ).strip()
 
+        def _pick_best_hit(pool: list[tuple[str, dict, list]]) -> tuple[dict, list]:
+            """统一打分挑选最优命中：分数接近时优先更具体的长候选（防止短系列通称压过本作）。"""
+            best_score = max(h[1]["_score"] for h in pool)
+            top_pool = [h for h in pool if h[1]["_score"] >= max(0.8, best_score - 0.15)]
+            _, chosen_hit, chosen_cands = max(
+                top_pool,
+                key=lambda item: (len(tmdb.normalize(item[0])), item[1]["_score"]),
+            )
+            return chosen_hit, chosen_cands
+
         queries: list[str] = [title]
         query_year = p.year
+        had_non_empty_named_query = False
         try:
             # 1) 优先 IMDb ID 直查（最准，彻底绕开中文字幕组译名差异）
             if imdb_id:
                 hit = await asyncio.to_thread(tmdb.find_by_imdb, imdb_id, language=language, timeout=timeout)
 
-            # 2) 多候选名查询：字幕组三名（中/日/罗马音）+ 英文原名逐个查，取最高分；
-            #    精确命中（>=1.0）才提前停。类型范围严格按 search_kinds，不再扩散到
-            #    movie+tv 两边都搜（动漫/带季集配到同名电影就是这么来的）
+            # 2) 多路候选并集收集：标题字段 + 去季后缀 + 字幕组方括号段(中/英/日) + 英文原名 + 文件名 scene + 别名串拆分
             if not hit:
-                # 存量任务的 title/候选可能还是整串发布名（解析器修好前入库）：用当前
-                # 字幕组解析器从原文/标题重新切候选，脏串不占查询名额
                 fresh: list[str] = []
                 structured = (ctx.raw.extra or {}).get("structured_media") or {}
                 lines = (ctx.raw.text or "").splitlines()
@@ -367,57 +417,69 @@ class TmdbEnrich:
                             if not p.episodes and fansub["episodes"]:
                                 p.episodes = fansub["episodes"]
                         break
-                queries = [title, *fresh]
+                raw_queries: list[str] = [title, *_trailing_season_variants(title), *fresh]
                 for cand in (p.raw_fields or {}).get("title_candidates") or []:
                     if isinstance(cand, str) and cand.strip() \
                             and not parse_rules.looks_like_release_title(cand):
-                        queries.append(cand.strip())
+                        raw_queries.append(cand.strip())
                 if alt_title:
-                    queries.append(alt_title)
+                    raw_queries.append(alt_title)
                 # 文件名英文原名 + 别名串拆分：译名对不上时的身份信号，不能漏
-                queries += _extra_query_candidates(ctx)
-                queries = list(dict.fromkeys(q for q in queries if tmdb.normalize(q)))
-                named = [q for q in queries if not parse_rules.is_dirty_candidate(q)]
-                queries = (named or queries)[:8]  # 集号候选（01 / 01-12）不拿去搜
+                raw_queries += _extra_query_candidates(ctx)
+                expanded: list[str] = []
+                for q in raw_queries:
+                    if not tmdb.normalize(q):
+                        continue
+                    expanded.append(q)
+                    for variant in _trailing_season_variants(q):
+                        if tmdb.normalize(variant):
+                            expanded.append(variant)
+                queries = list(dict.fromkeys(expanded))
+                # 纯数字真片名（如《86》《1917》）若本身就是主标题，不按集号脏候选过滤掉
+                pure_numeric_main = title.strip().isdigit() and not parse_rules.is_meaningless_title(title)
+                named = [
+                    q for q in queries
+                    if (not parse_rules.is_dirty_candidate(q) or (pure_numeric_main and q.strip() == title.strip()))
+                    and not parse_rules.is_meaningless_title(q)
+                ]
+                had_non_empty_named_query = bool(named)
+                queries = (named or ([title] if pure_numeric_main else []))[:8]
                 if fresh:
                     p.raw_fields["title_candidates"] = fresh[:6]
                 elif named and isinstance((p.raw_fields or {}).get("title_candidates"), list):
-                    # 存量候选里的集号顺手清掉，免得下次升级又被判 suspect 重跑
                     p.raw_fields["title_candidates"] = [
                         c for c in p.raw_fields["title_candidates"]
                         if isinstance(c, str) and not parse_rules.is_dirty_candidate(c)]
                 query_kinds = kinds
                 # 第二季起的年份是本季年份、长篇集数年份是播出年份，都不是 TMDB 首播年，带年份会误杀
                 query_year = None if (p.season or 0) >= 2 or (p.episodes and max(p.episodes) > 100) else p.year
-                # 多译名时最具体的候选优先：系列通称（如「数码宝贝」）精确命中第一作
-                # 不能压过更长候选命中的本作（「数码宝贝驯兽师」→ 驯兽师之王）。
-                # 故多候选不早停，收集全部命中后按候选长度（具体度）选，同长比分数。
-                hits: list[tuple[str, dict, list]] = []
-                queries.sort(key=lambda q: -len(tmdb.normalize(q)))  # 最具体候选先查
-                for index, query in enumerate(queries):
-                    for kind in query_kinds:
-                        found, found_candidates = await asyncio.to_thread(
-                            tmdb.best_match, kind, query, query_year, language=language, timeout=timeout)
+
+                # 多路并行查询 TMDB（限流 4 并发），所有候选统一进池打分，不串行单点早停误信短通称
+                if queries:
+                    queries.sort(key=lambda q: -len(tmdb.normalize(q)))
+                    sem = asyncio.Semaphore(4)
+
+                    async def _query_one(q: str, k: str) -> tuple[str, dict | None, list]:
+                        async with sem:
+                            found, found_cands = await asyncio.to_thread(
+                                tmdb.best_match, k, q, query_year, language=language, timeout=timeout)
+                            return q, found, found_cands
+
+                    pairs = [(q, k) for q in queries for k in query_kinds]
+                    batch_results = await asyncio.gather(*(_query_one(q, k) for q, k in pairs))
+                    hits: list[tuple[str, dict, list]] = []
+                    for q, found, found_cands in batch_results:
                         if found:
-                            hits.append((query, found, found_candidates))
-                        elif not candidates:
-                            candidates = found_candidates
-                    # 最具体候选已可信命中：短通称再精确也不查了，免得误配系列第一作
-                    if index == 0 and hits and hits[0][1]["_score"] >= 0.85 and not unknown:
-                        break
-                    if len(queries) == 1 and hits and hits[0][1]["_score"] >= 1.0 and not unknown:
-                        break
-                if hits:
-                    def _specificity(item: tuple[str, dict, list]) -> tuple[int, float]:
-                        return (len(tmdb.normalize(item[0])), item[1]["_score"])
-                    # 只在分数可接受的命中里比具体度；最长候选命中分数明显更低时仍取高分
-                    best_score = max(h[1]["_score"] for h in hits)
-                    pool = [h for h in hits if h[1]["_score"] >= max(0.8, best_score - 0.15)]
-                    _, hit, candidates = max(pool, key=_specificity)
+                            hits.append((q, found, found_cands))
+                        elif not candidates and found_cands:
+                            candidates = found_cands
+                    if hits:
+                        hit, candidates = _pick_best_hit(hits)
         except Exception as exc:
             # 识别异常 ≠ 真未匹配：不标记识别版本完成，启动补跑会自动重试
             log.warning("TMDB 识别异常（非未匹配）：%s", exc)
             ns["matched"] = False
+            ns["reason"] = "error_retryable"
             ns["error"] = type(exc).__name__
             ns.pop("identify_version", None)
             runtime.observe("tmdb", "failed", type(exc).__name__)
@@ -432,7 +494,7 @@ class TmdbEnrich:
 
         # 动漫无季集且剧集搜不到：可能是动画电影（如《长安三万里》被判 anime），
         # 电影侧只接受高分命中，防系列通称误配剧场版
-        if not hit and p.media_type == "anime" and not has_positive_ep and kinds == ["tv"]:
+        if not hit and p.media_type == "anime" and not has_positive_ep and kinds == ["tv"] and queries:
             try:
                 for query in queries:
                     found, found_candidates = await asyncio.to_thread(
@@ -445,7 +507,7 @@ class TmdbEnrich:
             except Exception as exc:  # noqa: BLE001
                 log.debug("动漫电影兜底跳过：%s", exc)
 
-        # 规则/候选名 TMDB 未命中：AI 解析脏标题兜底（字幕组/大包命名），结果仍经 TMDB 校验
+        # 规则/候选名 TMDB 未命中：AI 解析脏标题兜底（字幕组/大包命名），AI 只出候选名，仍经 TMDB 校验打分
         if not hit:
             try:
                 from ...core import runtime as _rt
@@ -471,23 +533,34 @@ class TmdbEnrich:
                     context=f"单任务识别未命中，类型={p.media_type or 'unknown'}")
                 hint = hints.get(raw_for_ai) or {}
                 if hint.get("title") and float(hint.get("confidence") or 0) >= ai_identify.MIN_CONFIDENCE:
-                    ai_queries = [str(hint["title"])]
+                    ai_raw = [str(hint["title"]), *_trailing_season_variants(str(hint["title"]))]
                     if hint.get("original_title"):
-                        ai_queries.append(str(hint["original_title"]))
+                        ai_raw.append(str(hint["original_title"]))
+                    ai_queries = list(dict.fromkeys(
+                        q for q in ai_raw
+                        if q.strip() and not parse_rules.is_meaningless_title(q)
+                        and (not parse_rules.is_dirty_candidate(q) or q.strip().isdigit())
+                    ))
                     ai_year = hint.get("year") if type(hint.get("year")) is int else query_year
                     ai_kinds = search_kinds(
                         hint.get("media_type") if hint.get("media_type") in ("movie", "tv", "anime") else p.media_type,
                         has_positive_ep or bool(hint.get("episodes")) or type(hint.get("season")) is int,
                         _movie_hint(ctx))
-                    for query in dict.fromkeys(
-                            q for q in ai_queries if not parse_rules.is_dirty_candidate(q)):
-                        for kind in ai_kinds:
-                            found, found_candidates = await asyncio.to_thread(
-                                tmdb.best_match, kind, query, ai_year, language=language, timeout=timeout)
-                            if found and (hit is None or found["_score"] > hit["_score"]):
-                                hit, candidates = found, found_candidates
-                            elif not candidates:
-                                candidates = found_candidates
+                    if ai_queries:
+                        ai_batch = await asyncio.gather(*(
+                            asyncio.to_thread(tmdb.best_match, k, q, ai_year, language=language, timeout=timeout)
+                            for q in ai_queries for k in ai_kinds
+                        ))
+                        ai_hits: list[tuple[str, dict, list]] = []
+                        for (q, _k), (found, found_cands) in zip(
+                            [(q, k) for q in ai_queries for k in ai_kinds], ai_batch, strict=True
+                        ):
+                            if found:
+                                ai_hits.append((q, found, found_cands))
+                            elif not candidates and found_cands:
+                                candidates = found_cands
+                        if ai_hits:
+                            hit, candidates = _pick_best_hit(ai_hits)
                     if hit:
                         ns["ai_assisted"] = True
                         ctx.log(f"AI 兜底解析「{hint['title']}」后 TMDB 命中")
@@ -504,10 +577,32 @@ class TmdbEnrich:
         ns["candidates"] = candidates
         if not hit:
             ns["matched"] = False
+            # 判定结构化未识别原因码，便于管理台聚合与剔除合集分母
+            if _is_collection_pack(ctx, title):
+                reason = "collection_pack"
+            elif not had_non_empty_named_query and parse_rules.is_meaningless_title(title):
+                reason = "meaningless_title"
+            elif candidates:
+                reason = "low_score"
+            else:
+                reason = "tmdb_no_hit"
+                if len(kinds) == 1 and queries and (
+                    not has_positive_ep or _movie_hint(ctx) or p.episodes == [1]
+                ):
+                    other_kind = "movie" if kinds[0] == "tv" else "tv"
+                    try:
+                        other_hit, _ = await asyncio.to_thread(
+                            tmdb.best_match, other_kind, queries[0], query_year,
+                            language=language, timeout=timeout)
+                        if other_hit:
+                            reason = "type_mismatch"
+                    except Exception:  # noqa: BLE001
+                        pass
+            ns["reason"] = reason
             if suspect:
                 p.title = title  # 旧规范名是误配产物，重识别仍未命中时还原来源标题
                 p.raw_fields.pop("tmdbid", None)
-            ctx.log(f"TMDB 无可信匹配「{title}」，保留原标题")
+            ctx.log(f"TMDB 无可信匹配「{title}」（原因：{reason}），保留原标题")
             await asyncio.to_thread(_apply_site_fallback, ctx, alt_title=alt_title)
             return True
 

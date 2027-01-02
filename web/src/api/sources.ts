@@ -102,6 +102,8 @@ export interface ISourceQuality {
   /** 入库资源的典型清晰度。 */
   resolution: string | null;
   flags: string[];
+  /** 按未识别原因码聚合的计数（collection_pack 不计入 TMDB 匹配率分母）。 */
+  unmatched_reasons?: Record<string, number>;
 }
 
 export interface IQualityAdvice {
