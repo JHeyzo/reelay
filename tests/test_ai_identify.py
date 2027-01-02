@@ -46,7 +46,7 @@ class IdentifyTitlesTests(unittest.TestCase):
         async def fake_complete(client, *, model, purpose, messages, schema, name, validate,
                                 rule=None, task_id=None, timeout=60, invalid_retries=1, **extra):
             calls.append(messages[-1]["content"])
-            lines = [l for l in messages[-1]["content"].splitlines() if l[:2].rstrip(".").isdigit()]
+            lines = [line for line in messages[-1]["content"].splitlines() if line[:2].rstrip(".").isdigit()]
             items = [{"i": i, "t": f"片{i}", "o": "", "y": 1979, "m": "movie", "s": None, "e": [], "c": 0.9}
                      for i in range(len(lines))]
             return validate({"items": items}), 1
@@ -57,7 +57,8 @@ class IdentifyTitlesTests(unittest.TestCase):
                 mock.patch.object(ai, "complete_json", side_effect=fake_complete):
             out = asyncio.run(ai_identify.identify_titles(raws, state=state))
             self.assertEqual(len(out), 90)
-            self.assertEqual(len(calls), 5)  # 90 条合并为 5 批（20/批）
+            expected_batches = (90 + ai_identify.CHUNK_SIZE - 1) // ai_identify.CHUNK_SIZE
+            self.assertEqual(len(calls), expected_batches)  # 90 条按 CHUNK_SIZE 分批合并
             calls.clear()
             out2 = asyncio.run(ai_identify.identify_titles(raws, state=state))
             self.assertEqual(len(out2), 90)

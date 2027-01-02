@@ -140,7 +140,7 @@ _ALIAS_PLUGIN = "tmdb_alias"
 def _alias_keys(ctx: PipelineContext, source_title: str) -> list[str]:
     keys = []
     extra = ctx.raw.extra or {}
-    for key in ("yysub_rid", "web_source_work_id", "resource_id", "rid"):
+    for key in ("source_work_id", "web_source_work_id", "resource_id", "rid"):
         if extra.get(key):
             keys.append(f"work:{ctx.raw.source}:{extra[key]}")
     norm = tmdb.normalize(source_title)

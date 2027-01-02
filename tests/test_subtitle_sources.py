@@ -76,14 +76,16 @@ def test_subtitle_fetch_manual_and_mount(tmp_path=None):
              "download_url": "/x.zip"}]
     with tempfile.TemporaryDirectory() as td:
         strm = Path(td) / "TV/此乃佛州/Season 01/此乃佛州 - S01E01.strm"
-        strm.parent.mkdir(parents=True); strm.write_text("http://x")
+        strm.parent.mkdir(parents=True)
+        strm.write_text("http://x")
         with patch.object(subtitle_fetch, "candidates", return_value=cand), \
              patch.object(subtitle_fetch, "download_files", return_value=[("x.srt", srt)]):
             r = subtitle_fetch.fetch_for_task(c, strm_dir=td, runtime_sec=1445)
         assert r["status"] == "mounted", r
         assert Path(r["mounted"][0]).name.endswith(".zh.default.srt")
         # 无时长校验不自动挂
-        c2 = ctx(); c2.meta = dict(c.meta)
+        c2 = ctx()
+        c2.meta = dict(c.meta)
         with patch.object(subtitle_fetch, "candidates", return_value=cand), \
              patch.object(subtitle_fetch, "download_files", return_value=[("x.srt", srt)]):
             r2 = subtitle_fetch.fetch_for_task(c2, strm_dir=td)

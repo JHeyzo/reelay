@@ -343,41 +343,53 @@ def subtitle_match_assessment(candidate: dict | None, target: dict | None) -> di
 
     score = 0
     if c.get("tmdbid") and t.get("tmdbid") and str(c["tmdbid"]) == str(t["tmdbid"]):
-        score += 35; reasons.append("TMDB ID 一致")
+        score += 35
+        reasons.append("TMDB ID 一致")
     if c.get("imdbid") and t.get("imdbid") and str(c["imdbid"]).lower() == str(t["imdbid"]).lower():
-        score += 35; reasons.append("IMDb ID 一致")
+        score += 35
+        reasons.append("IMDb ID 一致")
     if c.get("rid_match"):
-        score += 35; reasons.append("源站作品 ID 一致")
+        score += 35
+        reasons.append("源站作品 ID 一致")
     if t.get("season") is not None and c.get("season") == t.get("season"):
-        score += 10; reasons.append("季号一致")
+        score += 10
+        reasons.append("季号一致")
     if t.get("episode") is not None and c.get("episode") == t.get("episode"):
-        score += 15; reasons.append("集号一致")
+        score += 15
+        reasons.append("集号一致")
     name_c = re.sub(r"[^a-z0-9]+", "", str(c.get("release_name") or "").lower())
     name_t = re.sub(r"[^a-z0-9]+", "", str(t.get("release_name") or "").lower())
     if name_c and name_t and name_c == name_t:
-        score += 30; reasons.append("发布文件名一致")
+        score += 30
+        reasons.append("发布文件名一致")
     else:
         tokens_c = set(re.findall(r"[a-z0-9]{3,}", str(c.get("release_name") or "").lower()))
         tokens_t = set(re.findall(r"[a-z0-9]{3,}", str(t.get("release_name") or "").lower()))
         overlap = tokens_c & tokens_t
         if overlap:
-            score += min(15, len(overlap) * 3); reasons.append(f"版本词重合 {len(overlap)} 个")
+            score += min(15, len(overlap) * 3)
+            reasons.append(f"版本词重合 {len(overlap)} 个")
     for field, label, points in (("source", "片源", 5), ("codec", "编码", 3), ("group", "发布组", 8)):
         if c.get(field) and t.get(field) and str(c[field]).lower() == str(t[field]).lower():
-            score += points; reasons.append(f"{label}一致")
+            score += points
+            reasons.append(f"{label}一致")
     if runtime_diff is not None:
         if runtime_diff <= 2:
-            score += 25; reasons.append("时长差 ≤2 秒")
+            score += 25
+            reasons.append("时长差 ≤2 秒")
         elif runtime_diff <= 5:
-            score += 18; reasons.append("时长差 ≤5 秒")
+            score += 18
+            reasons.append("时长差 ≤5 秒")
         elif runtime_diff <= 15:
-            score += 8; reasons.append("时长差 ≤15 秒")
+            score += 8
+            reasons.append("时长差 ≤15 秒")
         else:
             reasons.append(f"时长差 {runtime_diff:.0f} 秒，需人工确认版本")
     else:
         reasons.append("无时长校验，不能仅凭 ID 自动挂")
     if str(c.get("language") or "").lower() in ("chs", "cht", "zh", "chi", "zho"):
-        score += 5; reasons.append("中文语言明确")
+        score += 5
+        reasons.append("中文语言明确")
     score = min(100, score)
     has_id = any("ID 一致" in r for r in reasons)
     episode_ok = t.get("episode") is None or c.get("episode") == t.get("episode")

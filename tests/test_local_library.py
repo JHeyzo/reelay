@@ -2854,7 +2854,6 @@ class TestFourthReviewRegressions(ServiceCase):
 
     async def test_f13_share_single_file_multi_episode_returns_issue_and_never_skips(self):
         """F13: 分享唯一文件 Show.S01E01-E02.mkv，本地仅 E01 → describe_share 返回 issue，决策不 SKIP，选集抛 NeedsManual。"""
-        from reelay.core.contracts import NeedsManual
         from reelay.providers.storage.selection import _select_video_items, describe_share
 
         root = self.root / "F13"

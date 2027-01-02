@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import re
-import urllib.parse
 from typing import Any
 
 _VIDEO_EXT = re.compile(r"\.(mkv|mp4|avi|ts|m2ts|mov|wmv|flv|webm|iso)$", re.I)

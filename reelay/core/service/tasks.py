@@ -976,7 +976,7 @@ class TaskOpsMixin(ServiceBase):
         def _has_override(v: dict[str, Any]) -> bool:
             ov = override_map.get(str(v.get("name") or ""))
             return isinstance(ov, dict) and bool(str(ov.get("title") or "").strip() or ov.get("tmdbid"))
-        dirty_idx = [i for i, (v, p) in enumerate(zip(videos, scanned))
+        dirty_idx = [i for i, (v, p) in enumerate(zip(videos, scanned, strict=True))
                      if p.get("dirty") and not p.get("is_extra") and not _has_override(v)]
         ai_hints: dict[str, dict[str, Any]] = {}
         if dirty_idx:
@@ -988,7 +988,7 @@ class TaskOpsMixin(ServiceBase):
                     context=f"合集拆分：{ctx.parsed.title if ctx.parsed else ''}")
         results = list(await asyncio.gather(*(
             _identify_one(v, ai_hints.get(str(v.get("name") or ""))) for v in videos)))
-        retry_idx = [i for i, (v, r) in enumerate(zip(videos, results))
+        retry_idx = [i for i, (v, r) in enumerate(zip(videos, results, strict=True))
                      if not r.get("matched") and not r.get("is_extra")
                      and not _has_override(v) and str(v.get("name") or "") not in ai_hints]
         if retry_idx:
@@ -1002,7 +1002,7 @@ class TaskOpsMixin(ServiceBase):
                 redone = await asyncio.gather(*(
                     _identify_one(videos[i], more.get(str(videos[i].get("name") or "")))
                     for i in retry_idx))
-                for i, item in zip(retry_idx, redone):
+                for i, item in zip(retry_idx, redone, strict=True):
                     if item.get("matched") or item.get("ai_assisted"):
                         results[i] = item
         return results

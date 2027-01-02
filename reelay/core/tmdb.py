@@ -106,9 +106,10 @@ def _without_year_tokens(normalized: str) -> str:
 
 
 def title_similarity(query: str, candidate: dict) -> float:
-    wanted = _without_year_tokens(normalize(strip_season_suffix(query)))
-    if not wanted:
-        return 0.0  # 纯年份查询（如误提取的 alt_title「2021」）直接拒绝匹配
+    raw_wanted = normalize(strip_season_suffix(query))
+    if not raw_wanted:
+        return 0.0
+    wanted = _without_year_tokens(raw_wanted)
     best = 0.0
     names: list[str] = []
     for name in (candidate.get("title"), candidate.get("name"),
@@ -120,8 +121,17 @@ def title_similarity(query: str, candidate: dict) -> float:
         # 整串比对相似度被稀释到 0.5 以下，拆段逐个比
         names += [seg.strip() for seg in re.split(r"[/|、]", str(name)) if seg.strip()]
     for name in names:
-        other = _without_year_tokens(normalize(strip_season_suffix(name)))
-        if not wanted or not other:
+        raw_other = normalize(strip_season_suffix(name))
+        if not raw_other:
+            continue
+        # 精确一致直接 1.0：保证纯数字真片名（《1917》《86》）不被年份剔除误杀
+        if raw_wanted == raw_other:
+            return 1.0
+        # 纯数字或纯年份查询（如误提取的「2021」或「86」）只认精确一致，绝不靠子串给《学校2021》刷分
+        if raw_wanted.isdigit() or not wanted:
+            continue
+        other = _without_year_tokens(raw_other)
+        if not other:
             continue
         if wanted == other:
             return 1.0
