@@ -337,8 +337,11 @@ _SPEC_RE = re.compile(
     r"hevc|avc|av1|x26[45]|h\.?26[45]|10[ ._-]?bit|8[ ._-]?bit|aac(?:\d(?:\.\d)?)?|flac|opus|mp4|mkv|dcprip|"
     r"baha|cr|nf|cht|chs|gb|jp|big5|简[繁体日双语]*|繁[体體日双语]*|簡[體繁]*|内[嵌封]|双语|字幕|官字|多国.*|招募.*|"
     r"end|fin|complete|v\d+|(?:19|20)\d{2}(?:年\d{1,2}月番)?|\d{1,2}月番|国漫|日漫|合集|搬运|"
+    r"(?:box|disc|disk|vol(?:ume)?|cd|part)[ ._-]?\d{1,3}|"
+    r"\d{1,4}(?:v\d+)?(?:[-~～]\d{1,4})?(?:tv|sp|ova|oad|end|fin)|"
     r"[\d.]+ ?[kmgt]i?b|ddp\d(?:\.\d)?|atmos|hdr10\+?|dv|dolby.*)$")
-_FANSUB_EP_BRACKET_RE = re.compile(r"\[(\d{1,4})(?:v\d+)?(?:\s*[-~～]\s*(\d{1,4}))?\]")
+_FANSUB_EP_BRACKET_RE = re.compile(
+    r"\[(\d{1,4})(?:v\d+)?(?:\s*[-~～]\s*(\d{1,4}))?(?:TV|SP|OVA|OAD|END|FIN)?\]", re.I)
 _FANSUB_EP_DASH_RE = re.compile(r"(?:^|[\s|])[-–—]\s*(\d{1,4})(?:v\d+)?(?:\s*[-~～]\s*(\d{1,4}))?(?=\s*(?:\[|\(|【|$))")
 _SEASON_TAIL_RE = re.compile(
     rf"[\s\-_:：·]*(?:第\s*{CN_NUMBER}\s*(?:季|期|部分)|season[ ._-]*\d{{1,2}}|s\d{{1,2}}|part[ ._-]*\d{{1,2}})\s*$",
@@ -371,10 +374,32 @@ def is_episode_segment(value: str) -> tuple[int, int] | None:
     return start, end
 
 
+# 合集/分卷标记：结构化源站有时把 BOX1/DISC2/Vol.1 这类分卷号填进标题字段，
+# 它不是片名，真名在文件名方括号段里。纯编号、集数段带后缀（01-12TV）同理。
+_COLLECTION_MARKER_RE = re.compile(
+    r"(?i)^(?:box|disc|disk|vol(?:ume)?|cd|part|season|sp|ova|oad|menu|bonus|extra|"
+    r"特典|合集|全集|第?\s*\d+\s*[卷碟盘])[\s._-]*\d{0,3}$")
+_EP_SUFFIX_RE = re.compile(r"(?i)^\d{1,4}(?:v\d+)?(?:\s*[-~～]\s*\d{1,4})?(?:tv|sp|ova|oad|end|fin)$")
+
+
+def is_meaningless_title(value: str) -> bool:
+    """标题是合集标记/纯编号/规格词/集数段：不可靠，不能当片名搜 TMDB，
+    应回退到文件名提取真名。真片名（如《86》无前导零纯数字）不在此列。"""
+    text = (value or "").strip().strip("《》【】[]()（） ")
+    if not text:
+        return True
+    if _COLLECTION_MARKER_RE.match(text) or _EP_SUFFIX_RE.match(text):
+        return True
+    if re.fullmatch(r"[1-9]\d{1,3}", text):
+        return False  # 《86》《1917》这类无前导零纯数字可能是真片名（年份规格词不算）
+    if is_episode_segment(text) is not None or _is_spec_token(text):
+        return True
+    return not any(ch.isalpha() for ch in text)
+
+
 def is_dirty_candidate(value: str) -> bool:
-    """候选名是集号/集数段/纯标点：拿它搜 TMDB 只会误配，不能当片名。"""
-    text = (value or "").strip()
-    return not text or is_episode_segment(text) is not None or not any(ch.isalpha() for ch in text)
+    """候选名是集号/集数段/合集标记/纯标点：拿它搜 TMDB 只会误配，不能当片名。"""
+    return is_meaningless_title(value)
 
 
 def looks_like_release_title(value: str) -> bool:
@@ -469,9 +494,9 @@ def _clean_candidate(value: str) -> str:
 def _candidate_variants(value: str) -> list[str]:
     """一个名字段展开成候选：原名、剥篇章后缀版、中英并列拆分版。"""
     cleaned = _clean_candidate(value)
-    if not cleaned or _is_spec_token(cleaned) or re.fullmatch(r"(?:19|20)\d{2}", cleaned) \
-            or is_episode_segment(cleaned) is not None:
-        return []  # 「01」「01-12」是集号/集数段，不是片名候选
+    if not cleaned or is_meaningless_title(cleaned) \
+            or re.fullmatch(r"(?:19|20)\d{2}", cleaned):
+        return []  # 「01」「01-12」「BOX1」是集号/合集标记，不是片名候选
     out = [cleaned]
     no_paren = re.sub(r"\s*[（(][^()（）]*[)）]?\s*$", "", cleaned).strip()
     if no_paren and no_paren != cleaned:
@@ -547,12 +572,12 @@ def fansub_fields(line: str, source: str | None = None) -> dict | None:
         # 全括号格式：非规格、非字幕组名的括号内容依次是候选名
         names = []
         for content in brackets:
-            if (not content or _is_spec_token(content) or _GROUP_HINT_RE.search(content)
+            if (not content or is_meaningless_title(content) or _GROUP_HINT_RE.search(content)
                     or re.fullmatch(r"\d{1,4}(?:v\d+)?(?:\s*[-~～]\s*\d{1,4})?", content)):
                 continue
             names.append(content)
-        # 【字幕组】[中文名 / English][03]：带斜杠的标题段之前的括号是组名/分类，不是片名
-        slash_at = next((i for i, name in enumerate(names) if " / " in name), None)
+        # 【字幕组】[中文名/English][03]：带斜杠的标题段之前的括号是组名/分类，不是片名
+        slash_at = next((i for i, name in enumerate(names) if re.search(r"\S\s*/\s*\S", name)), None)
         if slash_at:
             names = names[slash_at:]
         title_part = " / ".join(names)
@@ -571,10 +596,15 @@ def fansub_fields(line: str, source: str | None = None) -> dict | None:
             if next_bracket:
                 next_content = (next_bracket.group(1) if next_bracket.group(1) is not None
                                 else next_bracket.group(2) or "").strip()
-            after_only_tags = bool(next_content and (_is_spec_token(next_content)
+            after_only_tags = bool(next_content and (is_meaningless_title(next_content)
                                    or re.fullmatch(r"\d{1,4}(?:v\d+)?(?:\s*[-~～]\s*\d{1,4})?", next_content)))
-            is_title_bracket = bool(after[:1] in "[【" and (" / " in content or after_only_tags)
-                                    and not _GROUP_HINT_RE.search(content) and not _is_spec_token(content)
+            # 标题括号：斜杠多译名（空格可有可无）、或含 CJK 且后面是集数/规格/合集标记括号。
+            # 合集标记（BOX1）本身永远不是标题括号，哪怕后面全是规格括号。
+            is_title_bracket = bool(after[:1] in "[【"
+                                    and (re.search(r"\S\s*/\s*\S", content) or after_only_tags
+                                         or re.search(r"[^\x00-\x7f]", content))
+                                    and not _GROUP_HINT_RE.search(content)
+                                    and not is_meaningless_title(content)
                                     and not re.fullmatch(r"\d{1,4}(?:v\d+)?", content))
             if is_title_bracket:
                 title_part = content
@@ -650,7 +680,7 @@ def fansub_fields(line: str, source: str | None = None) -> dict | None:
                 tail = longest[prefix + 1:]  # 跳过系列名变体字（宝贝/暴龙/兽 的首字）
                 if len(tail) >= 2:
                     candidates.append(short + tail)
-    candidates = list(dict.fromkeys(candidates))
+    candidates = [c for c in dict.fromkeys(candidates) if not is_meaningless_title(c)]
     # 纯数字候选（01 / 86 这类）在有真名候选时一律让位；只剩它时保留（可能是真片名）
     named = [c for c in candidates if any(ch.isalpha() for ch in c)]
     if named:

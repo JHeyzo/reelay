@@ -33,8 +33,10 @@ log = logging.getLogger("reelay.plugin.tmdb")
 # 3 = 别名精确命中压过年份冲突（存量年份常错）+ 清理存量集号候选；
 # 4 = 存量整串发布名重切字幕组候选 + 多译名最具体候选优先（系列通称精确命中不压本作）；
 # 5 = 年份放宽须真实片名重叠（防脏标题靠年份误认），低分已匹配存量自动重识别；
-# 6 = 文件名英文原名候选 + 别名串拆分 + 本地别名学习 + 动漫电影兜底，未匹配存量补跑。
-IDENTIFY_VERSION = 7
+# 6 = 文件名英文原名候选 + 别名串拆分 + 本地别名学习 + 动漫电影兜底，未匹配存量补跑；
+# 7 = 字幕组无括号/全括号标题修复后存量补跑；
+# 8 = 合集标记标题（BOX1/DISC2/Vol.1）回退文件名方括号段提取真名，存量未匹配补跑。
+IDENTIFY_VERSION = 8
 
 _MOVIE_HINT_RE = None  # 延迟编译，见 _movie_hint
 
@@ -109,6 +111,15 @@ def _extra_query_candidates(ctx: PipelineContext) -> list[str]:
             if re.search(r"(?i)s\d{1,2}e\d{1,4}|\d{3,4}p", line) and "." in line:
                 names.append(re.sub(r"\s*\([\d.]+\s*[KMGT]B\)\s*$", "", line))
         out += parse_rules.scene_title_candidates(names)
+        # 文件名/发布行方括号段里的中英日真名：结构化标题是 BOX1 类合集标记或
+        # 译名对不上时，这是唯一身份信号（此前只取 scene 英文名，中文名没进查询）
+        for line in [*(ctx.raw.text or "").splitlines(), *names]:
+            line = line.strip().lstrip("- ").strip()
+            if "[" not in line and "【" not in line:
+                continue
+            fansub = parse_rules.fansub_fields(line, source=ctx.raw.source)
+            if fansub:
+                out += fansub["title_candidates"]
         rf = p.raw_fields or {}
         for key in ("source_original_title", "original_title", "aliases"):
             out += parse_rules.alias_candidates(str(rf.get(key) or ""))
@@ -270,6 +281,7 @@ class TmdbEnrich:
                     or (ns.get("kind") == "movie" and (p.media_type == "anime" or episodic))
                     or any(parse_rules.is_dirty_candidate(c) for c in candidates)
                     or parse_rules.looks_like_release_title(p.title)
+                    or parse_rules.is_meaningless_title(p.title)
                     or any(parse_rules.looks_like_release_title(c) for c in candidates))
 
     async def run(self, ctx: PipelineContext) -> bool:
@@ -335,13 +347,21 @@ class TmdbEnrich:
                 # 字幕组解析器从原文/标题重新切候选，脏串不占查询名额
                 fresh: list[str] = []
                 structured = (ctx.raw.extra or {}).get("structured_media") or {}
-                for text in ((ctx.raw.text or "").splitlines()[0] if (ctx.raw.text or "").strip() else "",
-                             title, str(structured.get("title") or "") if isinstance(structured, dict) else ""):
+                lines = (ctx.raw.text or "").splitlines()
+                probe = [lines[0] if lines else "", title,
+                         str(structured.get("title") or "") if isinstance(structured, dict) else ""]
+                if parse_rules.is_meaningless_title(title):
+                    # 合集标记标题：真名在后面某行发布名里，逐行扫方括号段
+                    probe += [ln for ln in lines[1:] if "[" in ln or "【" in ln]
+                for text in probe:
                     fansub = parse_rules.fansub_fields(text, source=ctx.raw.source) if text else None
                     if fansub:
                         fresh = fansub["title_candidates"]
-                        if parse_rules.looks_like_release_title(title):
+                        if parse_rules.looks_like_release_title(title) \
+                                or parse_rules.is_meaningless_title(title):
                             title = fansub["title"]
+                            if not p.episodes and fansub["episodes"]:
+                                p.episodes = fansub["episodes"]
                         break
                 queries = [title, *fresh]
                 for cand in (p.raw_fields or {}).get("title_candidates") or []:
@@ -430,6 +450,13 @@ class TmdbEnrich:
                 first_line = (ctx.raw.text or "").splitlines()[0].strip() if (ctx.raw.text or "").strip() else ""
                 if first_line and len(first_line) > len(title):
                     raw_for_ai = first_line[:300]
+                if parse_rules.is_meaningless_title(title):
+                    # 标题是合集标记：把带方括号的发布行整行给 AI，别只给 BOX1
+                    bracket_line = next(
+                        (ln.strip() for ln in (ctx.raw.text or "").splitlines()
+                         if ("[" in ln or "【" in ln) and len(ln.strip()) > len(title)), "")
+                    if bracket_line:
+                        raw_for_ai = bracket_line[:300]
                 # 文件名带英文原名时一并给 AI：只给中文译名它也猜不出 TMDB 名
                 file_names = [str(m.get("name") or "") for m in (p.magnet or [])
                               if isinstance(m, dict) and m.get("name")]

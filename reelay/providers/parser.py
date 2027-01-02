@@ -180,7 +180,20 @@ def _structured_parse(ctx: PipelineContext) -> ParsedResource | None:
     # 结构化标题也可能是字幕组原始发布名（动漫源 show_title 未清洗时）：切干净并保留多候选
     fansub = parse_rules.fansub_fields(title, source=ctx.raw.source)
     candidates = [str(c).strip() for c in (structured.get("title_candidates") or [])
-                  if isinstance(c, str) and c.strip()]
+                  if isinstance(c, str) and c.strip()
+                  and not parse_rules.is_meaningless_title(c)]
+    if parse_rules.is_meaningless_title(title) and not fansub:
+        # 源站把分卷号（BOX1/DISC2/Vol.1）填进标题字段：真名在正文发布行/文件名
+        # 方括号段里，逐行用字幕组解析器提取，覆盖所有结构化来源不只动漫源
+        names = [str(m.get("name") or "") for m in (*(resource.magnet or []), *(resource.ed2k or []))
+                 if isinstance(m, dict) and m.get("name")]
+        for line in [*(ctx.raw.text or "").splitlines(), *names]:
+            line = line.strip().lstrip("- ").strip()
+            if "[" not in line and "【" not in line:
+                continue
+            fansub = parse_rules.fansub_fields(line, source=ctx.raw.source)
+            if fansub:
+                break
     if fansub:
         raw_title = title
         title = fansub["title"]

@@ -4,7 +4,9 @@ from __future__ import annotations
 import unittest
 
 from reelay.core import tmdb
-from reelay.core.parse_rules import fansub_fields, regex_fields
+from reelay.core.contracts import PipelineContext, RawMessage
+from reelay.core.parse_rules import fansub_fields, is_meaningless_title, regex_fields
+from reelay.providers.parser import RegexParser
 
 
 class TestFansubParse(unittest.TestCase):
@@ -103,9 +105,57 @@ class TestFansubParse(unittest.TestCase):
         self.assertEqual(f["title_candidates"], ["画完这个再去死", "Kore Kaite Shine"])
         self.assertEqual((f["season"], f["episodes"]), (1, list(range(1, 13))))
 
+    def test_collection_marker_not_title(self):
+        # 源站标题字段是分卷号 BOX1，真名在文件名方括号段；尾部日文括号曾让
+        # 剥括号逻辑把真名段当组名剥掉、把 BOX1 当标题（存量实证）
+        line = ("[DBD-Raws][名侦探光之美少女！/Star Detective Precure!][01-12TV][BOX1]"
+                "[1080P][BDRip][HEVC-10bit][FLAC][MKV](名探偵プリキュア！)")
+        for source in ("mikan", "dmhy"):
+            f = fansub_fields(line, source=source)
+            self.assertEqual(f["title"], "名侦探光之美少女！", source)
+            self.assertIn("Star Detective Precure!", f["title_candidates"], source)
+            self.assertNotIn("BOX1", f["title_candidates"], source)
+            self.assertEqual(f["episodes"], list(range(1, 13)), source)
+
+    def test_disc_vol_markers_filtered(self):
+        for marker in ("BOX1", "DISC2", "Vol.1", "CD3", "01-12TV", "合集"):
+            self.assertTrue(is_meaningless_title(marker), marker)
+        for real in ("86", "1917", "名侦探光之美少女！", "繁花"):
+            self.assertFalse(is_meaningless_title(real), real)
+        f = fansub_fields("[字幕组][某动画][DISC2][1080P]", source="dmhy")
+        self.assertEqual(f["title_candidates"], ["某动画"])
+        # 文件名只有合集标记、无可用候选：保持未识别，不乱匹配
+        self.assertIsNone(fansub_fields("[字幕组][BOX1][1080P][BDRip]", source="mikan"))
+
     def test_anime_source_defaults_anime(self):
         for source in ("mikan", "nyaa_anime", "dmhy"):
             self.assertEqual(regex_fields("某动画电影 2026", source=source)["media_type"], "anime")
+
+
+class TestStructuredTitleFallback(unittest.IsolatedAsyncioTestCase):
+    _MAGNET = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+    _LINE = ("[DBD-Raws][名侦探光之美少女！/Star Detective Precure!][01-12TV][BOX1]"
+             "[1080P][BDRip][HEVC-10bit][FLAC][MKV](名探偵プリキュア！)")
+
+    async def _parse(self, structured_title, source="mikan"):
+        raw = RawMessage(
+            source=source, msg_id="box-1",
+            text=f"《{structured_title}》 [动漫]\n{self._LINE}\n{self._MAGNET}",
+            urls=[self._MAGNET],
+            extra={"structured_media": {"title": structured_title, "media_type": "anime",
+                                        "source_label": "蜜柑计划 (Mikan)"}},
+        )
+        return await RegexParser().parse(PipelineContext(raw=raw, source_rule={}))
+
+    async def test_box_marker_falls_back_to_filename(self):
+        parsed = await self._parse("BOX1")
+        self.assertEqual(parsed.title, "名侦探光之美少女！")
+        self.assertIn("Star Detective Precure!", parsed.raw_fields["title_candidates"])
+        self.assertEqual(parsed.episodes, list(range(1, 13)))
+
+    async def test_normal_structured_title_not_overridden(self):
+        parsed = await self._parse("名侦探光之美少女！")
+        self.assertEqual(parsed.title, "名侦探光之美少女！")
 
 
 class TestTmdbAntiMismatch(unittest.TestCase):
