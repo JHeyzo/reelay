@@ -602,17 +602,31 @@ class Worker:
         if now < self._next_subtitle_fetch:
             return
         self._next_subtitle_fetch = now + 1800
-        from . import secret_store, subtitle_fetch
-        if not (secret_store.get("assrt_token") or secret_store.get("subdl_api_key")):
+        from . import media_server, subtitle_fetch
+        providers = []
+        for fn in self.pipeline.reg.capabilities("subtitle_source", self.pipeline.cfg):
+            try:
+                provider = fn()
+            except Exception:
+                continue
+            if provider is not None:
+                providers.append(provider)
+        if not subtitle_fetch.has_download_source(providers):
             return
         try:
             done = self.store.list_task_contexts([TaskState.DONE], limit=200)
             todo = [ctx for _, ctx in done if ctx.parsed
                     and not (ctx.meta.get("subtitle") or {}).get("fetch")][:3]
+            inventory = media_server.get_subtitle_inventory(self.store)
             for ctx in todo:
+                plan = (ctx.meta.get("organize") or {}).get("plan") or []
+                files = [f"{i.get('target_dir') or ''}/{i.get('target_name') or ''}"
+                         for i in plan if isinstance(i, dict)]
                 result = await asyncio.to_thread(
                     subtitle_fetch.fetch_for_task, ctx,
-                    strm_dir=str(cfg.get("strm_dir") or "/media"))
+                    strm_dir=str(cfg.get("strm_dir") or "/media"),
+                    runtime_sec=media_server.runtime_for_files(files, inventory),
+                    providers=providers)
                 self.store.update_task_context(ctx)
                 log.info("补字幕 %s -> %s", ctx.parsed.title, result.get("status"))
         except Exception as exc:  # noqa: BLE001

@@ -346,6 +346,8 @@ def subtitle_match_assessment(candidate: dict | None, target: dict | None) -> di
         score += 35; reasons.append("TMDB ID 一致")
     if c.get("imdbid") and t.get("imdbid") and str(c["imdbid"]).lower() == str(t["imdbid"]).lower():
         score += 35; reasons.append("IMDb ID 一致")
+    if c.get("rid_match"):
+        score += 35; reasons.append("源站作品 ID 一致")
     if t.get("season") is not None and c.get("season") == t.get("season"):
         score += 10; reasons.append("季号一致")
     if t.get("episode") is not None and c.get("episode") == t.get("episode"):
@@ -379,7 +381,7 @@ def subtitle_match_assessment(candidate: dict | None, target: dict | None) -> di
     score = min(100, score)
     has_id = any("ID 一致" in r for r in reasons)
     episode_ok = t.get("episode") is None or c.get("episode") == t.get("episode")
-    if score >= 90 and has_id and episode_ok and runtime_diff is not None and runtime_diff <= 5:
+    if score >= 90 and has_id and episode_ok and ((runtime_diff is not None and runtime_diff <= 5) or c.get("rid_match")):
         tier, action = "high", "auto"
     elif score >= 60:
         tier, action = "medium", "manual"

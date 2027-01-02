@@ -1,7 +1,10 @@
-"""字幕源预查：审片阶段用原名/发行文件名查 ASSRT、SubDL 是否有中文外挂字幕。
+"""字幕源预查：审片阶段用原名/发行文件名查中文外挂字幕可用性。
 
-只查可用性不下载。key 在 secrets.json（assrt_token / subdl_api_key），未配时明确降级，
-不猜。发行文件名在审片时最完整，预查结果与文件名一并落库，入库后匹配复用。
+内置源只有 ASSRT（key 在 secrets.json 的 assrt_token，可选）。
+其他字幕源走通用接口口子：外部插件在 ``provides`` 里声明
+``subtitle_source`` 能力，实现 ``subtitle_precheck(ctx) -> dict``、
+``subtitle_candidates(ctx) -> list``、``subtitle_download(cand) -> list[(name, bytes)]``
+即可接入（私有源放 data/plugins，不进仓库）。未配 key/未装插件时明确降级，不报错。
 """
 from __future__ import annotations
 
@@ -59,68 +62,50 @@ def _assrt(qs: list[str], token: str) -> dict[str, Any]:
         data = _get_json(url)
         subs = ((data.get("sub") or {}).get("subs")) or []
         if subs:
-            return {"source": "assrt", "count": len(subs), "query": q,
+            return {"source": "assrt", "count": len(subs), "query": q, "download": "auto",
                     "samples": [str(s.get("native_name") or s.get("videoname") or "")[:80] for s in subs[:3]]}
-    return {"source": "assrt", "count": 0}
+    return {"source": "assrt", "count": 0, "download": "auto"}
 
 
-def _subdl(ctx: Any, qs: list[str], key: str) -> dict[str, Any]:
-    p = ctx.parsed
-    params: dict[str, Any] = {"api_key": key, "languages": "ZH,ZH_BG"}
-    tmdbid = p.raw_fields.get("tmdbid") if p else None
-    if tmdbid:
-        params["tmdb_id"] = tmdbid
-        params["type"] = "movie" if (p.media_type == "movie") else "tv"
-    elif qs:
-        params["film_name"] = qs[0]
-    if p and p.season:
-        params["season_number"] = p.season
-    if p and p.episodes:
-        params["episode_number"] = p.episodes[0]
-    data = _get_json("https://api.subdl.com/api/v1/subtitles?" + urllib.parse.urlencode(params))
-    subs = data.get("subtitles") or []
-    return {"source": "subdl", "count": len(subs),
-            "samples": [str(s.get("release_name") or s.get("name") or "")[:80] for s in subs[:3]]}
+def configured_sources(providers: list | None = None) -> list[str]:
+    """已可用字幕源名：内置 ASSRT（配了 token）+ 外部插件源。"""
+    out = ["assrt"] if secret_store.get("assrt_token") else []
+    out += [getattr(p, "source_name", "external") for p in (providers or [])]
+    return out
 
 
-def _subhd(qs: list[str]) -> dict[str, Any]:
-    """SubHD 无公开 API、下载需人工验证；预查只搜搜索页计数（/d/ 详情链接）。"""
-    for q in qs:
-        title = re.sub(r"\.(mkv|mp4|avi|ts|m2ts|mov|wmv|flv|webm|iso)$", "", q, flags=re.I)
-        url = "https://subhd.tv/search/" + urllib.parse.quote(title)
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
-            html = resp.read(2 * 1024 * 1024).decode("utf-8", "replace")
-        ids = set(re.findall(r'href="/d/(\d+)"', html))
-        if ids:
-            return {"source": "subhd", "count": len(ids), "query": q, "download": "manual_verify"}
-    return {"source": "subhd", "count": 0, "download": "manual_verify"}
+def precheck(ctx: Any, providers: list | None = None) -> dict[str, Any]:
+    """返回 {status: available|manual_only|none|no_key|error, label, sources, queries, release_filename}。
 
-
-def precheck(ctx: Any) -> dict[str, Any]:
-    """返回 {status: available|none|no_key|error, label, sources:[...], queries, release_filename}。"""
+    providers 为外部插件字幕源实例列表（通用接口，见模块 docstring）。
+    """
     qs = queries(ctx)
     base = {"queries": qs, "release_filename": release_filename(ctx)}
-    assrt_key, subdl_key = secret_store.get("assrt_token"), secret_store.get("subdl_api_key")
     sources, errors = [], []
-    try:
-        sources.append(_subhd(qs))
-    except Exception as exc:
-        errors.append(f"subhd: {type(exc).__name__}")
-    for name, key, fn in (("assrt", assrt_key, lambda: _assrt(qs, assrt_key)),
-                          ("subdl", subdl_key, lambda: _subdl(ctx, qs, subdl_key))):
-        if not key:
-            continue
+    token = secret_store.get("assrt_token")
+    if token:
         try:
-            sources.append(fn())
+            sources.append(_assrt(qs, token))
         except Exception as exc:  # 网络/限速不阻塞审片
+            errors.append(f"assrt: {type(exc).__name__}")
+    for provider in providers or []:
+        name = getattr(provider, "source_name", "external")
+        try:
+            result = provider.subtitle_precheck(ctx)
+            if isinstance(result, dict):
+                sources.append({"source": name, "count": 0, **result})
+        except Exception as exc:
             errors.append(f"{name}: {type(exc).__name__}")
-    total = sum(s["count"] for s in sources)
-    if not assrt_key and not subdl_key and not total:
-        return {**base, "status": "no_key", "label": "字幕源未配 key（SubHD 未找到）",
+    auto = sum(s["count"] for s in sources if s.get("download") == "auto")
+    manual = sum(s["count"] for s in sources if s.get("download") != "auto")
+    if auto:
+        return {**base, "status": "available", "label": f"外挂中字可补 · {auto + manual} 条",
                 "sources": sources, "errors": errors}
-    if total:
-        return {**base, "status": "available", "label": f"外挂中字可补 · {total} 条",
+    if manual:
+        return {**base, "status": "manual_only", "label": f"外挂中字待人工核对 · {manual} 条",
+                "sources": sources, "errors": errors}
+    if not configured_sources(providers):
+        return {**base, "status": "no_key", "label": "字幕源未配置",
                 "sources": sources, "errors": errors}
     if errors and not sources:
         return {**base, "status": "error", "label": "字幕预查失败", "sources": [], "errors": errors}

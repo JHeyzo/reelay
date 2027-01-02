@@ -1,6 +1,6 @@
 """原片名记录：原始发布名、发行文件名、TMDB 原名。
 
-入库规范化会丢发行组/原发布名，补字幕（尤其 SubHD 人工档）时无从匹配，
+入库规范化会丢发行组/原发布名，补字幕（尤其人工档）时无从匹配，
 故接收/识别时落库 meta.original_names；存量任务读时从快照回填派生。
 """
 from __future__ import annotations
@@ -65,8 +65,7 @@ def build(raw_text: str = "", parsed: dict | None = None, meta: dict | None = No
         "release_title": release_title,
         "release_filename": release_filename,
         "original_title": original_title,
-        "subhd_query": query,
-        "subhd_url": "https://subhd.tv/search/" + urllib.parse.quote(query) if query else "",
+        "manual_query": query,
     }
 
 

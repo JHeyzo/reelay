@@ -35,7 +35,7 @@ NAMES = {
     "moviepilot_api_token": "MoviePilot API Token",
     "source_repo_token": "外部资源仓访问令牌",
     "assrt_token": "ASSRT 字幕源 Token",
-    "subdl_api_key": "SubDL 字幕源 API Key",
+    "twocaptcha_key": "2Captcha 打码 API Key（可选）",
 }
 _DYNAMIC_NAMES: dict[str, str] = {}
 

@@ -1,7 +1,8 @@
-"""入库补字幕：ASSRT/SubDL 下载、置信分层、挂载到 STRM 旁。
+"""入库补字幕：内置 ASSRT + 外部插件字幕源下载、置信分层、挂载到 STRM 旁。
 
-SubHD 无公开 API 且下载需人工验证，只作人工对照（原名+直达链接，见 original_names）。
+外部源走通用接口（见 subtitle_sources 模块说明），私有源放 data/plugins 不进仓库。
 自动挂载仅限置信 auto 档；manual 档只记录候选对照信息，不写文件；reject 不挂。
+未配任何源时直接跳过，不报错。
 """
 from __future__ import annotations
 
@@ -42,8 +43,8 @@ def _season_episode(text: str) -> tuple[int | None, int | None]:
     return (int(m.group(1)), int(m.group(2))) if m else (None, None)
 
 
-def candidates(ctx: Any) -> list[dict[str, Any]]:
-    """三源中的可下载两源候选（SubHD 人工档不在此列）。无 key 返回空。"""
+def candidates(ctx: Any, providers: list | None = None) -> list[dict[str, Any]]:
+    """内置 ASSRT + 外部插件源候选。无可用源返回空。"""
     names = original_names.for_ctx(ctx)
     p = ctx.parsed
     queries = [q for q in (names["release_filename"], names["original_title"],
@@ -63,34 +64,18 @@ def candidates(ctx: Any) -> list[dict[str, Any]]:
                             "language": "zh", "season": season, "episode": episode})
             if subs:
                 break
-    key = secret_store.get("subdl_api_key")
-    if key:
-        params: dict[str, Any] = {"api_key": key, "languages": "ZH,ZH_BG"}
-        tmdbid = (p.raw_fields or {}).get("tmdbid") if p else None
-        if tmdbid:
-            params.update(tmdb_id=tmdbid, type="movie" if p.media_type == "movie" else "tv")
-        elif queries:
-            params["film_name"] = queries[0]
-        if p and p.season:
-            params["season_number"] = p.season
-        if p and p.episodes:
-            params["episode_number"] = p.episodes[0]
-        subs = _get_json("https://api.subdl.com/api/v1/subtitles?"
-                         + urllib.parse.urlencode(params)).get("subtitles") or []
-        for s in subs[:10]:
-            label = str(s.get("release_name") or s.get("name") or "")
-            season, episode = _season_episode(label)
-            out.append({"source": "subdl", "label": label[:160], "release_name": label,
-                        "language": "zh", "season": s.get("season") or season,
-                        "episode": s.get("episode") or episode,
-                        "tmdbid": tmdbid, "download_url": s.get("url") or s.get("download_url") or ""})
+    for provider in providers or []:
+        try:
+            for cand in provider.subtitle_candidates(ctx) or []:
+                if isinstance(cand, dict):
+                    out.append({"source": getattr(provider, "source_name", "external"),
+                                "language": "zh", **cand})
+        except Exception:
+            continue  # 单个外部源故障不拖垮其他源
     return out
 
 
 def _download_url(cand: dict) -> str:
-    if cand["source"] == "subdl":
-        url = str(cand.get("download_url") or "")
-        return urllib.parse.urljoin("https://dl.subdl.com", url) if url else ""
     token = secret_store.get("assrt_token")
     if not token or not cand.get("id"):
         return ""
@@ -105,6 +90,21 @@ def _download_url(cand: dict) -> str:
         if s.get("url"):
             return str(s["url"])
     return ""
+
+
+def has_download_source(providers: list | None = None) -> bool:
+    return bool(secret_store.get("assrt_token") or providers)
+
+
+def download_files(cand: dict, providers: list | None = None) -> list[tuple[str, bytes]]:
+    """候选 -> [(文件名, 内容)]；外部源由插件下载，失败抛错由调用方降级 manual。"""
+    for provider in providers or []:
+        if getattr(provider, "source_name", None) == cand.get("source"):
+            return list(provider.subtitle_download(cand) or [])
+    url = _download_url(cand)
+    if not url:
+        return []
+    return extract_subtitles(_get(url), str(cand.get("file_name") or cand.get("label") or ""))
 
 
 def extract_subtitles(data: bytes, hint_name: str = "") -> list[tuple[str, bytes]]:
@@ -148,21 +148,20 @@ def strm_targets(ctx: Any, strm_dir: str) -> list[Path]:
 
 
 def fetch_for_task(ctx: Any, *, strm_dir: str = "/media", runtime_sec: float | None = None,
-                   download: bool = True) -> dict[str, Any]:
+                   download: bool = True, providers: list | None = None) -> dict[str, Any]:
     """查候选、下载校验、auto 挂载/manual 记录。结果写 meta.subtitle.fetch。"""
     names = original_names.stamp(ctx)
     p = ctx.parsed
     result: dict[str, Any] = {"at": time.time(), "original_names": names,
-                              "subhd_url": names["subhd_url"], "mounted": [], "candidates": []}
+                              "manual_query": names.get("manual_query", ""), "mounted": [], "candidates": []}
     try:
-        cands = candidates(ctx)
+        cands = candidates(ctx, providers)
     except Exception as exc:  # 网络/限速不阻塞主链路
         result.update(status="error", error=f"{type(exc).__name__}: {exc}"[:200])
         ctx.meta.setdefault("subtitle", {})["fetch"] = result
         return result
     if not cands:
-        result["status"] = "no_key" if not (secret_store.get("assrt_token")
-                                            or secret_store.get("subdl_api_key")) else "none"
+        result["status"] = "no_key" if not has_download_source(providers) else "none"
         ctx.meta.setdefault("subtitle", {})["fetch"] = result
         return result
     target = {"tmdbid": (p.raw_fields or {}).get("tmdbid") if p else None,
@@ -171,13 +170,11 @@ def fetch_for_task(ctx: Any, *, strm_dir: str = "/media", runtime_sec: float | N
               "release_name": names["release_filename"], "runtime_sec": runtime_sec}
     best: tuple[dict, dict, list] | None = None
     for cand in cands[:5]:
-        entry = {k: cand.get(k) for k in ("source", "label", "release_name", "season", "episode")}
+        entry = {k: cand.get(k) for k in ("source", "label", "release_name", "season", "episode", "manual_url")}
         files: list[tuple[str, bytes]] = []
         if download:
             try:
-                url = _download_url(cand)
-                if url:
-                    files = extract_subtitles(_get(url), str(cand.get("file_name") or cand.get("label") or ""))
+                files = download_files(cand, providers)
             except Exception as exc:
                 entry["error"] = f"{type(exc).__name__}"[:80]
         cue = last_cue_sec(*files[0]) if files else None

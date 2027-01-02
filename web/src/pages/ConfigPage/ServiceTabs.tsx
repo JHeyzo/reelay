@@ -295,9 +295,9 @@ export function ServicesTab({ config, saved, setField, secrets, onSecrets, pendi
           </div>
           <div className="space-y-4 border-t border-border pt-4">
             <p className="text-sm font-medium">字幕源预查（可选）</p>
-            <p className="text-xs leading-5 text-muted-foreground">审片时用原名与发行文件名预查外挂中字，未配 key 时卡片标「字幕源未配 key」。密钥只存本机。</p>
+            <p className="text-xs leading-5 text-muted-foreground">审片时用原名与发行文件名预查外挂中字；全部可选，未配不报错、只跳过该源。密钥只存本机。</p>
             <SecretField name="assrt_token" secrets={secrets} onSaved={onSecrets} placeholder="ASSRT Token" hint="assrt.net 免费注册获取，中文覆盖主力。" />
-            <SecretField name="subdl_api_key" secrets={secrets} onSaved={onSecrets} placeholder="SubDL API Key" hint="subdl.com 免费获取，按 TMDB ID 精确查补位。" />
+            <SecretField name="twocaptcha_key" secrets={secrets} onSaved={onSecrets} placeholder="2Captcha API Key（可选）" hint="私有字幕源碰到人机验证时打码用；未配则降级人工档。" />
           </div>
         </div>
       </Panel>

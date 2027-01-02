@@ -647,6 +647,18 @@ def get_subtitle_inventory(store: Any) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+def runtime_for_files(files: list[str] | None, inventory: dict[str, Any] | None) -> float | None:
+    """按落地文件尾巴找 Jellyfin 实测时长（补字幕置信校验用）；无匹配返回 None。"""
+    items = [i for i in (inventory or {}).get("items") or [] if isinstance(i, dict) and i.get("runtime_sec")]
+    for file_path in files or []:
+        key = subtitle_path_key(file_path)
+        for item in items:
+            ikey = str(item.get("path_key") or "")
+            if ikey and (ikey == key or ikey.endswith("/" + key) or key.endswith("/" + ikey)):
+                return float(item["runtime_sec"])
+    return None
+
+
 def subtitle_status_for_files(files: list[str] | None, inventory: dict[str, Any] | None) -> dict[str, Any] | None:
     """按落地文件尾巴把 Jellyfin 实测状态聚合到一部作品；无匹配返回 None（保持未知）。"""
     items = [item for item in (inventory or {}).get("items") or [] if isinstance(item, dict) and item.get("path_key")]

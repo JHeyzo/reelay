@@ -7,7 +7,7 @@ import logging
 from typing import Any
 
 
-from .. import ai, confidence, inbox, link_text, messages, original_names, release, subtitle_fetch, subtitle_sources, subscriptions, tmdb
+from .. import ai, confidence, inbox, link_text, media_server, messages, original_names, release, subtitle_fetch, subtitle_sources, subscriptions, tmdb
 from ..config import find_source, source_bots
 from ..contracts import ParsedResource, PipelineContext, TaskState
 from ..media import multi_season
@@ -191,6 +191,18 @@ class ReviewMixin(ServiceBase):
                if task_id != ctx.task_id and inbox.show_key(title, tmdbid) == show]
         return [ctx, *self.store.task_contexts(ids)]
 
+    def _subtitle_providers(self) -> list:
+        """外部插件字幕源实例（通用接口；私有源在 data/plugins，未装返回空）。"""
+        out = []
+        for fn in self.pipeline.reg.capabilities("subtitle_source", self.pipeline.cfg):
+            try:
+                provider = fn()
+            except Exception:
+                continue
+            if provider is not None:
+                out.append(provider)
+        return out
+
     async def subtitle_precheck(self, task_ids: list[str]) -> dict[str, dict]:
         """审片预查外挂中字：只查无中字卡；结果与发行文件名落库，入库后匹配复用。失败不阻塞。"""
         out = {}
@@ -203,10 +215,10 @@ class ReviewMixin(ServiceBase):
             if self._subtitle_status(ctx)["status"] in ("zh", "zh_audio"):
                 continue
             cached = (ctx.meta.get("subtitle") or {}).get("precheck")
-            if cached and cached.get("status") in ("available", "none"):
+            if cached and cached.get("status") in ("available", "manual_only", "none"):
                 out[task_id] = cached
                 continue
-            result = await asyncio.to_thread(subtitle_sources.precheck, ctx)
+            result = await asyncio.to_thread(subtitle_sources.precheck, ctx, self._subtitle_providers())
             ctx.meta["subtitle"] = {**(ctx.meta.get("subtitle") or {}),
                 "release_filename": result.get("release_filename") or "",
                 "original_title": ctx.parsed.raw_fields.get("original_title") or "",
@@ -217,13 +229,17 @@ class ReviewMixin(ServiceBase):
         return out
 
     async def subtitle_fetch(self, task_id: str) -> dict[str, Any]:
-        """入库补字幕：下载校验、auto 挂载/manual 记录候选对照（原名/SubHD 直达）。"""
+        """入库补字幕：下载校验、auto 挂载/manual 记录候选对照（原名/人工直达）。"""
         ctx = self.store.get_task(task_id)
         if not ctx or not ctx.parsed:
             raise ValueError("任务不存在或未识别")
         cfg = self.pipeline.cfg.get("subtitles") or {}
+        plan = (ctx.meta.get("organize") or {}).get("plan") or []
+        files = [f"{i.get('target_dir') or ''}/{i.get('target_name') or ''}" for i in plan if isinstance(i, dict)]
+        runtime = media_server.runtime_for_files(files, media_server.get_subtitle_inventory(self.store))
         result = await asyncio.to_thread(
-            subtitle_fetch.fetch_for_task, ctx, strm_dir=str(cfg.get("strm_dir") or "/media"))
+            subtitle_fetch.fetch_for_task, ctx, strm_dir=str(cfg.get("strm_dir") or "/media"),
+            runtime_sec=runtime, providers=self._subtitle_providers())
         self.store.update_task_context(ctx)
         return result
 
