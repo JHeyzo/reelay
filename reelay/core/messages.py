@@ -20,6 +20,7 @@ from .media import format_episodes, is_video, pairs_label, planned_pairs, resolu
 
 # 识别不可靠的原因 → 提示（见 core/confidence.py）
 _CAPS = {
+    "tmdb_error": "TMDB 识别异常（非未匹配），将自动重试",
     "tmdb_unmatched": "TMDB 没有可信匹配，片名可能不准",
     "tmdb_title_mismatch": "TMDB 匹配名与来源片名对不上，疑似误认，请核对",
     "parse_fallback": "AI 识别降级，片名与集数请核对",

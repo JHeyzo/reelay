@@ -719,7 +719,8 @@ class TestConfidence(PipelineCase):
     def test_tmdb_unmatched_caps_below_default_threshold_but_unconfigured_is_neutral(self):
         self.assertLess(self.assess({"matched": False}), 0.5)
         self.assertEqual(self.assess({"matched": False, "note": "未配 TMDB key"}), 1.0)
-        self.assertEqual(self.assess({"matched": False, "error": "URLError"}), 1.0)
+        # 识别异常单独封顶（与真未匹配分开标记），不再中立放行
+        self.assertLess(self.assess({"matched": False, "error": "URLError"}), 0.5)
 
     def test_movie_with_episodes_is_inconsistent(self):
         self.assertEqual(self.assess(media_type="movie", episodes=[1]), 0.7)

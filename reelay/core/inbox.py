@@ -258,6 +258,8 @@ def rule_text(f: dict, act: str) -> str:
             return "AI 识别降级，片名与集数需要你核对"
         if "tmdb_title_mismatch" in f["caps"]:
             return "TMDB 匹配名与来源片名对不上，疑似误认，请核对"
+        if "tmdb_error" in f["caps"]:
+            return "TMDB 识别异常（非未匹配），将自动重试，请稍后再看"
         if "tmdb_unmatched" in f["caps"]:
             return "TMDB 没有可信匹配，片名可能不准"
         if "no_title" in f["caps"]:

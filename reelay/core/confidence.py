@@ -110,8 +110,12 @@ def assess(ctx: PipelineContext) -> tuple[float, dict[str, Any]]:
     score = sum(weight for key, weight in WEIGHTS.items() if checks[key])
     caps = []
     tmdb = ctx.meta.get("tmdb", {})
-    # 只有真实查询过 TMDB 才把匹配结果当信号；未配置或网络失败保持中立。
-    if "matched" in tmdb and not tmdb.get("note") and not tmdb.get("error"):
+    if tmdb.get("error"):
+        # 识别异常与真未匹配分开：异常单独封顶并提示重试，不伪装成「没有可信匹配」
+        checks["tmdb"] = False
+        caps.append(("tmdb_error", TMDB_UNMATCHED_CAP))
+    # 只有真实查询过 TMDB 才把匹配结果当信号；未配置保持中立。
+    elif "matched" in tmdb and not tmdb.get("note"):
         checks["tmdb"] = bool(tmdb["matched"])
         if not checks["tmdb"]:
             caps.append(("tmdb_unmatched", TMDB_UNMATCHED_CAP))

@@ -195,9 +195,17 @@ class _ConfigMixin(_PipelineState):
         """ctx 是刚从库里读出的任务（带版本号）；期间任务被改过时放弃，返回 False。"""
         if not ctx.parsed:
             return False
+        hooks = []
         with self.scope(ctx):
-            hooks = [hook for hook in self.reg.hooks_for("after_parse", self.cfg)
-                     if hasattr(hook, "needs_refresh") and hook.needs_refresh(ctx)]
+            for hook in self.reg.hooks_for("after_parse", self.cfg):
+                if not hasattr(hook, "needs_refresh"):
+                    continue
+                try:
+                    if hook.needs_refresh(ctx):
+                        hooks.append(hook)
+                except Exception as exc:  # 单个 Hook/任务异常不拖垮整轮补全（部署拼错时曾全停）
+                    log.warning("补跑判定 %s 失败（任务 %s）：%s",
+                                self.reg.extension_name(hook), ctx.task_id, exc)
         if not hooks:
             return False
         fresh = copy.deepcopy(ctx)

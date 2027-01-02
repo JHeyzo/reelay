@@ -391,9 +391,11 @@ class TmdbEnrich:
                     pool = [h for h in hits if h[1]["_score"] >= max(0.8, best_score - 0.15)]
                     _, hit, candidates = max(pool, key=_specificity)
         except Exception as exc:
-            log.warning("TMDB 查询失败：%s", exc)
+            # 识别异常 ≠ 真未匹配：不标记识别版本完成，启动补跑会自动重试
+            log.warning("TMDB 识别异常（非未匹配）：%s", exc)
             ns["matched"] = False
             ns["error"] = type(exc).__name__
+            ns.pop("identify_version", None)
             runtime.observe("tmdb", "failed", type(exc).__name__)
             await asyncio.to_thread(_apply_site_fallback, ctx, alt_title=alt_title)
             return True  # 失败不阻断
